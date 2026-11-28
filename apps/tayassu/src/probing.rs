@@ -84,10 +84,22 @@ fn apply_probe_success(
         }
     }
     if let Some(writer) = out.as_deref_mut() {
-        let _ = writeln!(
-            writer,
-            "{account_id}: ok ({window_count} windows, {cooldown_count} active cooldowns)"
-        );
+        let has_measured_quota = status
+            .windows
+            .iter()
+            .any(|w| w.remaining.is_some() || w.is_unlimited())
+            || status.key_budget.is_some();
+        if !has_measured_quota && window_count > 0 {
+            let _ = writeln!(
+                writer,
+                "{account_id}: ok ({window_count} windows, {cooldown_count} active cooldowns) (auth only, quota unmeasured)"
+            );
+        } else {
+            let _ = writeln!(
+                writer,
+                "{account_id}: ok ({window_count} windows, {cooldown_count} active cooldowns)"
+            );
+        }
     }
 }
 

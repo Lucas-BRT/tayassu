@@ -32,6 +32,8 @@ const HEADER_HEIGHT: u16 = 3;
 const QUOTA_BAR_WIDTH: usize = 10;
 /// Maximum number of expanded entries, keeping other accounts visible.
 const QUOTA_PAGE_SIZE: usize = 5;
+/// Maximum number of bucket summary lines shown on unselected rows.
+const MAX_SUMMARY_BUCKET_LINES: usize = 2;
 /// Quota below this percentage is displayed in red.
 const QUOTA_CRITICAL_PERCENT: u8 = 10;
 /// Quota below this percentage is displayed in orange.
@@ -44,6 +46,7 @@ const FOOTER_HEIGHT: u16 = 1;
 const COL_ACCOUNT_WIDTH: u16 = 14;
 const COL_PROVIDER_WIDTH: u16 = 8;
 const COL_PRIORITY_WIDTH: u16 = 3;
+const COL_SESSIONS_WIDTH: u16 = 4;
 const COL_STATE_WIDTH: u16 = 14;
 /// Minimum quota column width, used on narrow terminals.
 const COL_QUOTA_MIN_WIDTH: u16 = 12;
@@ -417,70 +420,29 @@ impl DashboardState {
         now: DateTime<Utc>,
     ) {
         let default_bucket = ModelBucket::default_bucket();
-        let header = Row::new(["ACCOUNT", "PROVIDER", "PRI", "STATE", "QUOTA", "LABEL"])
-            .style(
-                Style::default()
-                    .fg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD),
-            )
-            .bottom_margin(1);
+        let header = Row::new([
+            "ACCOUNT", "PROVIDER", "PRI", "SESS", "STATE", "QUOTA", "LABEL",
+        ])
+        .style(
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        )
+        .bottom_margin(1);
 
         let rows: Vec<Row<'_>> = accounts
             .iter()
             .enumerate()
             .map(|(index, account)| {
                 let status = statuses.iter().find(|entry| entry.account_id == account.id);
-                let (state_text, state_color) =
-                    account_state_cell(account, status, &default_bucket, now);
-                let mut quota_lines: Vec<Line<'_>> = summarize_buckets(status, now)
-                    .into_iter()
-                    .take(2)
-                    .map(Line::from)
-                    .collect();
-                if index == self.selected {
-                    if let Some(failure) = status.and_then(|st| st.last_probe_error.as_ref()) {
-                        quota_lines.push(Line::styled(
-                            format!("Probe error: {}", failure.message),
-                            Style::default().fg(Color::Red),
-                        ));
-                    }
-                    let entries = quota_view_lines(status, now, self.show_models, self.scope_index);
-                    let max_lines = usize::from(area.height.saturating_sub(7))
-                        .saturating_sub(quota_lines.len())
-                        .clamp(1, QUOTA_PAGE_SIZE);
-                    let offset = usize::from(self.detail_scroll)
-                        .min(entries.len().saturating_sub(1) / max_lines * max_lines);
-                    let end = (offset + max_lines).min(entries.len());
-                    let scope = status.and_then(|st| {
-                        model_scopes(st)
-                            .get(self.scope_index % model_scopes(st).len().max(1))
-                            .cloned()
-                    });
-                    let title = if self.show_models {
-                        scope.map_or_else(|| "Models".to_owned(), |name| format!("Models: {name}"))
-                    } else {
-                        "Quota windows".to_owned()
-                    };
-                    quota_lines.push(Line::styled(
-                        format!(
-                            "  {title} {}–{end}/{} · m switch",
-                            offset + 1,
-                            entries.len()
-                        ),
-                        Style::default().fg(Color::Cyan),
-                    ));
-                    quota_lines.extend(entries.into_iter().skip(offset).take(max_lines));
-                }
-                let quota_height = u16::try_from(quota_lines.len()).unwrap_or(u16::MAX);
-                Row::new([
-                    Cell::from(account.id.as_str().to_owned()),
-                    Cell::from(account.provider.as_str().to_owned()),
-                    Cell::from(account.priority.to_string()),
-                    Cell::from(state_text).style(Style::default().fg(state_color)),
-                    Cell::from(Text::from(quota_lines)),
-                    Cell::from(account.label.clone()),
-                ])
-                .height(quota_height)
+                self.account_row(
+                    account,
+                    status,
+                    &default_bucket,
+                    index == self.selected,
+                    area.height,
+                    now,
+                )
             })
             .collect();
 
@@ -489,6 +451,7 @@ impl DashboardState {
             Constraint::Length(COL_ACCOUNT_WIDTH),
             Constraint::Length(COL_PROVIDER_WIDTH),
             Constraint::Length(COL_PRIORITY_WIDTH),
+            Constraint::Length(COL_SESSIONS_WIDTH),
             Constraint::Length(COL_STATE_WIDTH),
             Constraint::Length(quota_width),
             Constraint::Min(COL_LABEL_MIN_WIDTH),
@@ -515,6 +478,75 @@ impl DashboardState {
             table_state.select(Some(self.selected.min(accounts.len() - 1)));
         }
         frame.render_stateful_widget(table, area, &mut table_state);
+    }
+
+    fn account_row<'a>(
+        &self,
+        account: &'a AccountConfig,
+        status: Option<&AccountStatus>,
+        default_bucket: &ModelBucket,
+        selected: bool,
+        area_height: u16,
+        now: DateTime<Utc>,
+    ) -> Row<'a> {
+        let (state_text, state_color) = account_state_cell(account, status, default_bucket, now);
+        let mut quota_lines: Vec<Line<'_>> =
+            compact_bucket_summaries(summarize_buckets(status, now), selected)
+                .into_iter()
+                .map(Line::from)
+                .collect();
+        if selected {
+            if let Some(failure) = status.and_then(|st| st.last_probe_error.as_ref()) {
+                quota_lines.push(Line::styled(
+                    format!("Probe error: {}", failure.message),
+                    Style::default().fg(Color::Red),
+                ));
+            }
+            let entries = quota_view_lines(
+                Some(account.provider),
+                status,
+                now,
+                self.show_models,
+                self.scope_index,
+            );
+            let max_lines = usize::from(area_height.saturating_sub(7))
+                .saturating_sub(quota_lines.len())
+                .clamp(1, QUOTA_PAGE_SIZE);
+            let offset = usize::from(self.detail_scroll)
+                .min(entries.len().saturating_sub(1) / max_lines * max_lines);
+            let end = (offset + max_lines).min(entries.len());
+            let scope = status.and_then(|st| {
+                model_scopes(st)
+                    .get(self.scope_index % model_scopes(st).len().max(1))
+                    .cloned()
+            });
+            let title = if self.show_models {
+                scope.map_or_else(|| "Models".to_owned(), |name| format!("Models: {name}"))
+            } else {
+                "Quota windows".to_owned()
+            };
+            quota_lines.push(Line::styled(
+                format!(
+                    "  {title} {}–{end}/{} · m switch",
+                    offset + 1,
+                    entries.len()
+                ),
+                Style::default().fg(Color::Cyan),
+            ));
+            quota_lines.extend(entries.into_iter().skip(offset).take(max_lines));
+        }
+        let sessions = status.map_or(0, |st| st.active_sessions);
+        let quota_height = u16::try_from(quota_lines.len()).unwrap_or(u16::MAX);
+        Row::new([
+            Cell::from(account.id.as_str().to_owned()),
+            Cell::from(account.provider.as_str().to_owned()),
+            Cell::from(account.priority.to_string()),
+            Cell::from(sessions.to_string()),
+            Cell::from(state_text).style(Style::default().fg(state_color)),
+            Cell::from(Text::from(quota_lines)),
+            Cell::from(account.label.clone()),
+        ])
+        .height(quota_height)
     }
 
     fn render_footer(&self, frame: &mut Frame<'_>, area: ratatui::layout::Rect) {
@@ -926,6 +958,7 @@ fn model_scopes(status: &AccountStatus) -> Vec<ModelBucket> {
 }
 
 fn quota_view_lines(
+    provider: Option<tayassu_core::ProviderKind>,
     status: Option<&AccountStatus>,
     now: DateTime<Utc>,
     show_models: bool,
@@ -955,8 +988,20 @@ fn quota_view_lines(
         for window in status
             .windows
             .iter()
-            .filter(|window| window.remaining.is_some())
+            .filter(|window| window.remaining.is_some() || window.is_unlimited())
         {
+            let bucket_label = if provider == Some(tayassu_core::ProviderKind::Agy)
+                && window.bucket.as_str() == "claude"
+            {
+                "claude+gpt"
+            } else {
+                window.bucket.as_str()
+            };
+            let name = format!("{bucket_label}/{}", window.window_name);
+            if window.is_unlimited() {
+                entries.push(Line::from(format!("  ∞ unlimited · {name}")));
+                continue;
+            }
             let expired = window.resets_at.is_some_and(|reset| reset <= now);
             let reset = window.resets_at.map(|time| {
                 if expired {
@@ -965,7 +1010,6 @@ fn quota_view_lines(
                     format!("reset {}", time.format("%m-%d %H:%M UTC"))
                 }
             });
-            let name = format!("{}/{}", window.bucket, window.window_name);
             let remaining = if expired { None } else { window.remaining };
             if let Some(reset) = reset {
                 let percent = remaining.map_or_else(|| "—".to_owned(), |value| value.to_string());
@@ -979,8 +1023,16 @@ fn quota_view_lines(
                 ));
             }
         }
+        if let Some(budget) = status.key_budget.as_ref() {
+            let stale = status.last_probe_error.is_some();
+            entries.push(Line::from(format!("  {}", budget.summary_line(stale))));
+        }
         if entries.is_empty() {
-            entries.push(Line::from("  No measured quota · press r"));
+            if status.has_confirmed_auth() {
+                entries.push(Line::from("  Authenticated · quota unmeasured"));
+            } else {
+                entries.push(Line::from("  No measured quota · press r"));
+            }
         }
     }
     entries
@@ -1039,8 +1091,11 @@ fn quota_column_width(
         .iter()
         .map(|account| {
             let status = statuses.iter().find(|st| st.account_id == account.id);
-            summarize_buckets(status, now)
+            let summaries = summarize_buckets(status, now);
+            let compact = compact_bucket_summaries(summaries.clone(), false);
+            summaries
                 .iter()
+                .chain(compact.iter())
                 .map(|line| line.chars().count())
                 .max()
                 .unwrap_or(0)
@@ -1054,9 +1109,10 @@ fn quota_column_width(
     let fixed = COL_ACCOUNT_WIDTH
         + COL_PROVIDER_WIDTH
         + COL_PRIORITY_WIDTH
+        + COL_SESSIONS_WIDTH
         + COL_STATE_WIDTH
         + COL_LABEL_MIN_WIDTH
-        + COLUMN_SPACING * 5
+        + COLUMN_SPACING * 6
         + TABLE_CHROME_WIDTH;
     let available = table_width.saturating_sub(fixed);
     desired
@@ -1072,7 +1128,7 @@ fn summarize_buckets(status: Option<&AccountStatus>, now: DateTime<Utc>) -> Vec<
     for win in st
         .windows
         .iter()
-        .filter(|window| window.remaining.is_some())
+        .filter(|window| window.remaining.is_some() || window.is_unlimited())
     {
         buckets.insert(win.bucket.clone());
     }
@@ -1081,10 +1137,7 @@ fn summarize_buckets(status: Option<&AccountStatus>, now: DateTime<Utc>) -> Vec<
             buckets.insert(cd.bucket.clone());
         }
     }
-    if buckets.is_empty() {
-        return vec!["unknown".to_owned()];
-    }
-    buckets
+    let mut lines: Vec<String> = buckets
         .iter()
         .map(|bucket| {
             let label = st.quota_label(bucket, now);
@@ -1103,7 +1156,30 @@ fn summarize_buckets(status: Option<&AccountStatus>, now: DateTime<Utc>) -> Vec<
                 format!("{bucket}:{pct}")
             }
         })
-        .collect()
+        .collect();
+    if let Some(budget) = st.key_budget.as_ref() {
+        lines.push(budget.compact_label(st.last_probe_error.is_some()));
+    }
+    if lines.is_empty() {
+        return vec!["unknown".to_owned()];
+    }
+    lines
+}
+
+fn compact_bucket_summaries(summaries: Vec<String>, expanded: bool) -> Vec<String> {
+    if expanded || summaries.len() <= MAX_SUMMARY_BUCKET_LINES {
+        return summaries;
+    }
+    let hidden = summaries.len() - MAX_SUMMARY_BUCKET_LINES;
+    let mut visible: Vec<String> = summaries
+        .into_iter()
+        .take(MAX_SUMMARY_BUCKET_LINES)
+        .collect();
+    if let Some(last) = visible.last_mut() {
+        use std::fmt::Write as _;
+        let _ = write!(last, " (+{hidden} more)");
+    }
+    visible
 }
 
 #[cfg(test)]
@@ -1332,7 +1408,7 @@ mod tests {
                 resets_at: None,
             });
         }
-        let lines = quota_view_lines(Some(&status), now, false, 0);
+        let lines = quota_view_lines(None, Some(&status), now, false, 0);
         assert_eq!(lines[0].spans[0].style.fg, Some(Color::Red));
         assert_eq!(lines[1].spans[0].style.fg, Some(Color::Rgb(255, 165, 0)));
         assert_eq!(lines[2].spans[0].style.fg, Some(Color::Green));
@@ -1357,7 +1433,7 @@ mod tests {
                 "gemini".parse().expect("scope"),
             );
         }
-        let lines = quota_view_lines(Some(&status), now, false, 0);
+        let lines = quota_view_lines(Some(ProviderKind::Agy), Some(&status), now, false, 0);
         assert_eq!(lines.len(), 2);
         assert!(lines[0].to_string().contains("gemini/weekly"));
         assert!(lines[1].to_string().contains("gemini/5h"));
@@ -1402,5 +1478,167 @@ mod tests {
             state.handle_key(KeyCode::Char('q'), KeyModifiers::NONE, 2),
             DashAction::Quit
         );
+    }
+
+    #[test]
+    fn dashboard_renders_openrouter_budget_distinct_from_request_quota() {
+        let now = Utc::now();
+        let account = AccountConfig::new(
+            "opencode-main".parse().expect("id"),
+            ProviderKind::Opencode,
+            "OpenRouter",
+        );
+        let mut status = AccountStatus::empty(account.id.clone());
+        status.last_probed_at = Some(now);
+        status.key_budget = Some(tayassu_core::KeyBudget {
+            remaining_usd: "12.50".to_owned(),
+            reset_interval: Some("monthly".to_owned()),
+        });
+        status.windows.push(QuotaWindow {
+            window_name: "free_daily_requests".to_owned(),
+            bucket: "openrouter".parse().expect("bucket"),
+            remaining: Some(RemainingPercent::try_from(TEST_CLAUDE_PCT).expect("pct")),
+            resets_at: None,
+        });
+
+        let state = DashboardState::default();
+        let mut terminal =
+            Terminal::new(TestBackend::new(WIDE_TEST_TERM_WIDTH, TEST_TERM_HEIGHT)).expect("term");
+        terminal
+            .draw(|frame| state.render(frame, &[account], &[status], now))
+            .expect("draw");
+        let rendered: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect();
+        assert!(rendered.contains("READY"), "{rendered}");
+        assert!(rendered.contains("openrouter:50%"), "{rendered}");
+        assert!(rendered.contains("budget:$12.50"), "{rendered}");
+        assert!(
+            rendered.contains("OpenRouter budget $12.50 remaining (monthly)"),
+            "{rendered}"
+        );
+    }
+
+    #[test]
+    fn dashboard_indicates_hidden_buckets_and_expands_selected_row() {
+        let now = Utc::now();
+        let first = AccountConfig::new(
+            "claude-first".parse().expect("id"),
+            ProviderKind::Claude,
+            "First",
+        );
+        let second = AccountConfig::new(
+            "claude-second".parse().expect("id"),
+            ProviderKind::Claude,
+            "Second",
+        );
+        let mut second_status = AccountStatus::empty(second.id.clone());
+        second_status.last_probed_at = Some(now);
+        for bucket in ["default", "haiku", "opus", "sonnet"] {
+            second_status.windows.push(QuotaWindow {
+                window_name: "weekly".to_owned(),
+                bucket: bucket.parse().expect("bucket"),
+                remaining: Some(RemainingPercent::try_from(TEST_REMAINING_PCT).expect("pct")),
+                resets_at: None,
+            });
+        }
+
+        let mut state = DashboardState::default();
+        let accounts = [first, second];
+        let statuses = [second_status];
+        let mut terminal =
+            Terminal::new(TestBackend::new(WIDE_TEST_TERM_WIDTH, TEST_TERM_HEIGHT)).expect("term");
+        terminal
+            .draw(|frame| state.render(frame, &accounts, &statuses, now))
+            .expect("draw collapsed");
+        let collapsed: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect();
+        assert!(collapsed.contains("(+2 more)"), "{collapsed}");
+
+        state.handle_key(KeyCode::Char('j'), KeyModifiers::NONE, 2);
+        terminal
+            .draw(|frame| state.render(frame, &accounts, &statuses, now))
+            .expect("draw expanded");
+        let expanded: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect();
+        assert!(expanded.contains("opus:47%"), "{expanded}");
+        assert!(expanded.contains("sonnet:47%"), "{expanded}");
+    }
+
+    #[test]
+    fn dashboard_renders_copilot_unlimited_auth_unmeasured_and_agy_shared_pool() {
+        let now = Utc::now();
+        let copilot = AccountConfig::new(
+            "copilot-pro".parse().expect("id"),
+            ProviderKind::Copilot,
+            "Unlimited",
+        );
+        let mut copilot_status = AccountStatus::empty(copilot.id.clone());
+        copilot_status.last_probed_at = Some(now);
+        copilot_status.windows.push(QuotaWindow {
+            window_name: "premium-interactions-unlimited".to_owned(),
+            bucket: ModelBucket::default_bucket(),
+            remaining: None,
+            resets_at: None,
+        });
+
+        let state = DashboardState::default();
+        let mut terminal =
+            Terminal::new(TestBackend::new(WIDE_TEST_TERM_WIDTH, TEST_TERM_HEIGHT)).expect("term");
+        terminal
+            .draw(|frame| state.render(frame, &[copilot], &[copilot_status], now))
+            .expect("draw copilot");
+        let rendered: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect();
+        assert!(rendered.contains("READY"), "{rendered}");
+        assert!(rendered.contains("default:unlimited"), "{rendered}");
+        assert!(rendered.contains("∞ unlimited"), "{rendered}");
+        assert!(rendered.contains("SESS"), "{rendered}");
+
+        let mut auth_only = AccountStatus::empty("codex-auth".parse().expect("id"));
+        auth_only.last_probed_at = Some(now);
+        auth_only.windows.push(QuotaWindow {
+            window_name: "auth".to_owned(),
+            bucket: ModelBucket::default_bucket(),
+            remaining: None,
+            resets_at: None,
+        });
+        let auth_lines =
+            quota_view_lines(Some(ProviderKind::Codex), Some(&auth_only), now, false, 0);
+        assert!(
+            auth_lines[0]
+                .to_string()
+                .contains("Authenticated · quota unmeasured")
+        );
+
+        let mut agy_status = AccountStatus::empty("agy-pool".parse().expect("id"));
+        agy_status.last_probed_at = Some(now);
+        agy_status.windows.push(QuotaWindow {
+            window_name: "weekly".to_owned(),
+            bucket: "claude".parse().expect("bucket"),
+            remaining: Some(RemainingPercent::try_from(TEST_CLAUDE_PCT).expect("pct")),
+            resets_at: None,
+        });
+        let agy_lines = quota_view_lines(Some(ProviderKind::Agy), Some(&agy_status), now, false, 0);
+        assert!(agy_lines[0].to_string().contains("claude+gpt/weekly"));
     }
 }
