@@ -154,4 +154,50 @@ mod tests {
             "outside home"
         );
     }
+
+    fn mirrored_env(home: &Path) -> crate::isolation::ProfileEnvironment {
+        crate::isolation::ProfileEnvironment::new(
+            home.join(".local/share/tayassu/profiles/agy/a"),
+            crate::isolation::IsolationStrategy::FakeHome {
+                shared_links: Vec::new(),
+            },
+        )
+        .with_mirror(true)
+    }
+
+    #[test]
+    fn prepare_mirrors_adopts_new_entries_and_backs_up_conflicts() {
+        let home = tempdir().expect("home");
+        fs::create_dir_all(home.path().join(".local/share/ai-memory")).expect("mkdir");
+        fs::write(home.path().join(".local/share/ai-memory/token"), "t").expect("token");
+        fs::create_dir_all(home.path().join(".gemini")).expect("mkdir");
+        let env = mirrored_env(home.path());
+        let root = env.state_root();
+        fs::create_dir_all(root.join(".local/share/ai-memory/logs")).expect("legacy");
+        fs::write(root.join(".local/share/ai-memory/logs/x"), "log").expect("legacy file");
+
+        env.prepare(home.path()).expect("prepare");
+        let link = root.join(".local/share/ai-memory");
+        assert!(link.symlink_metadata().expect("meta").is_symlink());
+        assert_eq!(fs::read_to_string(link.join("token")).expect("token"), "t");
+        let backup = root.join(format!(".local/share/ai-memory{BACKUP_SUFFIX}/logs/x"));
+        assert_eq!(fs::read_to_string(backup).expect("backup"), "log");
+        assert!(
+            root.join(".gemini").symlink_metadata().is_err(),
+            "owned root linked"
+        );
+
+        fs::write(home.path().join("new-file"), "n").expect("new");
+        env.prepare(home.path()).expect("re-prepare");
+        assert_eq!(fs::read_to_string(root.join("new-file")).expect("new"), "n");
+    }
+
+    #[test]
+    fn mirror_disabled_links_nothing_extra() {
+        let home = tempdir().expect("home");
+        fs::write(home.path().join("file"), "").expect("file");
+        let env = mirrored_env(home.path()).with_mirror(false);
+        env.prepare(home.path()).expect("prepare");
+        assert!(env.state_root().join("file").symlink_metadata().is_err());
+    }
 }

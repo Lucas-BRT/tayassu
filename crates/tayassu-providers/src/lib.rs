@@ -668,6 +668,7 @@ OpenRouter      OpenRouter                  stored
             "Custom",
         );
         account.shared_home_links = vec![".custom-tool".to_owned()];
+        account.mirror_home = false;
 
         let fake_home = profiles_root.path().join("agy/agy-custom/home");
         // Pre-create an empty skills directory before host skills exist, then populate host skills.
