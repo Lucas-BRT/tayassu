@@ -630,6 +630,31 @@ OpenRouter      OpenRouter                  stored
 
     #[cfg(unix)]
     #[test]
+    fn agy_fake_home_links_global_gemini_config_mcp_and_hooks() {
+        let real_home = TempDir::new().expect("real home");
+        let profiles_root = TempDir::new().expect("profiles");
+        fs::create_dir_all(real_home.path().join(".gemini/config/plugins")).expect("mkdir plugins");
+        fs::write(
+            real_home.path().join(".gemini/config/mcp_config.json"),
+            r#"{"mcpServers":{"ai-memory":{"command":"ai-memory-mcp"}}}"#,
+        )
+        .expect("write mcp_config.json");
+        fs::write(real_home.path().join(".gemini/config/hooks.json"), "{}")
+            .expect("write hooks.json");
+
+        let account =
+            AccountConfig::new("agy-main".parse().expect("id"), ProviderKind::Agy, "Main");
+        let env = AgyAdapter.build_environment(&account, profiles_root.path());
+        env.prepare(real_home.path()).expect("prepare agy");
+
+        let fake_home = env.profile_dir.join("home");
+        assert!(fake_home.join(".gemini/config/mcp_config.json").is_file());
+        assert!(fake_home.join(".gemini/config/hooks.json").is_file());
+        assert!(fake_home.join(".gemini/config/plugins").is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn fake_home_extends_links_replaces_empty_dirs_and_cleans_removed_links() {
         let real_home = TempDir::new().expect("real home");
         let profiles_root = TempDir::new().expect("profiles");
@@ -659,10 +684,16 @@ OpenRouter      OpenRouter                  stored
                 .is_dir()
         );
         assert!(
-            !env.env_remove
+            env.env_remove
                 .iter()
                 .any(|key| key == "GNOME_KEYRING_CONTROL"),
-            "shared-keyring agy profile should preserve GNOME_KEYRING_CONTROL"
+            "isolated agy profile should strip GNOME_KEYRING_CONTROL"
+        );
+        assert!(
+            env.env_vars
+                .iter()
+                .any(|(key, value)| key == "AGY_CLI_FORCE_FILE_TOKEN_STORAGE" && value == "1"),
+            "isolated agy profile should force file-based token storage"
         );
 
         // Removing `.custom-tool` from `shared_home_links` cleans up the stale managed symlink.

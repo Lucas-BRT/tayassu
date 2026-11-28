@@ -856,9 +856,7 @@ fn account_state(
     match tayassu_core::AccountStatus::classify(account, status, bucket, now) {
         tayassu_core::AccountHealth::Disabled => AccountState::Disabled,
         tayassu_core::AccountHealth::AuthRequired => AccountState::AuthRequired,
-        tayassu_core::AccountHealth::Locked | tayassu_core::AccountHealth::ProbeError => {
-            AccountState::ProbeError
-        }
+        tayassu_core::AccountHealth::ProbeError => AccountState::ProbeError,
         tayassu_core::AccountHealth::Cooling(rem) => AccountState::Cooling(rem),
         tayassu_core::AccountHealth::Exhausted => AccountState::Exhausted,
         tayassu_core::AccountHealth::Partial => AccountState::Partial,
@@ -876,9 +874,9 @@ fn account_state_cell(
     let health = tayassu_core::AccountStatus::classify(account, status, bucket, now);
     let color = match health {
         tayassu_core::AccountHealth::Disabled => Color::DarkGray,
-        tayassu_core::AccountHealth::AuthRequired
-        | tayassu_core::AccountHealth::Locked
-        | tayassu_core::AccountHealth::Partial => Color::Yellow,
+        tayassu_core::AccountHealth::AuthRequired | tayassu_core::AccountHealth::Partial => {
+            Color::Yellow
+        }
         tayassu_core::AccountHealth::ProbeError
         | tayassu_core::AccountHealth::Cooling(_)
         | tayassu_core::AccountHealth::Exhausted => Color::Red,

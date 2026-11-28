@@ -228,6 +228,19 @@ impl ProfileEnvironment {
         self
     }
 
+    /// Appends extra environment variable overrides injected when spawning this profile.
+    #[must_use]
+    pub fn with_env<I, K, V>(mut self, vars: I) -> Self
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: Into<String>,
+        V: Into<String>,
+    {
+        self.env_vars
+            .extend(vars.into_iter().map(|(k, v)| (k.into(), v.into())));
+        self
+    }
+
     /// Sets the managed-service port persisted into the fake `HOME` by [`Self::prepare`].
     #[must_use]
     pub fn with_service_port(mut self, port: u16) -> Self {

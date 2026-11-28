@@ -157,8 +157,6 @@ impl<'a> StatusTable<'a> {
                     .join(" ");
                 let action = if failure.is_authentication() {
                     format!("tayassu login {id}")
-                } else if failure.is_locked() {
-                    format!("tayassu run {id} (or tayassu login {id})")
                 } else {
                     format!("tayassu doctor, then tayassu probe {id}")
                 };

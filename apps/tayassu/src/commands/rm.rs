@@ -14,7 +14,7 @@ pub struct Rm {
     /// Account identifier to remove.
     #[arg(add = ArgValueCandidates::new(account_candidates))]
     id: AccountId,
-    /// Also delete the isolated profile directory and stop any private keyring daemon.
+    /// Also delete the isolated profile directory.
     #[arg(long)]
     purge: bool,
 }
@@ -43,7 +43,6 @@ impl Execute for Rm {
         let adapter = AdapterRegistry.adapter_for(account.provider);
         let profile = adapter.build_environment(&account, &app.paths.profiles_dir);
         if purge {
-            crate::agy_keyring::reset(&account, &profile)?;
             if let Err(err) = fs::remove_dir_all(&profile.profile_dir)
                 && err.kind() != ErrorKind::NotFound
             {

@@ -309,7 +309,6 @@ fn live_probe_updates_buckets_and_routes_per_model_cooldown() {
         "agy",
         "agy-student",
         "--no-login",
-        "--shared-keyring",
         "--priority",
         "10",
         "--binary",
@@ -320,7 +319,6 @@ fn live_probe_updates_buckets_and_routes_per_model_cooldown() {
         "agy",
         "agy-pro",
         "--no-login",
-        "--shared-keyring",
         "--priority",
         "20",
         "--binary",
@@ -739,15 +737,7 @@ fn bash_wrapper_routes_configured_accounts_and_does_not_bypass_disabled_accounts
     fs::set_permissions(&host, fs::Permissions::from_mode(SCRIPT_EXECUTABLE_MODE))
         .expect("chmod host");
     let routed = env.write_mock_script("routed", "#!/bin/sh\nprintf 'routed:%s\\n' \"$*\"\n");
-    env.run_ok(&[
-        "add",
-        "agy",
-        "work",
-        "--no-login",
-        "--shared-keyring",
-        "--binary",
-        &routed,
-    ]);
+    env.run_ok(&["add", "agy", "work", "--no-login", "--binary", &routed]);
     let run_shell = || {
         env.command()
             .get_envs()
@@ -1039,15 +1029,7 @@ fn agy_disabled_window_clears_previous_probe_cooldown_and_keeps_other_quota() {
         "agy.sh",
         "#!/bin/sh\nprintf 'Claude and GPT models\tFHour Limit Remaining\t0%%\t2099-01-01T00:00:00Z\n'\n",
     );
-    env.run_ok(&[
-        "add",
-        "agy",
-        "agy-host",
-        "--no-login",
-        "--shared-keyring",
-        "--binary",
-        &mock,
-    ]);
+    env.run_ok(&["add", "agy", "agy-host", "--no-login", "--binary", &mock]);
     env.run_ok(&["probe", "agy-host"]);
     assert!(
         !env.run_cli(&["run", "agy", "--model", "claude", "--dry-run"])
@@ -1404,15 +1386,7 @@ fn cached_window_past_its_reset_is_shown_as_reset_and_routable() {
         "mock-agy-old.sh",
         "#!/usr/bin/env bash\ncat <<'EOF'\nQuota:\nGemini Models          Five Hour Limit Remaining  0%  2000-01-01 00:00 -03\nEOF\n",
     );
-    env.run_ok(&[
-        "add",
-        "agy",
-        "old",
-        "--binary",
-        &script,
-        "--no-login",
-        "--shared-keyring",
-    ]);
+    env.run_ok(&["add", "agy", "old", "--binary", &script, "--no-login"]);
     env.run_ok(&["probe"]);
 
     let table = env.run_ok(&["ls"]);
@@ -1436,15 +1410,7 @@ fn failed_probe_keeps_cached_windows() {
         "mock-agy-ok.sh",
         "#!/usr/bin/env bash\ncat <<'EOF'\nQuota:\nGemini Models          Weekly Limit Remaining  43%  2099-12-03 06:02 -03\nEOF\n",
     );
-    env.run_ok(&[
-        "add",
-        "agy",
-        "cached",
-        "--binary",
-        &ok,
-        "--no-login",
-        "--shared-keyring",
-    ]);
+    env.run_ok(&["add", "agy", "cached", "--binary", &ok, "--no-login"]);
     env.run_ok(&["probe"]);
 
     let broken = env.write_mock_script("mock-agy-broken.sh", "#!/usr/bin/env bash\nexit 1\n");
@@ -1517,9 +1483,8 @@ fn uninstall_removes_hooks_units_and_binary_while_keeping_data_unless_purged() {
     assert!(!env.dir.path().join("data/tayassu").exists());
 }
 
-#[cfg(target_os = "linux")]
 #[test]
-fn private_agy_keyring_dry_run_and_fallback_preservation() {
+fn agy_uses_isolated_file_token_storage_and_accepts_legacy_config_key() {
     let env = TestEnv::new();
     let config = env.dir.path().join("config/tayassu");
     fs::create_dir_all(&config).unwrap();
@@ -1527,54 +1492,21 @@ fn private_agy_keyring_dry_run_and_fallback_preservation() {
         config.join("config.toml"),
         r#"
 [[accounts]]
-id = "private"
+id = "legacy"
 provider = "agy"
-label = "Private"
+label = "Legacy"
 agy_private_keyring = true
 "#,
     )
     .unwrap();
-    let runtime = env.dir.path().join("runtime");
-    fs::create_dir(&runtime).unwrap();
-    let dry_run = env
-        .command()
-        .env("XDG_RUNTIME_DIR", &runtime)
-        .args(["run", "agy", "--account", "private", "--dry-run"])
-        .output()
-        .unwrap();
-    assert!(dry_run.status.success());
-    assert!(String::from_utf8_lossy(&dry_run.stdout).contains("private Antigravity keyring"));
-    assert!(fs::read_dir(&runtime).unwrap().next().is_none());
 
-    let fallback = env.dir.path().join(
-        "data/tayassu/profiles/agy/private/home/.gemini/antigravity-cli/antigravity-oauth-token",
-    );
-    fs::create_dir_all(fallback.parent().unwrap()).unwrap();
-    fs::write(&fallback, "synthetic").unwrap();
-    let run = env
-        .command()
-        .env("XDG_RUNTIME_DIR", &runtime)
-        .args(["run", "agy", "--account", "private"])
-        .output()
-        .unwrap();
-    assert!(!run.status.success());
-    assert!(String::from_utf8_lossy(&run.stderr).contains("fallback credential exists"));
-    assert_eq!(fs::read_to_string(fallback).unwrap(), "synthetic");
-    assert!(fs::read_dir(runtime).unwrap().next().is_none());
-}
+    let legacy_dry = env.run_ok(&["run", "agy", "--account", "legacy", "--dry-run"]);
+    assert!(legacy_dry.contains("env: AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1"));
+    assert!(!legacy_dry.contains("private Antigravity keyring"));
 
-#[cfg(target_os = "linux")]
-#[test]
-fn add_agy_enables_private_keyring_by_default_and_supports_opt_out() {
-    let env = TestEnv::new();
     env.run_ok(&["add", "agy", "agy-fresh", "--no-login"]);
-    env.run_ok(&["add", "agy", "agy-shared", "--no-login", "--shared-keyring"]);
-
-    let private_dry = env.run_ok(&["run", "agy", "--account", "agy-fresh", "--dry-run"]);
-    assert!(private_dry.contains("authentication: private Antigravity keyring"));
-
-    let shared_dry = env.run_ok(&["run", "agy", "--account", "agy-shared", "--dry-run"]);
-    assert!(!shared_dry.contains("private Antigravity keyring"));
+    let fresh_dry = env.run_ok(&["run", "agy", "--account", "agy-fresh", "--dry-run"]);
+    assert!(fresh_dry.contains("env: AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1"));
 }
 
 #[test]
@@ -1672,15 +1604,7 @@ fn run_and_where_support_positional_account_and_validate_provider() {
     let env = TestEnv::new();
     let echo = env.write_mock_script("echo-args.sh", "#!/bin/sh\nprintf 'args:%s\\n' \"$*\"\n");
 
-    env.run_ok(&[
-        "add",
-        "agy",
-        "agy-marilia",
-        "--no-login",
-        "--shared-keyring",
-        "--binary",
-        &echo,
-    ]);
+    env.run_ok(&["add", "agy", "agy-marilia", "--no-login", "--binary", &echo]);
     env.run_ok(&["add", "claude", "claude-work", "--no-login"]);
 
     let by_provider_and_account = env.run_ok(&["run", "agy", "agy-marilia", "--dry-run"]);
@@ -1732,7 +1656,6 @@ fn shell_completion_filters_by_provider_state_and_models() {
         "agy",
         "agy-lucas",
         "--no-login",
-        "--shared-keyring",
         "--binary",
         &mock_agy,
     ]);
@@ -1741,7 +1664,6 @@ fn shell_completion_filters_by_provider_state_and_models() {
         "agy",
         "agy-marilia",
         "--no-login",
-        "--shared-keyring",
         "--binary",
         &mock_agy,
     ]);
@@ -1838,7 +1760,7 @@ fn rm_purge_deletes_profile_and_doctor_warns_on_orphans() {
 }
 
 #[test]
-fn ls_renders_locked_state_separately_from_auth_and_error() {
+fn ls_accepts_legacy_locked_probe_error_from_older_state_json() {
     let env = TestEnv::new();
     env.run_ok(&["add", "agy", "agy-locked", "--no-login"]);
 
@@ -1855,7 +1777,7 @@ fn ls_renders_locked_state_separately_from_auth_and_error() {
       "cooldowns": [],
       "last_probe_error": {
         "kind": "locked",
-        "message": "keyring is locked or uninitialized; run 'tayassu login agy-locked' in a terminal"
+        "message": "legacy locked keyring entry"
       }
     }
   ]
@@ -1864,9 +1786,8 @@ fn ls_renders_locked_state_separately_from_auth_and_error() {
     .unwrap();
 
     let table = env.run_ok(&["ls"]);
-    assert!(table.contains("LOCKED"), "{table}");
-    assert!(table.contains("locked"), "{table}");
-    assert!(table.contains("tayassu run agy-locked"), "{table}");
+    assert!(table.contains("ERROR"), "{table}");
+    assert!(table.contains("tayassu probe agy-locked"), "{table}");
 }
 
 #[cfg(unix)]
@@ -1904,7 +1825,6 @@ fn nested_fake_home_preserves_host_routing_injects_gh_token_and_cleans_removed_s
         "agy",
         "agy-shared",
         "--no-login",
-        "--shared-keyring",
         "--binary",
         &mock_agy,
     ]);

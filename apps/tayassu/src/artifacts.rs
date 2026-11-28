@@ -7,7 +7,6 @@ use anyhow::{Context, Result};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
-use tayassu_providers::AdapterRegistry;
 
 /// Relative path under `$XDG_CONFIG_HOME` where `systemd --user` units live.
 const SYSTEMD_USER_REL_DIR: &str = "systemd/user";
@@ -357,11 +356,6 @@ impl ManagedArtifact for UserData {
     }
 
     fn remove(&self, app: &App) -> Result<Vec<String>> {
-        for account in &app.config.accounts {
-            let adapter = AdapterRegistry.adapter_for(account.provider);
-            let profile = adapter.build_environment(account, &app.paths.profiles_dir);
-            let _ = crate::agy_keyring::reset(account, &profile);
-        }
         let mut removed = Vec::new();
         for dir in Self::data_dirs(app) {
             fs::remove_dir_all(&dir)

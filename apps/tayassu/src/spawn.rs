@@ -161,17 +161,12 @@ pub fn transfer_opencode_auth(
     Ok(())
 }
 
-pub fn prepare_profile(
-    account: &AccountConfig,
-    paths: &XdgPaths,
-    operation: crate::agy_keyring::Operation,
-) -> Result<ProfileEnvironment> {
+pub fn prepare_profile(account: &AccountConfig, paths: &XdgPaths) -> Result<ProfileEnvironment> {
     let adapter = tayassu_providers::AdapterRegistry.adapter_for(account.provider);
-    let mut profile = adapter.build_environment(account, &paths.profiles_dir);
+    let profile = adapter.build_environment(account, &paths.profiles_dir);
     profile
         .prepare(&paths.home_dir)
         .with_context(|| format!("failed to prepare profile for {}", account.id))?;
-    crate::agy_keyring::prepare(account, &mut profile, operation)?;
     Ok(profile)
 }
 

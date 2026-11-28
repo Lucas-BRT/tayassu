@@ -1,4 +1,3 @@
-use crate::agy_keyring::KeyringLockedError;
 use crate::claude_usage;
 use crate::opencode_usage::{self, copilot_probe_mutex};
 use crate::quota_rpc;
@@ -171,7 +170,7 @@ pub fn probe_accounts(
                 Err(err) => {
                     err_count += 1;
                     let failure = classify_failure(&err);
-                    if failure.is_authentication() || failure.is_locked() {
+                    if failure.is_authentication() {
                         auth_failures += 1;
                     }
                     status.set_probe_failure(failure);
@@ -211,8 +210,6 @@ fn classify_failure(err: &anyhow::Error) -> ProbeFailure {
         Some(ProviderError::AuthenticationRequired { .. })
     ) {
         ProbeFailure::authentication(err.to_string())
-    } else if KeyringLockedError::is_in(err) {
-        ProbeFailure::locked(format!("{err:#}"))
     } else {
         ProbeFailure::other(format!("{err:#}"))
     }
@@ -252,8 +249,7 @@ pub(crate) fn run_single_probe(
     });
 
     let adapter = AdapterRegistry.adapter_for(account.provider);
-    let env_profile =
-        crate::spawn::prepare_profile(account, paths, crate::agy_keyring::Operation::Probe)?;
+    let env_profile = crate::spawn::prepare_profile(account, paths)?;
 
     let executable = account_executable(account, &paths.home_dir);
     if account.provider == ProviderKind::Opencode {
@@ -348,18 +344,13 @@ fn probe_process(
     cmd.args(args);
     env_profile.apply_to_command(&mut cmd);
 
-    let output = if account.uses_private_agy_keyring() {
-        crate::agy_keyring::probe_output(&mut cmd)
-    } else {
-        run_bounded_output(
-            &mut cmd,
-            DEFAULT_PROBE_TIMEOUT,
-            MAX_PROBE_STREAM_BYTES,
-            &format!("{} probe", account.provider),
-        )
-    };
-    crate::agy_keyring::check_after_launch(account, env_profile)?;
-    output.with_context(|| {
+    run_bounded_output(
+        &mut cmd,
+        DEFAULT_PROBE_TIMEOUT,
+        MAX_PROBE_STREAM_BYTES,
+        &format!("{} probe", account.provider),
+    )
+    .with_context(|| {
         format!(
             "failed to run probe '{}' for account '{}'",
             executable.display(),

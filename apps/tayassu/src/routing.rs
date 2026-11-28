@@ -1,4 +1,3 @@
-use crate::agy_keyring::KeyringLockedError;
 use crate::app::App;
 use crate::commands::login::Login;
 use crate::probing::probe_accounts;
@@ -137,10 +136,7 @@ impl App {
             };
 
             let adapter = AdapterRegistry.adapter_for(account.provider);
-            let Some(env_profile) = self.prepare_profile_for_run(&account, !req.args.is_empty())?
-            else {
-                return Ok(());
-            };
+            let env_profile = self.prepare_profile_for_run(&account)?;
 
             let provider = account.provider;
             let id_for_cwd = account.id.clone();
@@ -168,7 +164,6 @@ impl App {
                 &arguments,
             )?;
 
-            crate::agy_keyring::check_after_launch(&account, &env_profile)?;
             let exit_code = outcome.status.code().unwrap_or(SIGNAL_FALLBACK_EXIT_CODE);
             // A clean exit never signals a limit; stderr noise must not cool the account down.
             let rate_limit_hit = if outcome.status.success() {
@@ -206,36 +201,16 @@ impl App {
     fn prepare_profile_for_run(
         &mut self,
         account: &AccountConfig,
-        has_args: bool,
-    ) -> Result<Option<tayassu_providers::ProfileEnvironment>> {
+    ) -> Result<tayassu_providers::ProfileEnvironment> {
         let interactive = io::stdin().is_terminal();
         let needs_auth = self
             .state
             .status_for(&account.id)
             .is_some_and(AccountStatus::needs_login);
-        let redirect_reason = if needs_auth && interactive {
-            Some("account requires authentication")
-        } else {
-            match crate::spawn::prepare_profile(
-                account,
-                &self.paths,
-                crate::agy_keyring::Operation::Run,
-            ) {
-                Ok(profile) => return Ok(Some(profile)),
-                Err(error) if KeyringLockedError::is_in(&error) && interactive => {
-                    Some("private keyring is not initialized yet")
-                }
-                Err(error) => return Err(error),
-            }
-        };
-        if let Some(reason) = redirect_reason {
-            self.redirect_to_login(account, reason)?;
-            if account.uses_private_agy_keyring() && !has_args {
-                return Ok(None);
-            }
+        if needs_auth && interactive {
+            self.redirect_to_login(account, "account requires authentication")?;
         }
-        crate::spawn::prepare_profile(account, &self.paths, crate::agy_keyring::Operation::Run)
-            .map(Some)
+        crate::spawn::prepare_profile(account, &self.paths)
     }
 
     fn redirect_to_login(&mut self, account: &AccountConfig, reason: &str) -> Result<()> {
@@ -247,17 +222,6 @@ impl App {
         )?;
         stderr.flush()?;
         Login::run(self, account, &mut stderr)?;
-        let account_id = account.id.clone();
-        self.update_state(|state| {
-            let status = state.status_for_mut(&account_id);
-            if status
-                .last_probe_error
-                .as_ref()
-                .is_some_and(|failure| failure.is_authentication() || failure.is_locked())
-            {
-                status.last_probe_error = None;
-            }
-        })?;
         Ok(())
     }
 
@@ -338,9 +302,6 @@ impl App {
         writeln!(out, "executable: {}", executable.display())?;
         let adapter = AdapterRegistry.adapter_for(account.provider);
         let profile = adapter.build_environment(&account, &self.paths.profiles_dir);
-        if account.uses_private_agy_keyring() {
-            writeln!(out, "authentication: private Antigravity keyring")?;
-        }
         for (key, value) in &profile.env_vars {
             writeln!(out, "env: {key}={value}")?;
         }
@@ -619,17 +580,4 @@ fn is_resume_invocation(args: &[String]) -> bool {
             .iter()
             .any(|flag| arg == flag || arg.starts_with(&format!("{flag}=")))
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::agy_keyring::KeyringLockedError;
-    use anyhow::Context;
-
-    #[test]
-    fn detects_wrapped_keyring_locked_error() {
-        let base: anyhow::Result<()> = Err(KeyringLockedError("locked".to_owned()).into());
-        let wrapped = base.context("private Antigravity keyring for 'agy-lucas'");
-        assert!(KeyringLockedError::is_in(&wrapped.unwrap_err()));
-    }
 }

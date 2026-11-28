@@ -132,10 +132,14 @@ const OPENCODE_STRIPPED_ENV_VARS: &[&str] = &[
 /// Ambient host environment variables cleared before launching a custom provider profile.
 const CUSTOM_STRIPPED_ENV_VARS: &[&str] = &[ENV_GNOME_KEYRING_CONTROL];
 
+/// Environment overrides injected into isolated `agy` profiles so OAuth tokens stay per-profile on disk.
+const AGY_EXTRA_ENV_VARS: &[(&str, &str)] = &[("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1")];
+
 /// Profile-relative auth files or directories cleared when initializing a brand-new `agy` account.
 const AGY_AUTH_PATHS: &[&str] = &[
     ".local/share/keyrings",
     ".gemini/antigravity-cli/antigravity-oauth-token",
+    ".gemini/antigravity-cli/antigravity-keyring-unavailable",
     ".config/antigravity/plugin-secrets.json",
 ];
 
@@ -163,6 +167,10 @@ const AGY_EXTRA_SHARED_LINKS: &[&str] = &[
     ".gemini/antigravity-cli/skills",
     ".gemini/antigravity-cli/mcp",
     ".gemini/antigravity-cli/mcp_config.json",
+    ".gemini/config/mcp_config.json",
+    ".gemini/config/hooks.json",
+    ".gemini/config/plugins",
+    ".gemini/config/skills",
     ".gemini/GEMINI.md",
 ];
 
@@ -275,7 +283,7 @@ const AGY_SPEC: ProviderSpec = ProviderSpec {
     seed_files: &[],
     stripped_env_vars: AGY_STRIPPED_ENV_VARS,
     auth_paths: AGY_AUTH_PATHS,
-    login_args: &["--print=/usage"],
+    login_args: &[],
     update_args: Some(&["update"]),
     migration_files: &[HostMigrationSpec {
         source_rel: ".gemini/antigravity-cli/settings.json",
@@ -525,6 +533,11 @@ pub trait ProviderAdapter: Send + Sync {
         self.stripped_env_vars().to_vec()
     }
 
+    /// Extra environment variables injected into isolated profiles for this provider.
+    fn extra_env_vars(&self) -> &'static [(&'static str, &'static str)] {
+        &[]
+    }
+
     /// Relative auth files or directories under [`ProfileEnvironment::state_root`] cleared when
     /// creating a fresh profile with `tayassu add`.
     fn auth_paths(&self) -> &'static [&'static str] {
@@ -577,6 +590,7 @@ pub trait ProviderAdapter: Send + Sync {
             .map(|&(src, dst)| SharedLink::mapped(src, dst))
             .collect();
         ProfileEnvironment::new(profile_dir, self.isolation(account))
+            .with_env(self.extra_env_vars().iter().copied())
             .with_removed_env(self.stripped_env_vars_for(account))
             .with_extra_links(extra_links)
             .with_json_merges(spec.json_merges.to_vec())
@@ -706,16 +720,8 @@ impl ProviderAdapter for AgyAdapter {
         &AGY_SPEC
     }
 
-    fn stripped_env_vars_for(&self, account: &AccountConfig) -> Vec<&'static str> {
-        if account.agy_private_keyring {
-            AGY_STRIPPED_ENV_VARS.to_vec()
-        } else {
-            AGY_STRIPPED_ENV_VARS
-                .iter()
-                .copied()
-                .filter(|&var| var != ENV_GNOME_KEYRING_CONTROL)
-                .collect()
-        }
+    fn extra_env_vars(&self) -> &'static [(&'static str, &'static str)] {
+        AGY_EXTRA_ENV_VARS
     }
 
     fn probe_command(&self) -> Option<ProbeCommand> {

@@ -18,10 +18,6 @@ const SENSITIVE_CRED_FILES: &[&str] = &[
     ".config/antigravity/plugin-secrets.json",
 ];
 
-/// Binaries required on Linux for private Antigravity keyrings.
-#[cfg(target_os = "linux")]
-const PRIVATE_KEYRING_BINARIES: &[&str] = &["dbus-daemon", "gdbus", "gnome-keyring-daemon"];
-
 /// Mask matching group/other permission bits on Unix (`0o077`).
 #[cfg(unix)]
 const GROUP_OTHER_PERM_MASK: u32 = 0o077;
@@ -127,7 +123,6 @@ impl DoctorReport {
             check_credential_permissions(&state_root, &subject, &mut report);
         }
 
-        check_private_keyring_deps(accounts, &paths.home_dir, path_env.as_deref(), &mut report);
         check_orphaned_profiles(accounts, &paths.profiles_dir, &mut report);
 
         report
@@ -197,62 +192,6 @@ fn check_credential_permissions(state_root: &Path, subject: &str, report: &mut D
 
 #[cfg(not(unix))]
 fn check_credential_permissions(_state_root: &Path, _subject: &str, _report: &mut DoctorReport) {}
-
-#[cfg(target_os = "linux")]
-fn check_private_keyring_deps(
-    accounts: &[AccountConfig],
-    home_dir: &Path,
-    path_env: Option<&std::ffi::OsStr>,
-    report: &mut DoctorReport,
-) {
-    if !accounts.iter().any(AccountConfig::uses_private_agy_keyring) {
-        return;
-    }
-    if crate::agy_keyring::runtime_root().is_some() {
-        report.push(
-            CheckLevel::Ok,
-            "agy-keyring",
-            "XDG_RUNTIME_DIR is configured for private keyrings",
-        );
-    } else {
-        report.push(
-            CheckLevel::Error,
-            "agy-keyring",
-            "XDG_RUNTIME_DIR must point to an absolute runtime directory for private agy keyrings",
-        );
-    }
-    let missing: Vec<&str> = PRIVATE_KEYRING_BINARIES
-        .iter()
-        .copied()
-        .filter(|bin| {
-            HostDiscovery
-                .resolve_executable(bin, home_dir, path_env)
-                .is_none()
-        })
-        .collect();
-    if missing.is_empty() {
-        report.push(
-            CheckLevel::Ok,
-            "agy-keyring",
-            "all private keyring dependencies found on PATH",
-        );
-    } else {
-        report.push(
-            CheckLevel::Error,
-            "agy-keyring",
-            format!("missing private keyring tool(s): {}", missing.join(", ")),
-        );
-    }
-}
-
-#[cfg(not(target_os = "linux"))]
-fn check_private_keyring_deps(
-    _accounts: &[AccountConfig],
-    _home_dir: &Path,
-    _path_env: Option<&std::ffi::OsStr>,
-    _report: &mut DoctorReport,
-) {
-}
 
 fn check_orphaned_profiles(
     accounts: &[AccountConfig],

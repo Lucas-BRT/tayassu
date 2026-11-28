@@ -116,8 +116,6 @@ pub enum AccountHealth {
     Disabled,
     /// Last probe reported missing or expired authentication.
     AuthRequired,
-    /// Private keyring is locked or uninitialized.
-    Locked,
     /// Last probe failed for a non-authentication reason.
     ProbeError,
     /// Requested model bucket is currently under an active cooldown.
@@ -142,7 +140,6 @@ impl AccountHealth {
         match self {
             Self::Disabled => "DISABLED".to_owned(),
             Self::AuthRequired => "AUTH".to_owned(),
-            Self::Locked => "LOCKED".to_owned(),
             Self::ProbeError => "ERROR".to_owned(),
             Self::Cooling(remaining) => {
                 let rem = remaining.map_or_else(|| "0m".to_owned(), format_countdown);
@@ -253,9 +250,8 @@ impl CooldownEntry {
 pub enum ProbeFailureKind {
     /// The isolated profile has no valid credentials.
     Authentication,
-    /// The profile's private keyring is locked or uninitialized.
-    Locked,
-    /// Any other probe failure.
+    /// Any other probe failure (also accepts legacy `"locked"` entries from older `state.json`).
+    #[serde(alias = "locked")]
     Other,
 }
 
@@ -278,15 +274,6 @@ impl ProbeFailure {
         }
     }
 
-    /// Creates a locked-keyring failure.
-    #[must_use]
-    pub fn locked(message: impl Into<String>) -> Self {
-        Self {
-            kind: ProbeFailureKind::Locked,
-            message: message.into(),
-        }
-    }
-
     /// Creates a non-authentication failure.
     #[must_use]
     pub fn other(message: impl Into<String>) -> Self {
@@ -300,12 +287,6 @@ impl ProbeFailure {
     #[must_use]
     pub const fn is_authentication(&self) -> bool {
         matches!(self.kind, ProbeFailureKind::Authentication)
-    }
-
-    /// Returns `true` when the profile's private keyring is locked or uninitialized.
-    #[must_use]
-    pub const fn is_locked(&self) -> bool {
-        matches!(self.kind, ProbeFailureKind::Locked)
     }
 }
 
@@ -412,8 +393,6 @@ impl AccountStatus {
         if let Some(failure) = status.and_then(|st| st.last_probe_error.as_ref()) {
             return if failure.is_authentication() {
                 AccountHealth::AuthRequired
-            } else if failure.is_locked() {
-                AccountHealth::Locked
             } else {
                 AccountHealth::ProbeError
             };
@@ -441,19 +420,11 @@ impl AccountStatus {
         AccountHealth::Ready
     }
 
-    /// Returns the compact login verification label (`required`, `locked`, `ok`, `unverified`).
+    /// Returns the compact login verification label (`required`, `ok`, `unverified`).
     #[must_use]
     pub fn login_label(status: Option<&Self>) -> &'static str {
         match status {
             Some(st) if st.needs_login() => "required",
-            Some(st)
-                if st
-                    .last_probe_error
-                    .as_ref()
-                    .is_some_and(ProbeFailure::is_locked) =>
-            {
-                "locked"
-            }
             Some(st) if st.last_probe_error.is_none() && st.last_probed_at.is_some() => "ok",
             _ => "unverified",
         }
