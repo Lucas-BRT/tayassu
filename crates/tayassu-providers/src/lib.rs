@@ -4,6 +4,7 @@ pub mod adapter;
 pub mod error;
 pub mod isolation;
 pub mod migration;
+pub mod mirror;
 mod quota_snapshot;
 
 pub use adapter::{
