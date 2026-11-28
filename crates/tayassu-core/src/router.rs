@@ -176,6 +176,29 @@ impl AccountRouter {
         requested: &ModelBucket,
         now: DateTime<Utc>,
     ) -> Option<ModelBucket> {
+        if provider == ProviderKind::Agy
+            && requested == &ModelBucket::default_bucket()
+            && let Some(status) = status
+        {
+            let mut families = status.windows.iter().filter(|window| {
+                matches!(window.bucket.as_str(), "claude" | "gemini")
+                    && window.remaining.is_some()
+                    && window.resets_at.is_none_or(|reset| reset > now)
+            });
+            if let Some(first) = families.next() {
+                return std::iter::once(first)
+                    .chain(families)
+                    .map(|window| &window.bucket)
+                    .filter(|bucket| self.accepts(Some(status), bucket, now))
+                    .max_by_key(|bucket| {
+                        (
+                            status.lowest_remaining_percent(bucket, now),
+                            Reverse(*bucket),
+                        )
+                    })
+                    .cloned();
+            }
+        }
         if self.require_quota && provider == ProviderKind::Opencode {
             let status = status?;
             if requested == &ModelBucket::default_bucket() {

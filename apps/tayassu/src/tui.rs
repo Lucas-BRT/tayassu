@@ -177,6 +177,8 @@ pub enum DashAction {
     None,
     /// Probe all configured accounts and refresh runtime state.
     ProbeAll,
+    /// Cycle the provider filter.
+    NextProvider,
     /// Clear active cooldowns on the currently selected account.
     ClearSelectedCooldowns,
     /// Exit the dashboard cleanly.
@@ -190,6 +192,7 @@ pub struct DashboardState {
     status_message: String,
     sort_mode: SortMode,
     filter_mode: FilterMode,
+    provider_filter: Option<tayassu_core::ProviderKind>,
     detail_scroll: u16,
     show_models: bool,
     scope_index: usize,
@@ -203,6 +206,7 @@ impl Default for DashboardState {
             status_message: "Ready".to_owned(),
             sort_mode: SortMode::Configured,
             filter_mode: FilterMode::All,
+            provider_filter: None,
             detail_scroll: 0,
             show_models: false,
             scope_index: 0,
@@ -228,6 +232,10 @@ impl DashboardState {
         let default_bucket = ModelBucket::default_bucket();
         let mut visible: Vec<&AccountConfig> = accounts
             .iter()
+            .filter(|account| {
+                self.provider_filter
+                    .is_none_or(|kind| account.provider == kind)
+            })
             .filter(|account| {
                 let status = statuses.iter().find(|st| st.account_id == account.id);
                 self.filter_mode
@@ -353,6 +361,7 @@ impl DashboardState {
                 self.detail_scroll = 0;
                 DashAction::None
             }
+            KeyCode::Char('p') => DashAction::NextProvider,
             KeyCode::Char('r') => DashAction::ProbeAll,
             KeyCode::Char('c') => DashAction::ClearSelectedCooldowns,
             KeyCode::Char('s') => {
@@ -486,7 +495,8 @@ impl DashboardState {
         ];
 
         let title = format!(
-            " Accounts [sort: {} | filter: {}] ",
+            " Accounts [provider: {} | sort: {} | filter: {}] ",
+            self.provider_filter.map_or("all", |kind| kind.as_str()),
             self.sort_mode.label(),
             self.filter_mode.label()
         );
@@ -515,7 +525,7 @@ impl DashboardState {
                     .fg(Color::Cyan)
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::raw("account  "),
+            Span::raw("account  p provider  "),
             Span::styled(
                 "PgUp/PgDn ",
                 Style::default()
@@ -714,6 +724,20 @@ where
         {
             match ui.handle_key(key.code, key.modifiers, visible.len()) {
                 DashAction::None => {}
+                DashAction::NextProvider => {
+                    let mut providers: Vec<_> =
+                        accounts.iter().map(|account| account.provider).collect();
+                    providers.sort_unstable_by_key(|kind| kind.as_str());
+                    providers.dedup();
+                    let next = providers
+                        .iter()
+                        .position(|kind| Some(*kind) == ui.provider_filter)
+                        .map_or(0, |index| index + 1);
+                    ui.provider_filter = providers.get(next).copied();
+                    ui.selected = 0;
+                    ui.detail_scroll = 0;
+                    ui.scope_index = 0;
+                }
                 DashAction::Quit => break,
                 DashAction::ProbeAll => {
                     if pending.is_some() {
@@ -925,7 +949,7 @@ fn quota_view_lines(
             }
         }
         if entries.is_empty() {
-            entries.push(Line::from("  No model catalog · press r"));
+            entries.push(Line::from("  Catalog: OpenCode only"));
         }
     } else {
         for window in status
@@ -941,12 +965,19 @@ fn quota_view_lines(
                     format!("reset {}", time.format("%m-%d %H:%M UTC"))
                 }
             });
-            entries.push(quota_line(
-                &format!("{}/{}", window.bucket, window.window_name),
-                if expired { None } else { window.remaining },
-                window.is_exhausted_at(now),
-                reset.as_deref(),
-            ));
+            let name = format!("{}/{}", window.bucket, window.window_name);
+            let remaining = if expired { None } else { window.remaining };
+            if let Some(reset) = reset {
+                let percent = remaining.map_or_else(|| "—".to_owned(), |value| value.to_string());
+                entries.push(Line::from(format!("  {percent} · {reset} · {name}")));
+            } else {
+                entries.push(quota_line(
+                    &name,
+                    remaining,
+                    window.is_exhausted_at(now),
+                    None,
+                ));
+            }
         }
         if entries.is_empty() {
             entries.push(Line::from("  No measured quota · press r"));
@@ -1153,7 +1184,7 @@ mod tests {
     }
 
     #[test]
-    fn dashboard_keeps_full_quota_text_and_counts_partial_accounts() {
+    fn dashboard_keeps_full_quota_text_for_exhausted_agy_accounts() {
         let now = Utc::now();
         let account =
             AccountConfig::new("agy-host".parse().expect("id"), ProviderKind::Agy, "Host");
@@ -1196,8 +1227,9 @@ mod tests {
         assert!(rendered.contains("claude:50%(1h30m)"), "{rendered}");
         assert!(rendered.contains("gemini:31%(1h30m)"), "{rendered}");
         assert!(rendered.contains("0 ready"));
-        assert!(rendered.contains("1 partial"));
-        assert!(rendered.contains("0 unavailable"));
+        assert!(rendered.contains("0 partial"));
+        assert!(rendered.contains("1 unavailable"));
+        assert!(rendered.contains("EXHAUSTED"));
         assert!(!rendered.contains("Press 'r' to probe accounts"));
 
         let backend = TestBackend::new(NARROW_TEST_TERM_WIDTH, TEST_TERM_HEIGHT);

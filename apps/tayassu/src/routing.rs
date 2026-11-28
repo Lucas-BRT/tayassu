@@ -20,6 +20,10 @@ use tracing::{info, warn};
 /// Maximum attempts allowed when `--failover` is enabled (primary + 1 fallback account).
 const MAX_FAILOVER_ATTEMPTS: usize = 2;
 
+/// Agy CLI model IDs used when selecting a measured quota family.
+const AGY_CLAUDE_MODEL: &str = "claude-sonnet-5-5-medium";
+const AGY_GEMINI_MODEL: &str = "gemini-4-carbon-medium";
+
 /// CLI flags indicating the user is resuming an existing conversation in the current directory.
 const RESUME_FLAGS: &[&str] = &["-c", "--continue", "-r", "--resume", "--conversation"];
 
@@ -40,6 +44,7 @@ impl RunRequest {
         let use_model = self.require_quota
             && match provider {
                 ProviderKind::Opencode => true,
+                ProviderKind::Agy => matches!(bucket.as_str(), "claude" | "gemini"),
                 ProviderKind::Claude => matches!(bucket.as_str(), "opus" | "sonnet" | "haiku"),
                 _ => false,
             };
@@ -57,7 +62,12 @@ impl RunRequest {
         let index = usize::from(
             provider == ProviderKind::Opencode && args.first().is_some_and(|arg| arg == "run"),
         );
-        args.splice(index..index, ["--model".to_owned(), bucket.to_string()]);
+        let model = match (provider, bucket.as_str()) {
+            (ProviderKind::Agy, "claude") => AGY_CLAUDE_MODEL,
+            (ProviderKind::Agy, "gemini") => AGY_GEMINI_MODEL,
+            _ => bucket.as_str(),
+        };
+        args.splice(index..index, ["--model".to_owned(), model.to_owned()]);
         Ok(args)
     }
 }
@@ -84,11 +94,48 @@ impl std::fmt::Display for SelectionReason {
 }
 
 impl App {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Keep the launch and retry lifecycle together"
+    )]
     pub(crate) fn run_agent(&mut self, req: &RunRequest, out: &mut impl Write) -> Result<()> {
         let cwd = env::current_dir().context("failed to resolve current directory")?;
         let project_cfg = ProjectConfig::discover(&cwd)
             .context("failed to load .tayassu.toml")?
             .map(|(_, cfg)| cfg);
+
+        let provider = ProviderKind::Opencode;
+        if req.provider == Some(provider)
+            && req.account.is_none()
+            && req.chain.is_none()
+            && !req.require_quota
+            && !self
+                .config
+                .accounts
+                .iter()
+                .any(|account| account.provider == provider)
+        {
+            let executable = tayassu_providers::HostDiscovery
+                .resolve_executable(
+                    provider.default_binary(),
+                    &self.paths.home_dir,
+                    env::var_os("PATH").as_deref(),
+                )
+                .context("OpenCode executable not found")?;
+            if req.dry_run {
+                writeln!(out, "selection: native OpenCode configuration")?;
+                writeln!(out, "executable: {}", executable.display())?;
+                return Ok(());
+            }
+            let status = process::Command::new(executable)
+                .args(&req.args)
+                .status()
+                .context("failed to launch OpenCode")?;
+            if !status.success() {
+                process::exit(status.code().unwrap_or(SIGNAL_FALLBACK_EXIT_CODE));
+            }
+            return Ok(());
+        }
 
         let effective_policy = req
             .policy
@@ -137,6 +184,9 @@ impl App {
 
             let adapter = AdapterRegistry.adapter_for(account.provider);
             let env_profile = self.prepare_profile_for_run(&account)?;
+            if !failed_accounts.is_empty() {
+                let _ = writeln!(io::stderr(), "tayassu: failing over to '{}'", account.id);
+            }
 
             let provider = account.provider;
             let id_for_cwd = account.id.clone();
@@ -175,13 +225,12 @@ impl App {
             if let Some(cooldown) = rate_limit_hit {
                 self.record_rate_limit(&account.id, cooldown)?;
 
-                if req.failover && attempt < max_attempts && reason != SelectionReason::Resume {
+                if req.failover
+                    && attempt < max_attempts
+                    && !matches!(reason, SelectionReason::Forced | SelectionReason::Resume)
+                {
                     drop(session_guard);
                     failed_accounts.push((account.id.clone(), exit_code));
-                    let _ = writeln!(
-                        io::stderr(),
-                        "tayassu: failing over to next available account..."
-                    );
                     continue;
                 }
             }

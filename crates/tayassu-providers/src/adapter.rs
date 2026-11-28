@@ -636,8 +636,16 @@ pub trait ProviderAdapter: Send + Sync {
             .lines()
             .find_map(parse_retry_after_secs)
             .unwrap_or(DEFAULT_FALLBACK_COOLDOWN_SECS);
+        let bucket = if self.kind() == ProviderKind::Agy
+            && bucket == &ModelBucket::default_bucket()
+            && lowered.contains("third-party quota reached")
+        {
+            "claude".parse().ok()?
+        } else {
+            bucket.clone()
+        };
         Some(CooldownEntry {
-            bucket: bucket.clone(),
+            bucket,
             resets_at: now + TimeDelta::seconds(duration_secs),
             reason: format!("detected-rate-limit:{}", self.kind()),
         })
@@ -790,7 +798,9 @@ impl ProviderAdapter for AgyAdapter {
             let resets_at = columns
                 .get(3)
                 .map(|raw_ts| Self::parse_reset_timestamp(raw_ts))
-                .transpose()?;
+                .transpose()?
+                // Agy uses the Unix epoch when the quota window has not started.
+                .filter(|reset| *reset > DateTime::<Utc>::UNIX_EPOCH);
 
             if remaining.is_exhausted()
                 && let Some(reset_instant) = resets_at
@@ -1289,21 +1299,23 @@ fn is_marker_adjacent_to_error_keyword(lowered: &str, marker: &str) -> bool {
 }
 
 fn parse_compact_duration_token(token: &str) -> Option<i64> {
-    if token.len() < 2 {
-        return None;
+    let mut remaining = token.strip_prefix('+').unwrap_or(token);
+    let mut total: i64 = 0;
+    while !remaining.is_empty() {
+        let unit_start = remaining.find(|ch: char| !ch.is_ascii_digit())?;
+        let (digits, suffix) = remaining.split_at(unit_start);
+        let value: i64 = digits.parse().ok()?;
+        let multiplier = match suffix.as_bytes().first()? {
+            b'h' => SECS_PER_HOUR,
+            b'm' => SECS_PER_MINUTE,
+            b's' => 1,
+            b'd' => SECS_PER_DAY,
+            _ => return None,
+        };
+        total = total.saturating_add(value.saturating_mul(multiplier));
+        remaining = &suffix[1..];
     }
-    let (digits, suffix) = token.split_at(token.len() - 1);
-    let value: i64 = digits.parse().ok()?;
-    if value <= 0 {
-        return None;
-    }
-    match suffix {
-        "h" => Some(value.saturating_mul(SECS_PER_HOUR)),
-        "m" => Some(value.saturating_mul(SECS_PER_MINUTE)),
-        "s" => Some(value),
-        "d" => Some(value.saturating_mul(SECS_PER_DAY)),
-        _ => None,
-    }
+    (total > 0).then_some(total)
 }
 
 fn unit_multiplier_secs(unit: &str) -> Option<i64> {
