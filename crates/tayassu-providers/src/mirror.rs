@@ -49,7 +49,9 @@ pub fn data_root_rel(profile_dir: &Path, real_home: &Path) -> Option<PathBuf> {
 #[must_use]
 pub fn mirror_plan(real_home: &Path, skip: &[PathBuf]) -> Vec<SharedLink> {
     let mut out = Vec::new();
-    walk(real_home, Path::new(""), skip, &mut out);
+    if let Ok(real_home) = real_home.canonicalize() {
+        walk(&real_home, Path::new(""), skip, &mut out);
+    }
     out
 }
 
@@ -98,16 +100,37 @@ fn walk(real_home: &Path, rel: &Path, skip: &[PathBuf], out: &mut Vec<SharedLink
         if skip.contains(&child) || name.to_string_lossy().ends_with(BACKUP_SUFFIX) {
             continue;
         }
-        let is_real_dir = real_home
-            .join(&child)
-            .symlink_metadata()
-            .is_ok_and(|meta| meta.is_dir());
-        if is_real_dir && skip.iter().any(|root| root.starts_with(&child)) {
-            walk(real_home, &child, skip, out);
-        } else if let Some(text) = child.to_str() {
+        let source = real_home.join(&child);
+        let Ok(metadata) = source.symlink_metadata() else {
+            continue;
+        };
+        if skip.iter().any(|root| root.starts_with(&child)) {
+            if metadata.is_dir() {
+                walk(real_home, &child, skip, out);
+            }
+            continue;
+        }
+        if metadata.is_symlink()
+            && !source.canonicalize().is_ok_and(|target| {
+                skip.iter().all(|root| {
+                    let excluded = real_home.join(root);
+                    !paths_overlap(&target, &excluded)
+                        && !excluded
+                            .canonicalize()
+                            .is_ok_and(|resolved| paths_overlap(&target, &resolved))
+                })
+            })
+        {
+            continue;
+        }
+        if let Some(text) = child.to_str() {
             out.push(SharedLink::same(text));
         }
     }
+}
+
+fn paths_overlap(left: &Path, right: &Path) -> bool {
+    left.starts_with(right) || right.starts_with(left)
 }
 
 #[cfg(test)]
@@ -147,6 +170,28 @@ mod tests {
                 "Projects"
             ]
         );
+    }
+
+    #[test]
+    fn preserves_explicit_destinations_and_skips_aliases_to_excluded_roots() {
+        let home = tempdir().expect("home");
+        for dir in [".local/bin", ".local/tools", ".claude/private", ".cache"] {
+            fs::create_dir_all(home.path().join(dir)).expect("mkdir");
+        }
+        for (target, name) in [
+            (".claude/private", "auth-alias"),
+            ("auth-alias", "second-alias"),
+            (".", "home-alias"),
+            (".local/tools", "tools-alias"),
+            ("missing", "broken-alias"),
+        ] {
+            std::os::unix::fs::symlink(target, home.path().join(name)).expect("symlink");
+        }
+        let profile = home.path().join(".local/share/tayassu/profiles/a");
+        let mut skip = skip_roots(&profile, home.path());
+        skip.push(PathBuf::from(".local/bin"));
+        let plan = mirror_plan(home.path(), &skip);
+        assert_eq!(dests(&plan), [".local/tools", "tools-alias"]);
     }
 
     #[test]

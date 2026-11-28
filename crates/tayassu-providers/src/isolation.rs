@@ -320,13 +320,13 @@ impl ProfileEnvironment {
         let mut links = self.all_shared_links();
         let mut mirrored = BTreeSet::new();
         if self.mirror && matches!(self.strategy, IsolationStrategy::FakeHome { .. }) {
-            let explicit: BTreeSet<String> = links.iter().map(|l| l.dest_rel.clone()).collect();
-            let skip = skip_roots(&self.profile_dir, real_home);
+            let mut skip = skip_roots(&self.profile_dir, real_home);
+            for link in &links {
+                skip.push(validate_relative_link(&link.dest_rel)?.to_path_buf());
+            }
             for link in mirror_plan(real_home, &skip) {
-                if !explicit.contains(&link.dest_rel) {
-                    mirrored.insert(link.dest_rel.clone());
-                    links.push(link);
-                }
+                mirrored.insert(link.dest_rel.clone());
+                links.push(link);
             }
         }
         for link in &links {
