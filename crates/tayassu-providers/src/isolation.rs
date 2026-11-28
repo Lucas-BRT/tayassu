@@ -1,4 +1,5 @@
 use crate::error::ProviderError;
+use crate::mirror::{BACKUP_SUFFIX, mirror_plan, skip_roots};
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -171,6 +172,8 @@ pub struct ProfileEnvironment {
     pub json_merges: Vec<JsonKeyMerge>,
     /// Non-JSON config files copied once from `$HOME` when absent in [`Self::state_root`].
     pub seed_files: Vec<SharedLink>,
+    /// Whether `prepare` mirrors the real home into a `FakeHome` profile.
+    pub mirror: bool,
 }
 
 impl ProfileEnvironment {
@@ -214,6 +217,7 @@ impl ProfileEnvironment {
             extra_links: Vec::new(),
             json_merges: Vec::new(),
             seed_files: Vec::new(),
+            mirror: false,
         }
     }
 
@@ -269,6 +273,13 @@ impl ProfileEnvironment {
         self
     }
 
+    /// Enables mirroring the real home into this profile (`FakeHome` only).
+    #[must_use]
+    pub fn with_mirror(mut self, mirror: bool) -> Self {
+        self.mirror = mirror;
+        self
+    }
+
     /// Returns all configured [`SharedLink`] mappings for this profile.
     #[must_use]
     pub fn all_shared_links(&self) -> Vec<SharedLink> {
@@ -306,7 +317,18 @@ impl ProfileEnvironment {
     ///
     /// Returns [`ProviderError`] if path validation, locking, directory creation, or I/O fails.
     pub fn prepare(&self, real_home: &Path) -> Result<(), ProviderError> {
-        let links = self.all_shared_links();
+        let mut links = self.all_shared_links();
+        let mut mirrored = BTreeSet::new();
+        if self.mirror && matches!(self.strategy, IsolationStrategy::FakeHome { .. }) {
+            let mut skip = skip_roots(&self.profile_dir, real_home);
+            for link in &links {
+                skip.push(validate_relative_link(&link.dest_rel)?.to_path_buf());
+            }
+            for link in mirror_plan(real_home, &skip) {
+                mirrored.insert(link.dest_rel.clone());
+                links.push(link);
+            }
+        }
         for link in &links {
             validate_relative_link(&link.source_rel)?;
             validate_relative_link(&link.dest_rel)?;
@@ -318,7 +340,7 @@ impl ProfileEnvironment {
         let state_root = self.state_root();
         create_private_dir_all(&state_root)?;
 
-        reconcile_symlinks(&self.profile_dir, &state_root, real_home, &links)?;
+        reconcile_symlinks(&self.profile_dir, &state_root, real_home, &links, &mirrored)?;
         seed_missing_files(&state_root, real_home, &self.seed_files)?;
         for merge in &self.json_merges {
             merge_json_keys(&state_root, real_home, merge)?;
@@ -395,6 +417,7 @@ fn reconcile_symlinks(
     state_root: &Path,
     real_home: &Path,
     links: &[SharedLink],
+    mirrored: &BTreeSet<String>,
 ) -> Result<(), ProviderError> {
     let manifest_path = profile_dir.join(MANAGED_LINKS_MANIFEST);
     let previous: BTreeSet<String> = fs::read_to_string(&manifest_path)
@@ -453,6 +476,23 @@ fn reconcile_symlinks(
                     path: link_path.clone(),
                     source,
                 })?;
+                create_symlink(&source_path, &link_path)?;
+                active_managed.insert(dst_rel.display().to_string());
+            }
+            Ok(_) if mirrored.contains(&dst_rel.display().to_string()) => {
+                // A mirror link replaces a pre-existing entry; keep the old one as a backup.
+                let mut backup = link_path.clone().into_os_string();
+                backup.push(BACKUP_SUFFIX);
+                let backup = PathBuf::from(backup);
+                if backup.symlink_metadata().is_ok() {
+                    tracing::warn!(path = %link_path.display(), "mirror link skipped: backup already exists");
+                    continue;
+                }
+                fs::rename(&link_path, &backup).map_err(|source| ProviderError::Io {
+                    path: link_path.clone(),
+                    source,
+                })?;
+                tracing::warn!(path = %link_path.display(), backup = %backup.display(), "moved existing entry aside for mirror link");
                 create_symlink(&source_path, &link_path)?;
                 active_managed.insert(dst_rel.display().to_string());
             }

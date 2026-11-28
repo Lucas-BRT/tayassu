@@ -590,6 +590,7 @@ pub trait ProviderAdapter: Send + Sync {
             .map(|&(src, dst)| SharedLink::mapped(src, dst))
             .collect();
         ProfileEnvironment::new(profile_dir, self.isolation(account))
+            .with_mirror(account.mirror_home)
             .with_env(self.extra_env_vars().iter().copied())
             .with_removed_env(self.stripped_env_vars_for(account))
             .with_extra_links(extra_links)
@@ -997,6 +998,7 @@ impl ProviderAdapter for OpencodeAdapter {
             .join(self.kind().as_str())
             .join(account.id.as_str());
         ProfileEnvironment::new(profile_dir, self.isolation(account))
+            .with_mirror(account.mirror_home)
             .with_removed_env(self.stripped_env_vars_for(account))
             .with_json_merges(spec.json_merges.to_vec())
             .with_service_port(opencode_service_port(account.id.as_str()))
