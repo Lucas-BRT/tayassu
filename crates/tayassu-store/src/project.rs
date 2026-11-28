@@ -1,4 +1,4 @@
-use crate::atomic::write_atomic;
+use crate::atomic::{Persistable, StorageFormat};
 use crate::error::StoreError;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -8,6 +8,13 @@ use tayassu_core::{AccountId, ProviderKind, SelectionPolicy};
 
 /// Per-repository policy filename discovered upward from the working directory.
 pub const PROJECT_CONFIG_FILE_NAME: &str = ".tayassu.toml";
+
+/// Git repository marker stopping upward `.tayassu.toml` discovery at repository boundaries.
+const GIT_MARKER_NAME: &str = ".git";
+
+/// World-writable permission bit (`o+w`) rejected on project config files and directories.
+#[cfg(unix)]
+const WORLD_WRITABLE_MASK: u32 = 0o002;
 
 /// Optional per-project overrides loaded from `.tayassu.toml`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,17 +30,26 @@ pub struct ProjectConfig {
     pub preferred_accounts: BTreeMap<String, AccountId>,
 }
 
+impl Persistable for ProjectConfig {
+    const FORMAT: StorageFormat = StorageFormat::Toml;
+}
+
 impl ProjectConfig {
-    /// Walks upward from `start_dir` looking for `.tayassu.toml` and parses the nearest one.
+    /// Walks upward from `start_dir` looking for `.tayassu.toml` within trusted directories
+    /// owned by the current user, stopping at `.git`, `$HOME`, or untrusted parent directories.
     ///
     /// # Errors
     ///
-    /// Returns [`StoreError::Io`] or [`StoreError::ConfigParse`] if a file is found but invalid.
+    /// Returns [`StoreError::Io`] or [`StoreError::ConfigParse`] if a trusted file is invalid.
     pub fn discover(start_dir: &Path) -> Result<Option<(PathBuf, Self)>, StoreError> {
         let mut current = Some(start_dir);
+        let current_uid = current_process_uid();
         while let Some(dir) = current {
+            if !is_trusted_path(dir, current_uid) {
+                break;
+            }
             let candidate = dir.join(PROJECT_CONFIG_FILE_NAME);
-            if candidate.is_file() {
+            if candidate.is_file() && is_trusted_path(&candidate, current_uid) {
                 let raw = fs::read_to_string(&candidate).map_err(|source| StoreError::Io {
                     path: candidate.clone(),
                     source,
@@ -44,6 +60,9 @@ impl ProjectConfig {
                         source,
                     })?;
                 return Ok(Some((candidate, parsed)));
+            }
+            if dir.join(GIT_MARKER_NAME).exists() {
+                break;
             }
             current = dir.parent();
         }
@@ -62,7 +81,41 @@ impl ProjectConfig {
     ///
     /// Returns [`StoreError::ConfigSerialize`] or [`StoreError::Io`].
     pub fn save_atomic(&self, path: &Path) -> Result<(), StoreError> {
-        let serialized = toml::to_string_pretty(self)?;
-        write_atomic(path, serialized.as_bytes())
+        self.save_file_atomic(path)
     }
+}
+
+#[cfg(unix)]
+fn current_process_uid() -> Option<u32> {
+    use std::os::unix::fs::MetadataExt;
+    fs::metadata("/proc/self")
+        .ok()
+        .map(|meta| meta.uid())
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .and_then(|home| fs::metadata(home).ok())
+                .map(|meta| meta.uid())
+        })
+}
+
+#[cfg(not(unix))]
+fn current_process_uid() -> Option<u32> {
+    None
+}
+
+#[cfg(unix)]
+fn is_trusted_path(path: &Path, expected_uid: Option<u32>) -> bool {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    if meta.permissions().mode() & WORLD_WRITABLE_MASK != 0 {
+        return false;
+    }
+    expected_uid.is_none_or(|uid| meta.uid() == uid)
+}
+
+#[cfg(not(unix))]
+fn is_trusted_path(_path: &Path, _expected_uid: Option<u32>) -> bool {
+    true
 }
