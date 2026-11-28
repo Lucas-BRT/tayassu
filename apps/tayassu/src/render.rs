@@ -1,13 +1,9 @@
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, Utc};
 use std::collections::BTreeSet;
 use std::io::{self, Write};
-use tayassu_core::{AccountConfig, AccountStatus, ModelBucket, ProviderKind};
+use tayassu_core::{AccountConfig, AccountStatus, ModelBucket, ProviderKind, StatusLookup};
 
-/// Seconds per minute used for human-readable countdown formatting.
-const SECS_PER_MINUTE: i64 = 60;
-
-/// Minutes per hour used for human-readable countdown formatting.
-const MINUTES_PER_HOUR: i64 = 60;
+pub use tayassu_core::format_countdown;
 
 /// Compact CLI table renderer for account availability and cooldowns.
 pub struct StatusTable<'a> {
@@ -41,11 +37,7 @@ impl<'a> StatusTable<'a> {
             self.provider_filter
                 .is_none_or(|provider| provider == account.provider)
         }) {
-            let Some(status) = self
-                .statuses
-                .iter()
-                .find(|status| status.account_id == account.id)
-            else {
+            let Some(status) = self.statuses.status_for(&account.id) else {
                 continue;
             };
             for (model, scope) in &status.model_buckets {
@@ -112,19 +104,16 @@ impl<'a> StatusTable<'a> {
         let default_bucket = ModelBucket::default_bucket();
 
         for account in filtered {
-            let status = self
-                .statuses
-                .iter()
-                .find(|entry| entry.account_id == account.id);
-
+            let status = self.statuses.status_for(&account.id);
             let eval_bucket = self.bucket_filter.unwrap_or(&default_bucket);
-            let state_text = render_state(account, status, eval_bucket, now);
+            let state_text =
+                AccountStatus::classify(account, status, eval_bucket, now).table_badge();
             let mut quota_text = render_quota(status, self.bucket_filter, now);
             if status.is_some_and(|st| st.last_probe_error.is_some()) && quota_text.contains('%') {
                 quota_text.push_str(" (stale)");
             }
 
-            let login = render_login(status);
+            let login = AccountStatus::login_label(status);
             let last_probe = status.and_then(|st| st.last_probed_at).map_or_else(
                 || "never".to_owned(),
                 |time| time.format("%Y-%m-%d %H:%M:%S").to_string(),
@@ -181,59 +170,6 @@ impl<'a> StatusTable<'a> {
     }
 }
 
-fn render_state(
-    account: &AccountConfig,
-    status: Option<&AccountStatus>,
-    bucket: &ModelBucket,
-    now: DateTime<Utc>,
-) -> String {
-    if !account.enabled {
-        return "DISABLED".to_owned();
-    }
-    if let Some(failure) = status.and_then(|st| st.last_probe_error.as_ref()) {
-        return if failure.is_authentication() {
-            "AUTH".to_owned()
-        } else if failure.is_locked() {
-            "LOCKED".to_owned()
-        } else {
-            "ERROR".to_owned()
-        };
-    }
-    if let Some(cooldown) = status.and_then(|st| st.active_cooldown(bucket, now)) {
-        let rem = cooldown
-            .remaining(now)
-            .map_or_else(|| "0m".to_owned(), format_countdown);
-        return format!("COOLDOWN ({rem})");
-    }
-    if status.is_some_and(|st| !st.is_available(bucket, now)) {
-        return "EXHAUSTED".to_owned();
-    }
-    "READY".to_owned()
-}
-
-pub(crate) fn render_login(status: Option<&AccountStatus>) -> &'static str {
-    match status {
-        Some(st)
-            if st
-                .last_probe_error
-                .as_ref()
-                .is_some_and(tayassu_core::ProbeFailure::is_authentication) =>
-        {
-            "required"
-        }
-        Some(st)
-            if st
-                .last_probe_error
-                .as_ref()
-                .is_some_and(tayassu_core::ProbeFailure::is_locked) =>
-        {
-            "locked"
-        }
-        Some(st) if st.last_probe_error.is_none() && st.last_probed_at.is_some() => "ok",
-        _ => "unverified",
-    }
-}
-
 fn render_quota(
     status: Option<&AccountStatus>,
     bucket_filter: Option<&ModelBucket>,
@@ -285,22 +221,10 @@ fn render_quota(
     parts.join(" ")
 }
 
-/// Formats a positive duration into a compact `XhYYm` or `Ym` countdown.
-#[must_use]
-pub fn format_countdown(delta: TimeDelta) -> String {
-    let total_minutes = (delta.num_seconds() + SECS_PER_MINUTE - 1) / SECS_PER_MINUTE;
-    let hours = total_minutes / MINUTES_PER_HOUR;
-    let minutes = total_minutes % MINUTES_PER_HOUR;
-    if hours > 0 {
-        format!("{hours}h{minutes:02}m")
-    } else {
-        format!("{minutes}m")
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::TimeDelta;
     use tayassu_core::{CooldownEntry, QuotaWindow, RemainingPercent};
 
     /// Cooldown duration in minutes used to verify countdown formatting.

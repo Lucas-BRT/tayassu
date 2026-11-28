@@ -1,12 +1,11 @@
 use crate::app::{App, Execute};
 use crate::shell::account_candidates;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use chrono::{TimeDelta, Utc};
 use clap::{Args, Subcommand};
 use clap_complete::ArgValueCandidates;
 use std::io::Write;
 use tayassu_core::{AccountId, CooldownEntry, ModelBucket};
-use tayassu_store::RuntimeState;
 
 /// Default manual cooldown length in minutes (5 hours).
 pub const DEFAULT_MANUAL_COOLDOWN_MINUTES: u64 = 300;
@@ -53,9 +52,10 @@ impl Execute for Cooldown {
     fn execute(self, app: &mut App, out: &mut dyn Write) -> Result<()> {
         match self.action {
             CooldownAction::Ls => {
+                let now = Utc::now();
                 let mut any = false;
                 for status in &app.state.statuses {
-                    for entry in &status.cooldowns {
+                    for entry in status.cooldowns.iter().filter(|entry| entry.is_active(now)) {
                         any = true;
                         writeln!(
                             out,
@@ -77,9 +77,7 @@ impl Execute for Cooldown {
                 model,
                 reason,
             } => {
-                if app.config.find_account(&id).is_none() {
-                    bail!("account '{id}' not found");
-                }
+                app.account(&id)?;
                 let resets_at = i64::try_from(minutes)
                     .ok()
                     .and_then(TimeDelta::try_minutes)
@@ -87,15 +85,16 @@ impl Execute for Cooldown {
                     .context("cooldown duration exceeds supported range")?;
                 let bucket = model.unwrap_or_else(ModelBucket::default_bucket);
                 let bucket_for_lock = bucket.clone();
-                let (updated, ()) = RuntimeState::update_locked(&app.paths.state_file, |state| {
-                    state.status_for_mut(&id).set_cooldown(CooldownEntry {
-                        bucket: bucket_for_lock,
-                        resets_at,
-                        reason,
-                    });
-                })
-                .with_context(|| format!("failed to save {}", app.paths.state_file.display()))?;
-                app.state = updated;
+                let id_for_lock = id.clone();
+                app.update_state(|state| {
+                    state
+                        .status_for_mut(&id_for_lock)
+                        .set_cooldown(CooldownEntry {
+                            bucket: bucket_for_lock,
+                            resets_at,
+                            reason,
+                        });
+                })?;
                 writeln!(
                     out,
                     "Cooldown set for '{id}' (bucket '{bucket}') until {}",
@@ -103,16 +102,17 @@ impl Execute for Cooldown {
                 )?;
             }
             CooldownAction::Clear { id, model } => {
+                app.account(&id)?;
                 let bucket = model.unwrap_or_else(ModelBucket::default_bucket);
                 let bucket_for_lock = bucket.clone();
-                let (updated, removed) =
-                    RuntimeState::update_locked(&app.paths.state_file, |state| {
-                        state.status_for_mut(&id).clear_cooldown(&bucket_for_lock)
-                    })
-                    .with_context(|| {
-                        format!("failed to save {}", app.paths.state_file.display())
-                    })?;
-                app.state = updated;
+                let id_for_lock = id.clone();
+                let removed = app.update_state(|state| {
+                    state
+                        .statuses
+                        .iter_mut()
+                        .find(|status| status.account_id == id_for_lock)
+                        .is_some_and(|status| status.clear_cooldown(&bucket_for_lock))
+                })?;
                 if removed {
                     writeln!(out, "Cleared cooldown for '{id}' (bucket '{bucket}')")?;
                 } else {

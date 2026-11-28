@@ -1,7 +1,8 @@
+use crate::agy_keyring::KeyringLockedError;
 use crate::app::App;
 use crate::commands::login::Login;
 use crate::probing::probe_accounts;
-use crate::session::{SessionGuard, process_is_alive};
+use crate::session::{SessionGuard, any_sessions_stale, prune_all_sessions};
 use crate::spawn::{SIGNAL_FALLBACK_EXIT_CODE, account_executable, spawn_capturing_stderr};
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
@@ -14,7 +15,7 @@ use tayassu_core::{
     ModelBucket, ProviderKind, SelectionPolicy,
 };
 use tayassu_providers::AdapterRegistry;
-use tayassu_store::{ProjectConfig, RuntimeState};
+use tayassu_store::ProjectConfig;
 use tracing::{info, warn};
 
 /// Maximum attempts allowed when `--failover` is enabled (primary + 1 fallback account).
@@ -109,25 +110,25 @@ impl App {
         }
         self.prune_stale_sessions()?;
 
-        let mut failed_account = None;
+        let mut failed_accounts: Vec<(AccountId, i32)> = Vec::new();
         for attempt in 1..=max_attempts {
             let candidates;
-            let accounts = if let Some((id, _)) = &failed_account {
+            let accounts = if failed_accounts.is_empty() {
+                self.config.accounts.as_slice()
+            } else {
                 candidates = self
                     .config
                     .accounts
                     .iter()
-                    .filter(|account| &account.id != id)
+                    .filter(|account| !failed_accounts.iter().any(|(id, _)| id == &account.id))
                     .cloned()
                     .collect::<Vec<_>>();
                 candidates.as_slice()
-            } else {
-                self.config.accounts.as_slice()
             };
 
             let selected =
                 self.resolve_run_target(req, project_cfg.as_ref(), &cwd, router, accounts);
-            let (account, bucket, reason) = match (selected, &failed_account) {
+            let (account, bucket, reason) = match (selected, failed_accounts.last()) {
                 (Err(error), Some((_, code))) => {
                     let _ = writeln!(io::stderr(), "tayassu: no fallback account: {error:#}");
                     process::exit(*code);
@@ -141,12 +142,11 @@ impl App {
                 return Ok(());
             };
 
-            let (updated_state, ()) =
-                RuntimeState::update_locked(&self.paths.state_file, |state| {
-                    state.record_cwd_account(&cwd, account.provider, account.id.clone());
-                })
-                .with_context(|| format!("failed to save {}", self.paths.state_file.display()))?;
-            self.state = updated_state;
+            let provider = account.provider;
+            let id_for_cwd = account.id.clone();
+            self.update_state(|state| {
+                state.record_cwd_account(&cwd, provider, id_for_cwd);
+            })?;
 
             let session_guard =
                 SessionGuard::acquire(self.paths.state_file.clone(), account.id.clone())?;
@@ -160,7 +160,13 @@ impl App {
             {
                 crate::codex_daemon::restore_missing_link(&env_profile.profile_dir);
             }
-            let outcome = spawn_capturing_stderr(&account, &executable, &env_profile, &arguments)?;
+            let outcome = spawn_capturing_stderr(
+                &account,
+                &executable,
+                &env_profile,
+                &self.paths,
+                &arguments,
+            )?;
 
             crate::agy_keyring::check_after_launch(&account, &env_profile)?;
             let exit_code = outcome.status.code().unwrap_or(SIGNAL_FALLBACK_EXIT_CODE);
@@ -175,7 +181,8 @@ impl App {
                 self.record_rate_limit(&account.id, cooldown)?;
 
                 if req.failover && attempt < max_attempts && reason != SelectionReason::Resume {
-                    failed_account = Some((account.id.clone(), exit_code));
+                    drop(session_guard);
+                    failed_accounts.push((account.id.clone(), exit_code));
                     let _ = writeln!(
                         io::stderr(),
                         "tayassu: failing over to next available account..."
@@ -215,7 +222,7 @@ impl App {
                 crate::agy_keyring::Operation::Run,
             ) {
                 Ok(profile) => return Ok(Some(profile)),
-                Err(error) if is_keyring_locked_error(&error) && interactive => {
+                Err(error) if KeyringLockedError::is_in(&error) && interactive => {
                     Some("private keyring is not initialized yet")
                 }
                 Err(error) => return Err(error),
@@ -240,8 +247,9 @@ impl App {
         )?;
         stderr.flush()?;
         Login::run(self, account, &mut stderr)?;
-        let (updated_state, ()) = RuntimeState::update_locked(&self.paths.state_file, |state| {
-            let status = state.status_for_mut(&account.id);
+        let account_id = account.id.clone();
+        self.update_state(|state| {
+            let status = state.status_for_mut(&account_id);
             if status
                 .last_probe_error
                 .as_ref()
@@ -249,13 +257,10 @@ impl App {
             {
                 status.last_probe_error = None;
             }
-        })
-        .with_context(|| format!("failed to save {}", self.paths.state_file.display()))?;
-        self.state = updated_state;
+        })?;
         Ok(())
     }
 
-    /// Drops sessions left behind by `tayassu` processes that were killed before cleanup.
     fn refresh_routing_quota(
         &mut self,
         req: &RunRequest,
@@ -290,11 +295,10 @@ impl App {
     fn record_rate_limit(&mut self, account: &AccountId, cooldown: CooldownEntry) -> Result<()> {
         let resets_at = cooldown.resets_at;
         let bucket = cooldown.bucket.clone();
-        let (updated, ()) = RuntimeState::update_locked(&self.paths.state_file, |state| {
-            state.status_for_mut(account).set_cooldown(cooldown);
-        })
-        .with_context(|| format!("failed to save {}", self.paths.state_file.display()))?;
-        self.state = updated;
+        let id = account.clone();
+        self.update_state(|state| {
+            state.status_for_mut(&id).set_cooldown(cooldown);
+        })?;
 
         warn!(%account, %bucket, resets_at = %resets_at.to_rfc3339(), "rate limit detected; cooldown recorded");
         let _ = writeln!(
@@ -306,21 +310,10 @@ impl App {
     }
 
     fn prune_stale_sessions(&mut self) -> Result<()> {
-        if !self
-            .state
-            .statuses
-            .iter()
-            .any(|status| status.sessions_stale(process_is_alive))
-        {
+        if !any_sessions_stale(&self.state) {
             return Ok(());
         }
-        let (updated, ()) = RuntimeState::update_locked(&self.paths.state_file, |state| {
-            for status in &mut state.statuses {
-                status.prune_sessions(process_is_alive);
-            }
-        })
-        .with_context(|| format!("failed to save {}", self.paths.state_file.display()))?;
-        self.state = updated;
+        self.update_state(prune_all_sessions)?;
         Ok(())
     }
 
@@ -430,14 +423,7 @@ impl App {
                 .find_account(forced_id)
                 .with_context(|| format!("account '{forced_id}' not found"))?
                 .clone();
-            if let Some(expected) = req.provider
-                && account.provider != expected
-            {
-                anyhow::bail!(
-                    "account '{forced_id}' belongs to {}, not {expected}",
-                    account.provider
-                );
-            }
+            account.ensure_provider(req.provider)?;
             return Ok((
                 account,
                 req.model.clone().unwrap_or_default(),
@@ -538,14 +524,7 @@ impl App {
                 .config
                 .find_account(id)
                 .with_context(|| format!("account '{id}' not found"))?;
-            if let Some(expected) = req.provider
-                && account.provider != expected
-            {
-                anyhow::bail!(
-                    "account '{id}' belongs to {}, not {expected}",
-                    account.provider
-                );
-            }
+            account.ensure_provider(req.provider)?;
             return Ok(vec![FallbackTarget::new(account.provider, bucket)]);
         }
         if let Some(name) = Self::chain_name(req, project_cfg) {
@@ -642,24 +621,15 @@ fn is_resume_invocation(args: &[String]) -> bool {
     })
 }
 
-fn is_keyring_locked_error(error: &anyhow::Error) -> bool {
-    error.chain().any(|cause| {
-        cause
-            .downcast_ref::<crate::agy_keyring::KeyringLockedError>()
-            .is_some()
-    })
-}
-
 #[cfg(test)]
 mod tests {
-    use super::is_keyring_locked_error;
+    use crate::agy_keyring::KeyringLockedError;
     use anyhow::Context;
 
     #[test]
     fn detects_wrapped_keyring_locked_error() {
-        let base: anyhow::Result<()> =
-            Err(crate::agy_keyring::KeyringLockedError("locked".to_owned()).into());
+        let base: anyhow::Result<()> = Err(KeyringLockedError("locked".to_owned()).into());
         let wrapped = base.context("private Antigravity keyring for 'agy-lucas'");
-        assert!(is_keyring_locked_error(&wrapped.unwrap_err()));
+        assert!(KeyringLockedError::is_in(&wrapped.unwrap_err()));
     }
 }

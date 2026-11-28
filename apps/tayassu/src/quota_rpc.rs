@@ -3,13 +3,15 @@ use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tayassu_core::ProviderKind;
 
 /// Maximum time for the entire quota exchange.
 const DEADLINE: Duration = Duration::from_secs(10);
 /// Maximum accepted JSON-RPC frame size.
 const MAX_FRAME: usize = 1024 * 1024;
+/// Maximum number of HTTP-like header lines accepted in one framed JSON-RPC message.
+const MAX_HEADER_LINES: usize = 16;
 const INITIALIZE_ID: u64 = 1;
 const QUOTA_ID: u64 = 2;
 
@@ -26,6 +28,7 @@ pub(crate) fn read_quota(mut command: Command, provider: ProviderKind) -> Result
         .stderr(Stdio::null())
         .spawn()
         .context("failed to start quota server")?;
+    let mut reader_handle = None;
     let result = (|| {
         let mut input = child
             .stdin
@@ -36,7 +39,7 @@ pub(crate) fn read_quota(mut command: Command, provider: ProviderKind) -> Result
             .take()
             .context("quota server stdout unavailable")?;
         let (sender, receiver) = channel();
-        std::thread::spawn(move || {
+        reader_handle = Some(std::thread::spawn(move || {
             let mut reader = BufReader::new(output);
             loop {
                 match read_frame(&mut reader, framed) {
@@ -53,9 +56,9 @@ pub(crate) fn read_quota(mut command: Command, provider: ProviderKind) -> Result
                     }
                 }
             }
-        });
+        }));
 
-        let start = std::time::Instant::now();
+        let start = Instant::now();
         if !framed {
             send(
                 &mut input,
@@ -81,6 +84,9 @@ pub(crate) fn read_quota(mut command: Command, provider: ProviderKind) -> Result
     })();
     let _ = child.kill();
     child.wait().context("failed to reap quota server")?;
+    if let Some(handle) = reader_handle {
+        let _ = handle.join();
+    }
     result
 }
 
@@ -97,14 +103,13 @@ fn send(input: &mut impl Write, value: &Value, framed: bool) -> Result<()> {
     Ok(())
 }
 
-fn receive(
-    receiver: &Receiver<Result<Value>>,
-    id: u64,
-    start: std::time::Instant,
-) -> Result<Value> {
+fn receive(receiver: &Receiver<Result<Value>>, id: u64, start: Instant) -> Result<Value> {
     loop {
+        let remaining = DEADLINE
+            .checked_sub(start.elapsed())
+            .context("quota server did not respond before deadline")?;
         let reply = receiver
-            .recv_timeout(DEADLINE.saturating_sub(start.elapsed()))
+            .recv_timeout(remaining)
             .context("quota server did not respond")??;
         if reply["id"] == id {
             if reply.get("error").is_some() {
@@ -131,21 +136,37 @@ fn read_frame(reader: &mut impl BufRead, framed: bool) -> Result<Value> {
         }
         return serde_json::from_slice(&line).context("invalid quota JSON");
     }
+
+    let mut content_length: Option<usize> = None;
     let mut header = String::new();
-    reader.take(MAX_FRAME as u64).read_line(&mut header)?;
-    let length = header
-        .trim()
-        .strip_prefix("Content-Length: ")
-        .context("invalid quota RPC header")?
-        .parse::<usize>()?;
-    header.clear();
-    reader.take(MAX_FRAME as u64).read_line(&mut header)?;
-    if header != "\r\n" || length > MAX_FRAME {
-        bail!("invalid quota RPC frame");
+    for _ in 0..MAX_HEADER_LINES {
+        header.clear();
+        let read = reader.take(MAX_FRAME as u64).read_line(&mut header)?;
+        if read == 0 {
+            bail!("quota server closed stdout before completing headers");
+        }
+        let trimmed = header.trim_end_matches(['\r', '\n']);
+        if trimmed.is_empty() {
+            let length = content_length.context("missing Content-Length in quota RPC header")?;
+            if length > MAX_FRAME {
+                bail!("quota RPC frame exceeds maximum allowed size");
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body)?;
+            return serde_json::from_slice(&body).context("invalid quota JSON");
+        }
+        if let Some((name, value)) = trimmed.split_once(':')
+            && name.trim().eq_ignore_ascii_case("content-length")
+        {
+            content_length = Some(
+                value
+                    .trim()
+                    .parse::<usize>()
+                    .context("invalid Content-Length value")?,
+            );
+        }
     }
-    let mut body = vec![0; length];
-    reader.read_exact(&mut body)?;
-    serde_json::from_slice(&body).context("invalid quota JSON")
+    bail!("too many header lines in quota RPC frame")
 }
 
 #[cfg(test)]
@@ -154,11 +175,20 @@ mod tests {
     use std::io::Cursor;
 
     #[test]
-    fn reads_framed_json_rpc_responses() {
+    fn reads_framed_json_rpc_responses_including_extra_headers() {
         let expected = json!({"jsonrpc": "2.0", "id": QUOTA_ID, "result": {"quotaSnapshots": {}}});
+        let body = serde_json::to_vec(&expected).unwrap();
         let mut wire = Vec::new();
-        send(&mut wire, &expected, true).expect("write frame");
-        let decoded = read_frame(&mut Cursor::new(wire), true).expect("read frame");
-        assert_eq!(decoded, expected);
+        write!(
+            wire,
+            "Content-Type: application/vscode-jsonrpc; charset=utf-8\r\ncontent-length: {}\r\n\r\n",
+            body.len()
+        )
+        .unwrap();
+        wire.extend_from_slice(&body);
+
+        let mut cursor = Cursor::new(wire);
+        let parsed = read_frame(&mut cursor, true).expect("read framed");
+        assert_eq!(parsed, expected);
     }
 }

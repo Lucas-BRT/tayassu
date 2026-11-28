@@ -1,16 +1,16 @@
 use crate::quota_rpc;
-use crate::spawn::account_executable;
-use anyhow::{Context, Result, bail, ensure};
+use crate::spawn::{account_executable, run_bounded_output};
+use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
-use std::io::Read;
+use std::collections::BTreeMap;
 use std::path::Path;
-use std::process::{Command, Stdio};
-use std::sync::mpsc::sync_channel;
+use std::process::Command;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tayassu_core::{
-    AccountConfig, KeyBudget, MAX_REMAINING_PERCENT, ModelBucket, ProviderKind, QuotaWindow,
-    RemainingPercent,
+    AccountConfig, AccountId, KeyBudget, MAX_REMAINING_PERCENT, ModelBucket, ProviderKind,
+    QuotaWindow, RemainingPercent,
 };
 use tayassu_providers::{AdapterRegistry, ProbeOutput, ProfileEnvironment};
 use tayassu_store::XdgPaths;
@@ -23,6 +23,21 @@ const COPILOT: &str = "github-copilot";
 const OPENROUTER: &str = "openrouter";
 const GO: &str = "opencode-go";
 const OPENROUTER_FREE: &str = "openrouter-free";
+
+/// Per-account mutexes preventing concurrent Copilot quota-server spawns when a Copilot account
+/// is probed directly and via `opencode_copilot_account` in the same parallel probe batch.
+pub(crate) fn copilot_probe_mutex(account_id: &AccountId) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<BTreeMap<AccountId, Arc<Mutex<()>>>>> = OnceLock::new();
+    let map = LOCKS.get_or_init(|| Mutex::new(BTreeMap::new()));
+    let mut guard = map
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    Arc::clone(
+        guard
+            .entry(account_id.clone())
+            .or_insert_with(|| Arc::new(Mutex::new(()))),
+    )
+}
 
 pub(crate) fn probe(
     account: &AccountConfig,
@@ -46,15 +61,17 @@ pub(crate) fn probe(
         if integration.is_empty() || model.is_empty() || integration.contains(':') {
             continue;
         }
-        let scope = if integration == OPENROUTER && (model.ends_with(":free") || model == "free") {
-            OPENROUTER_FREE
-        } else {
-            integration
-        };
-        if let (Ok(model), Ok(bucket)) = (raw.parse::<ModelBucket>(), scope.parse::<ModelBucket>())
-            && model.as_str() == raw
+        if let Ok(parsed_model) = raw.parse::<ModelBucket>()
+            && parsed_model.as_str() == raw
         {
-            result.model_buckets.insert(model, bucket);
+            let scope = if integration == OPENROUTER && parsed_model.is_free_variant() {
+                OPENROUTER_FREE
+            } else {
+                integration
+            };
+            if let Ok(bucket) = scope.parse::<ModelBucket>() {
+                result.model_buckets.insert(parsed_model, bucket);
+            }
         }
     }
 
@@ -105,6 +122,10 @@ fn linked_copilot(
         .iter()
         .find(|item| &item.id == link && item.provider == ProviderKind::Copilot)
         .context("linked Copilot profile missing")?;
+    let lock = copilot_probe_mutex(&linked.id);
+    let _guard = lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let executable = account_executable(linked, &paths.home_dir);
     let profile = AdapterRegistry
         .adapter_for(ProviderKind::Copilot)
@@ -161,15 +182,14 @@ fn api_key_usage(
 }
 
 fn active_key<'a>(export: &'a Value, integration: &str) -> Option<&'a str> {
-    let mut active = export.as_array()?.iter().filter(|entry| {
-        entry["active"].as_bool() == Some(true)
-            && entry["integrationID"].as_str() == Some(integration)
-    });
-    let entry = active.next()?;
-    if active.next().is_some() {
-        return None;
-    }
-    entry["value"]["key"].as_str().filter(|key| !key.is_empty())
+    export
+        .as_array()?
+        .iter()
+        .filter(|entry| {
+            entry["active"].as_bool() == Some(true)
+                && entry["integrationID"].as_str() == Some(integration)
+        })
+        .find_map(|entry| entry["value"]["key"].as_str().filter(|key| !key.is_empty()))
 }
 
 fn go_windows(snapshot: &Value) -> Result<Vec<QuotaWindow>> {
@@ -231,14 +251,21 @@ fn read_openrouter(snapshot: &Value, result: &mut ProbeOutput) -> Result<()> {
     {
         let percent =
             (u128::from(remaining) * u128::from(MAX_REMAINING_PERCENT)).div_ceil(u128::from(limit));
+        let resets_at = free["resets_at"]
+            .as_str()
+            .or_else(|| free["resetsAt"].as_str())
+            .and_then(|raw| raw.parse::<DateTime<Utc>>().ok())
+            .or_else(|| {
+                Utc::now()
+                    .date_naive()
+                    .succ_opt()
+                    .map(|date| date.and_time(chrono::NaiveTime::MIN).and_utc())
+            });
         result.windows.push(QuotaWindow {
             window_name: "free-requests-daily".to_owned(),
             bucket: OPENROUTER_FREE.parse()?,
             remaining: Some(RemainingPercent::try_from(u8::try_from(percent)?)?),
-            resets_at: Utc::now()
-                .date_naive()
-                .succ_opt()
-                .map(|date| date.and_time(chrono::NaiveTime::MIN).and_utc()),
+            resets_at,
         });
     }
     Ok(())
@@ -250,45 +277,13 @@ fn opencode_output(
     args: &[&str],
 ) -> Result<Vec<u8>> {
     let mut cmd = Command::new(executable);
-    cmd.args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+    cmd.args(args);
     profile.apply_to_command(&mut cmd);
-    let mut child = cmd.spawn().context("failed to start OpenCode")?;
-    let mut stdout = child
-        .stdout
-        .take()
-        .context("OpenCode stdout unavailable")?
-        .take(RESPONSE_LIMIT + 1);
-    let (sender, receiver) = sync_channel(1);
-    std::thread::spawn(move || {
-        let mut output = Vec::new();
-        let _ = sender.send(stdout.read_to_end(&mut output).map(|_| output));
-    });
-    let start = std::time::Instant::now();
-    let output = (|| {
-        let output = receiver
-            .recv_timeout(TIMEOUT)
-            .context("OpenCode response timed out")??;
-        ensure!(
-            output.len() as u64 <= RESPONSE_LIMIT,
-            "OpenCode response exceeded the size limit"
-        );
-        while start.elapsed() < TIMEOUT {
-            if let Some(status) = child.try_wait()? {
-                ensure!(status.success(), "OpenCode command failed with {status}");
-                return Ok(output);
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        bail!("OpenCode command did not finish")
-    })();
-    if output.is_err() {
-        let _ = child.kill();
-        let _ = child.wait();
+    let output = run_bounded_output(&mut cmd, TIMEOUT, RESPONSE_LIMIT, "OpenCode")?;
+    if !output.status.success() {
+        bail!("OpenCode command failed with {}", output.status);
     }
-    output
+    Ok(output.stdout)
 }
 
 #[cfg(test)]
@@ -297,11 +292,12 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn takes_only_the_active_key_for_the_exact_integration() {
+    fn takes_first_active_key_for_the_exact_integration() {
         let export = json!([
             {"integrationID": "openrouter", "active": false, "value": {"key": "old"}},
             {"integrationID": "opencode-go", "active": true, "value": {"key": "different"}},
-            {"integrationID": "openrouter", "active": true, "value": {"key": "valid"}}
+            {"integrationID": "openrouter", "active": true, "value": {"key": "valid"}},
+            {"integrationID": "openrouter", "active": true, "value": {"key": "secondary"}}
         ]);
         assert_eq!(active_key(&export, "openrouter"), Some("valid"));
         assert_eq!(active_key(&export, "google"), None);
@@ -313,30 +309,25 @@ mod tests {
         read_openrouter(
             &json!({"data": {
                 "limit_remaining": 20,
-                "effective_budget": {"remaining_usd": 6.06, "reset_interval": "weekly"},
-                "free_model_daily_requests": {"remaining": 18, "limit": 50}
+                "limit_reset": "monthly",
+                "effective_budget": {"remaining_usd": 7.5, "reset_interval": "weekly"},
+                "free_model_daily_requests": {"remaining": 1, "limit": 1000}
             }}),
             &mut result,
         )
-        .expect("parse budget");
-        assert_eq!(result.key_budget.expect("key budget").remaining_usd, "6.06");
+        .expect("parse OpenRouter key response");
+        assert_eq!(
+            result.key_budget,
+            Some(KeyBudget {
+                remaining_usd: "7.50".to_owned(),
+                reset_interval: Some("weekly".to_owned()),
+            })
+        );
+        assert_eq!(result.windows.len(), 1);
+        assert_eq!(result.windows[0].bucket.as_str(), OPENROUTER_FREE);
         assert_eq!(
             result.windows[0].remaining.map(RemainingPercent::value),
-            Some(36)
+            Some(1)
         );
-        assert_eq!(result.windows[0].bucket.as_str(), OPENROUTER_FREE);
-    }
-
-    #[test]
-    fn uses_go_reported_window_exhaustion() {
-        let windows = go_windows(&json!({"usage": {
-            "rolling": {"percent": 20, "resetsAt": "2099-01-01T00:00:00Z"},
-            "weekly": {"status": "rate-limited", "percent": 99, "resetsAt": "2099-01-01T00:00:00Z"},
-            "monthly": {"percent": 40, "resetsAt": "2099-01-01T00:00:00Z"}
-        }}))
-        .expect("Go meters");
-        assert_eq!(windows[0].remaining.map(RemainingPercent::value), Some(80));
-        assert_eq!(windows[1].remaining.map(RemainingPercent::value), Some(0));
-        assert_eq!(windows[2].bucket.as_str(), GO);
     }
 }

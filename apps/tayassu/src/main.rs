@@ -26,9 +26,11 @@ use chrono::Utc;
 use clap::{CommandFactory, Parser};
 use clap_complete::CompleteEnv;
 use cli::Cli;
-use session::{RECEIVED_INT, install_ctrlc_handler, process_is_alive};
+use session::{RECEIVED_INT, install_ctrlc_handler, prune_all_sessions};
 use shell::COMPLETION_ENV;
+use spawn::SIGINT_EXIT_CODE;
 use std::io::{self, IsTerminal};
+use std::process;
 use std::sync::atomic::Ordering;
 use tayassu_store::RuntimeState;
 use tracing_subscriber::EnvFilter;
@@ -45,24 +47,20 @@ fn main() -> Result<()> {
         .complete();
     let cli = Cli::parse();
     let mut app = App::load()?;
-    let mut stdout = io::stdout().lock();
+    let mut stdout = io::stdout();
 
     let skip_update_check = UpdateNotifier::should_skip(cli.command.as_ref(), &app.config);
     if !skip_update_check {
         UpdateNotifier::maybe_spawn_background(&app.paths.state_file, Utc::now());
     }
 
-    // Run the CLI; if SIGINT was received, perform explicit session cleanup before exiting.
     let result = cli
         .command
         .unwrap_or_default()
         .execute(&mut app, &mut stdout);
     if RECEIVED_INT.load(Ordering::SeqCst) {
-        let _ = RuntimeState::update_locked(&app.paths.state_file, |state| {
-            for status in &mut state.statuses {
-                status.prune_sessions(process_is_alive);
-            }
-        });
+        let _ = RuntimeState::update_locked(&app.paths.state_file, prune_all_sessions);
+        process::exit(SIGINT_EXIT_CODE);
     }
     if !skip_update_check && result.is_ok() {
         let mut stderr = io::stderr().lock();

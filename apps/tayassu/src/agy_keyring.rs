@@ -1,12 +1,31 @@
 use anyhow::{Result, bail};
+use std::env;
 use std::fmt;
+use std::path::PathBuf;
+use std::time::Duration;
 use tayassu_core::AccountConfig;
 use tayassu_providers::ProfileEnvironment;
+
+/// Timeout for private-keyring Antigravity probes.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Maximum output bytes captured from an Antigravity probe.
+const MAX_PROBE_OUTPUT_BYTES: u64 = 1024 * 1024;
 
 /// Typed error returned when an account's private keyring is locked or uninitialized
 /// during a non-interactive operation.
 #[derive(Debug)]
 pub(crate) struct KeyringLockedError(pub(crate) String);
+
+impl KeyringLockedError {
+    /// Returns `true` when `error` or any cause in its chain is a [`KeyringLockedError`].
+    #[must_use]
+    pub(crate) fn is_in(error: &anyhow::Error) -> bool {
+        error
+            .chain()
+            .any(|cause| cause.downcast_ref::<Self>().is_some())
+    }
+}
 
 impl fmt::Display for KeyringLockedError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -21,6 +40,14 @@ pub(crate) enum Operation {
     Login,
     Run,
     Probe,
+}
+
+/// Resolves `XDG_RUNTIME_DIR` when set to an absolute path.
+#[must_use]
+pub(crate) fn runtime_root() -> Option<PathBuf> {
+    env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
 }
 
 pub(crate) fn prepare(
@@ -70,62 +97,19 @@ pub(crate) fn check_after_launch(
 
 /// Bound a private-keyring probe even if Antigravity waits for OAuth before starting its own timer.
 pub(crate) fn probe_output(command: &mut std::process::Command) -> Result<std::process::Output> {
-    use anyhow::{Context, ensure};
-    use std::io::{Read, Seek};
-    use std::process::Stdio;
-    use std::time::{Duration, Instant};
-
-    const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
-    const POLL_INTERVAL: Duration = Duration::from_millis(50);
-    const MAX_OUTPUT_BYTES: u64 = 1024 * 1024;
-
-    let mut stdout = tempfile::tempfile()?;
-    let mut stderr = tempfile::tempfile()?;
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(stdout.try_clone()?)
-        .stderr(stderr.try_clone()?)
-        .spawn()
-        .context("failed to start private Antigravity probe")?;
-    let deadline = Instant::now() + PROBE_TIMEOUT;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(POLL_INTERVAL),
-            result => {
-                let _ = child.kill();
-                let _ = child.wait();
-                result.context("failed waiting for private Antigravity probe")?;
-                bail!("Antigravity probe timed out; check the profile's sign-in in a terminal");
-            }
-        }
-    };
-
-    let mut output = std::process::Output {
-        status,
-        stdout: Vec::new(),
-        stderr: Vec::new(),
-    };
-    for (file, buffer) in [
-        (&mut stdout, &mut output.stdout),
-        (&mut stderr, &mut output.stderr),
-    ] {
-        file.rewind()?;
-        let size = file.take(MAX_OUTPUT_BYTES + 1).read_to_end(buffer)?;
-        ensure!(
-            size as u64 <= MAX_OUTPUT_BYTES,
-            "Antigravity probe output exceeded the capture limit"
-        );
-    }
-    Ok(output)
+    crate::spawn::run_bounded_output(
+        command,
+        PROBE_TIMEOUT,
+        MAX_PROBE_OUTPUT_BYTES,
+        "private Antigravity probe",
+    )
 }
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use super::{Operation, ProfileEnvironment, bail};
+    use super::{Operation, ProfileEnvironment, bail, runtime_root};
     use anyhow::{Context, Result, ensure};
     use sha2::{Digest, Sha256};
-    use std::env;
     use std::fs::{self, DirBuilder, OpenOptions};
     use std::io::{IsTerminal, Write};
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
@@ -143,6 +127,8 @@ mod linux {
     const DBUS_TIMEOUT_SECONDS: &str = "5";
     const DBUS_PID_FILE: &str = "dbus.pid";
     const DBUS_DAEMON_COMM: &str = "dbus-daemon";
+    const BUS_DIR_PREFIX: &str = "bus-";
+    const INITIAL_PASSWORD_CAPACITY: usize = 128;
 
     const BUS_CONFIG: &str = r#"<busconfig>
       <type>session</type>
@@ -157,6 +143,13 @@ mod linux {
     </busconfig>"#;
     const SERVICE_FILE: &str = "[D-BUS Service]\nName=org.freedesktop.secrets\nExec=/usr/bin/env gnome-keyring-daemon --start --foreground --components=secrets\n";
 
+    fn resolve_runtime_dir(profile: &ProfileEnvironment) -> Option<PathBuf> {
+        let root = runtime_root()?;
+        let profile_path = profile.profile_dir.canonicalize().ok()?;
+        let digest = Sha256::digest(profile_path.as_os_str().as_encoded_bytes());
+        Some(root.join(format!("tayassu-agy-{digest:.16x}")))
+    }
+
     pub(super) fn attach(
         profile: &mut ProfileEnvironment,
         operation: Operation,
@@ -165,13 +158,8 @@ mod linux {
         check_fallback(profile)?;
         verify_storage(profile)?;
 
-        let runtime_root = env::var_os("XDG_RUNTIME_DIR")
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
+        let runtime = resolve_runtime_dir(profile)
             .context("XDG_RUNTIME_DIR must point to the current Linux user runtime directory")?;
-        let profile_path = profile.profile_dir.canonicalize()?;
-        let digest = Sha256::digest(profile_path.as_os_str().as_encoded_bytes());
-        let runtime = runtime_root.join(format!("tayassu-agy-{digest:.16x}"));
         match DirBuilder::new().mode(PRIVATE_MODE).create(&runtime) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -239,17 +227,9 @@ mod linux {
     }
 
     pub(super) fn reset(profile: &ProfileEnvironment) -> Result<()> {
-        let Some(runtime_root) = env::var_os("XDG_RUNTIME_DIR")
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-        else {
+        let Some(runtime) = resolve_runtime_dir(profile) else {
             return Ok(());
         };
-        let Ok(profile_path) = profile.profile_dir.canonicalize() else {
-            return Ok(());
-        };
-        let digest = Sha256::digest(profile_path.as_os_str().as_encoded_bytes());
-        let runtime = runtime_root.join(format!("tayassu-agy-{digest:.16x}"));
         if !runtime.is_dir() {
             return Ok(());
         }
@@ -264,15 +244,28 @@ mod linux {
         {
             let _ = rustix::process::kill_process(pid, rustix::process::Signal::TERM);
         }
-        for name in ["address", DBUS_PID_FILE, "control-root"] {
-            let path = runtime.join(name);
-            if let Err(error) = fs::remove_file(&path)
-                && error.kind() != std::io::ErrorKind::NotFound
-            {
-                return Err(error).with_context(|| format!("failed to remove {}", path.display()));
-            }
+        remove_bus_dirs(&runtime);
+        if let Err(error) = fs::remove_dir_all(&runtime)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(error).with_context(|| format!("failed to remove {}", runtime.display()));
         }
         Ok(())
+    }
+
+    fn remove_bus_dirs(runtime: &Path) {
+        let Ok(entries) = fs::read_dir(runtime) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            if entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with(BUS_DIR_PREFIX))
+            {
+                let _ = fs::remove_dir_all(entry.path());
+            }
+        }
     }
 
     pub(super) fn check_after_launch(profile: &ProfileEnvironment) -> Result<()> {
@@ -354,6 +347,9 @@ mod linux {
             return Ok(address);
         }
 
+        // Clean up any stale socket directories from previous dead dbus-daemon instances.
+        remove_bus_dirs(runtime);
+
         fs::create_dir_all(runtime.join("services"))?;
         fs::write(
             runtime
@@ -361,9 +357,8 @@ mod linux {
                 .join(format!("{SECRET_SERVICE}.service")),
             SERVICE_FILE,
         )?;
-        // A fresh socket directory also gives a restarted daemon a fresh control socket.
         let bus_runtime = tempfile::Builder::new()
-            .prefix("bus-")
+            .prefix(BUS_DIR_PREFIX)
             .tempdir_in(runtime)?;
         let address = format!("unix:dir={}", percent_encode_address(bus_runtime.path()));
         fs::write(
@@ -433,13 +428,13 @@ mod linux {
         account: &str,
     ) -> Result<()> {
         let control_root = fs::read_to_string(runtime.join("control-root"))?;
+        let control_root = control_root.trim();
         let mut password = read_password_from_tty(&format!(
             "Password for private Antigravity keyring '{account}' (choose one on first use): "
         ))?;
 
         let mut command = Command::new("gnome-keyring-daemon");
-        daemon_environment(&mut command, profile, Path::new(&control_root));
-        // Replace the locked daemon on this private bus so startup can unlock the on-disk collection.
+        daemon_environment(&mut command, profile, Path::new(control_root));
         let child = command
             .args([
                 "--replace",
@@ -447,18 +442,17 @@ mod linux {
                 "--components=secrets",
                 "--control-directory",
             ])
-            .arg(Path::new(&control_root).join("keyring"))
+            .arg(Path::new(control_root).join("keyring"))
             .env(BUS_ENV, address)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn();
         let written = child.and_then(|mut child| {
-            let written = child
-                .stdin
-                .take()
-                .expect("piped stdin")
-                .write_all(&password);
+            let written = match child.stdin.take() {
+                Some(mut stdin) => stdin.write_all(&password),
+                None => Ok(()),
+            };
             let status = child.wait();
             written.and(status)
         });
@@ -488,6 +482,39 @@ mod linux {
         }
     }
 
+    struct ZeroizingBuffer(Vec<u8>);
+
+    impl ZeroizingBuffer {
+        fn with_capacity(cap: usize) -> Self {
+            Self(Vec::with_capacity(cap))
+        }
+
+        fn push_char(&mut self, ch: char) {
+            let mut utf8 = [0u8; 4];
+            let encoded = ch.encode_utf8(&mut utf8);
+            self.0.extend_from_slice(encoded.as_bytes());
+            utf8.fill(0);
+        }
+
+        fn pop_char(&mut self) {
+            while let Some(byte) = self.0.pop() {
+                if (byte & 0b1100_0000) != 0b1000_0000 {
+                    break;
+                }
+            }
+        }
+
+        fn take(&mut self) -> Vec<u8> {
+            std::mem::take(&mut self.0)
+        }
+    }
+
+    impl Drop for ZeroizingBuffer {
+        fn drop(&mut self) {
+            self.0.fill(0);
+        }
+    }
+
     fn read_password_from_tty(prompt: &str) -> Result<Vec<u8>> {
         use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, read};
 
@@ -496,7 +523,7 @@ mod linux {
         stderr.flush()?;
 
         let _raw = RawModeGuard::enter()?;
-        let mut chars = String::new();
+        let mut buf = ZeroizingBuffer::with_capacity(INITIAL_PASSWORD_CAPACITY);
         loop {
             let Event::Key(key) = read().context("failed to read keyring password")? else {
                 continue;
@@ -513,26 +540,23 @@ mod linux {
                 KeyCode::Char('c' | 'd') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                     let _ = stderr.write_all(b"\r\n");
                     let _ = stderr.flush();
-                    let mut bytes = chars.into_bytes();
-                    bytes.fill(0);
                     bail!("keyring password prompt cancelled");
                 }
                 KeyCode::Backspace => {
-                    chars.pop();
+                    buf.pop_char();
                 }
                 KeyCode::Char(ch)
                     if !key
                         .modifiers
                         .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
                 {
-                    chars.push(ch);
+                    buf.push_char(ch);
                 }
                 _ => {}
             }
         }
-        let mut bytes = chars.into_bytes();
+        let bytes = buf.take();
         if bytes.is_empty() {
-            bytes.fill(0);
             bail!("keyring password cannot be empty");
         }
         Ok(bytes)

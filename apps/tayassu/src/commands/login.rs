@@ -39,7 +39,7 @@ impl Login {
         } else {
             adapter.login_args()
         };
-        let outcome = spawn_interactive(account, &executable, &env_profile, &args);
+        let outcome = spawn_interactive(account, &executable, &env_profile, &app.paths, &args);
         crate::agy_keyring::check_after_launch(account, &env_profile)?;
         outcome?;
         if account.uses_private_agy_keyring() {

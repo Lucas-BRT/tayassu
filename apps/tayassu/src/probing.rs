@@ -1,19 +1,27 @@
+use crate::agy_keyring::KeyringLockedError;
 use crate::claude_usage;
-use crate::opencode_usage;
+use crate::opencode_usage::{self, copilot_probe_mutex};
 use crate::quota_rpc;
-use crate::spawn::account_executable;
+use crate::spawn::{account_executable, run_bounded_output};
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use std::collections::BTreeSet;
 use std::io::Write;
 use std::process::{Command as ProcessCommand, Stdio};
 use std::thread;
+use std::time::Duration;
 use tayassu_core::{
     AccountConfig, AccountId, AccountStatus, ModelBucket, ProbeFailure, ProviderKind,
 };
 use tayassu_providers::{AdapterRegistry, ProbeOutput, ProviderError};
 use tayassu_store::{RuntimeState, XdgPaths};
 use tracing::warn;
+
+/// Default wall-clock timeout applied to non-interactive status/probe subprocesses.
+const DEFAULT_PROBE_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Maximum output bytes captured per stream from non-interactive probe subprocesses.
+const MAX_PROBE_STREAM_BYTES: u64 = 1024 * 1024;
 
 fn auth_only_replaces_measurements(parsed: &ProbeOutput, status: &AccountStatus) -> bool {
     parsed.windows.iter().all(|w| w.remaining.is_none())
@@ -40,7 +48,7 @@ fn apply_probe_success(
     parsed: ProbeOutput,
     account_id: &AccountId,
     previously_cooling: &BTreeSet<(AccountId, ModelBucket)>,
-    now: DateTime<Utc>,
+    probed_at: DateTime<Utc>,
     out: &mut Option<&mut dyn Write>,
     cleared_notifications: &mut Vec<(AccountId, ModelBucket)>,
 ) {
@@ -49,11 +57,11 @@ fn apply_probe_success(
     let assumed_resets: Vec<ModelBucket> = status
         .windows
         .iter()
-        .filter(|window| window.has_reset_at(now))
+        .filter(|window| window.has_reset_at(probed_at))
         .map(|window| window.bucket.clone())
         .collect();
-    status.last_probed_at = Some(now);
-    status.refresh_probe_windows(parsed.windows, parsed.cooldowns, now);
+    status.last_probed_at = Some(probed_at);
+    status.refresh_probe_windows(parsed.windows, parsed.cooldowns, probed_at);
     status.model_buckets = parsed.model_buckets;
     status.key_budget = parsed.key_budget;
     status.clear_probe_failure();
@@ -62,7 +70,7 @@ fn apply_probe_success(
             let still_exhausted = status
                 .windows
                 .iter()
-                .any(|w| w.bucket == bucket && w.is_exhausted_at(now));
+                .any(|w| w.bucket == bucket && w.is_exhausted_at(probed_at));
             if still_exhausted {
                 let _ = writeln!(
                     writer,
@@ -72,7 +80,7 @@ fn apply_probe_success(
         }
     }
     for (prev_id, prev_bucket) in previously_cooling {
-        if prev_id == account_id && status.active_cooldown(prev_bucket, now).is_none() {
+        if prev_id == account_id && status.active_cooldown(prev_bucket, probed_at).is_none() {
             cleared_notifications.push((account_id.clone(), prev_bucket.clone()));
         }
     }
@@ -92,7 +100,7 @@ pub fn probe_accounts(
     notify: bool,
     mut out: Option<&mut dyn Write>,
 ) -> Result<(usize, usize)> {
-    let now = Utc::now();
+    let started_at = Utc::now();
 
     let previously_cooling: BTreeSet<(AccountId, ModelBucket)> = state
         .statuses
@@ -104,25 +112,27 @@ pub fn probe_accounts(
         })
         .collect();
 
-    let results: Vec<(AccountId, Result<ProbeOutput>)> = thread::scope(|scope| {
+    let results: Vec<(AccountId, DateTime<Utc>, Result<ProbeOutput>)> = thread::scope(|scope| {
         let handles: Vec<_> = targets
             .iter()
             .map(|account| {
-                let worker =
-                    scope.spawn(move || run_single_probe(account, configured_accounts, paths, now));
+                let worker = scope.spawn(move || {
+                    let res = run_single_probe(account, configured_accounts, paths, Utc::now());
+                    (Utc::now(), res)
+                });
                 (account.id.clone(), worker)
             })
             .collect();
 
         handles
             .into_iter()
-            .map(|(id, worker)| {
-                (
+            .map(|(id, worker)| match worker.join() {
+                Ok((completed_at, res)) => (id, completed_at, res),
+                Err(_) => (
                     id,
-                    worker
-                        .join()
-                        .unwrap_or_else(|_| Err(anyhow::anyhow!("probe worker panicked"))),
-                )
+                    Utc::now(),
+                    Err(anyhow::anyhow!("probe worker panicked")),
+                ),
             })
             .collect()
     });
@@ -133,9 +143,12 @@ pub fn probe_accounts(
     let mut cleared_notifications = Vec::new();
 
     let (updated_state, ()) = RuntimeState::update_locked(&paths.state_file, |locked_state| {
-        for (account_id, outcome) in results {
+        for (account_id, completed_at, outcome) in results {
             let status = locked_state.status_for_mut(&account_id);
-            if status.last_probed_at.is_some_and(|last| last > now) {
+            if status
+                .last_probed_at
+                .is_some_and(|last| last > completed_at && last > started_at)
+            {
                 continue;
             }
             match outcome {
@@ -149,7 +162,7 @@ pub fn probe_accounts(
                         parsed,
                         &account_id,
                         &previously_cooling,
-                        now,
+                        completed_at,
                         &mut out,
                         &mut cleared_notifications,
                     );
@@ -198,11 +211,7 @@ fn classify_failure(err: &anyhow::Error) -> ProbeFailure {
         Some(ProviderError::AuthenticationRequired { .. })
     ) {
         ProbeFailure::authentication(err.to_string())
-    } else if err.chain().any(|cause| {
-        cause
-            .downcast_ref::<crate::agy_keyring::KeyringLockedError>()
-            .is_some()
-    }) {
+    } else if KeyringLockedError::is_in(err) {
         ProbeFailure::locked(format!("{err:#}"))
     } else {
         ProbeFailure::other(format!("{err:#}"))
@@ -234,6 +243,14 @@ pub(crate) fn run_single_probe(
     paths: &XdgPaths,
     now: DateTime<Utc>,
 ) -> Result<ProbeOutput> {
+    let copilot_mutex =
+        (account.provider == ProviderKind::Copilot).then(|| copilot_probe_mutex(&account.id));
+    let _copilot_lock = copilot_mutex.as_ref().map(|mutex| {
+        mutex
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    });
+
     let adapter = AdapterRegistry.adapter_for(account.provider);
     let env_profile =
         crate::spawn::prepare_profile(account, paths, crate::agy_keyring::Operation::Probe)?;
@@ -314,7 +331,7 @@ pub(crate) fn run_single_probe(
         match claude_usage::probe(&executable, &env_profile, now) {
             Ok(windows) => parsed.windows.extend(windows),
             Err(error) => {
-                tracing::debug!(account = %account.id, %error, "Claude plan usage unavailable");
+                warn!(account = %account.id, %error, "Claude plan usage unavailable; auth confirmed without quota windows");
             }
         }
     }
@@ -328,16 +345,18 @@ fn probe_process(
     args: &[String],
 ) -> Result<std::process::Output> {
     let mut cmd = ProcessCommand::new(executable);
-    cmd.args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    cmd.args(args);
     env_profile.apply_to_command(&mut cmd);
 
     let output = if account.uses_private_agy_keyring() {
         crate::agy_keyring::probe_output(&mut cmd)
     } else {
-        cmd.output().map_err(Into::into)
+        run_bounded_output(
+            &mut cmd,
+            DEFAULT_PROBE_TIMEOUT,
+            MAX_PROBE_STREAM_BYTES,
+            &format!("{} probe", account.provider),
+        )
     };
     crate::agy_keyring::check_after_launch(account, env_profile)?;
     output.with_context(|| {

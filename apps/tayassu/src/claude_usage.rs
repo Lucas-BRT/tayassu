@@ -63,7 +63,7 @@ pub(crate) fn probe(
     drop(pair.slave);
 
     let (sender, receiver) = sync_channel(16);
-    std::thread::spawn(move || {
+    let reader_handle = std::thread::spawn(move || {
         let mut buffer = [0; 8192];
         while let Ok(count) = reader.read(&mut buffer) {
             if count == 0 || sender.send(buffer[..count].to_vec()).is_err() {
@@ -112,10 +112,13 @@ pub(crate) fn probe(
         bail!("Claude Code did not return an identifiable plan-usage screen")
     })();
 
+    drop(writer);
+    drop(pair.master);
     let _ = child.kill();
     child
         .wait()
         .context("failed to reap Claude Code usage probe")?;
+    let _ = reader_handle.join();
     result
 }
 
@@ -131,6 +134,27 @@ fn confirms_usage_command(screen: &str) -> bool {
     })
 }
 
+fn resolve_claude_bucket(label: &str) -> Option<ModelBucket> {
+    if label.contains("opus") {
+        "opus".parse().ok()
+    } else if label.contains("sonnet") {
+        "sonnet".parse().ok()
+    } else if label.contains("haiku") {
+        "haiku".parse().ok()
+    } else if !label.contains('(') || label.contains("all models") {
+        Some(ModelBucket::default_bucket())
+    } else {
+        let (_, after_open) = label.split_once('(')?;
+        let (inside, _) = after_open.split_once(')')?;
+        let slug: String = inside
+            .trim()
+            .chars()
+            .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
+            .collect();
+        slug.trim_matches('-').parse().ok()
+    }
+}
+
 fn parse_screen(screen: &str, now: DateTime<Utc>) -> Result<Option<Vec<QuotaWindow>>> {
     if screen.contains("Showing last-known usage") {
         bail!("Claude Code reported a cached usage snapshot");
@@ -141,15 +165,7 @@ fn parse_screen(screen: &str, now: DateTime<Utc>) -> Result<Option<Vec<QuotaWind
     for line in screen.lines().map(str::trim) {
         let label = line.to_ascii_lowercase();
         if label.starts_with("current session") || label.starts_with("current week") {
-            let bucket = if label.contains("opus") {
-                "opus".parse()?
-            } else if label.contains("sonnet") {
-                "sonnet".parse()?
-            } else if label.contains("haiku") {
-                "haiku".parse()?
-            } else if !label.contains('(') || label.contains("all models") {
-                ModelBucket::default_bucket()
-            } else {
+            let Some(bucket) = resolve_claude_bucket(&label) else {
                 continue;
             };
             current = Some((label, bucket, None));
@@ -191,10 +207,13 @@ fn parse_reset(raw: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
     let value = raw.strip_suffix("(UTC)")?.trim();
     let lower = value.to_ascii_lowercase();
     if let Some((date, time)) = lower.split_once(',') {
+        let time = chrono::NaiveTime::parse_from_str(time.trim(), "%l:%M%P").ok()?;
         for year in [now.year(), now.year().checked_add(1)?] {
-            let date = NaiveDate::parse_from_str(&format!("{year} {date}"), "%Y %b %e").ok()?;
-            let time = chrono::NaiveTime::parse_from_str(time.trim(), "%l:%M%P").ok()?;
-            let reset = date.and_time(time).and_utc();
+            let Ok(parsed_date) = NaiveDate::parse_from_str(&format!("{year} {date}"), "%Y %b %e")
+            else {
+                continue;
+            };
+            let reset = parsed_date.and_time(time).and_utc();
             if reset > now {
                 return Some(reset);
             }
@@ -239,6 +258,16 @@ Resets Jan 2, 7:59am (UTC)";
         assert_eq!(
             windows[2].resets_at,
             Some("2027-01-02T07:59:00Z".parse().expect("reset"))
+        );
+    }
+
+    #[test]
+    fn handles_feb_29_rollover_from_non_leap_year() {
+        let now = "2027-12-31T23:00:00Z".parse().expect("test time");
+        let reset = parse_reset("Feb 29, 8:00am (UTC)", now).expect("leap year rollover");
+        assert_eq!(
+            reset,
+            "2028-02-29T08:00:00Z".parse::<DateTime<Utc>>().unwrap()
         );
     }
 

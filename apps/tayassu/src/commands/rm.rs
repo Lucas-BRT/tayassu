@@ -38,6 +38,8 @@ impl Execute for Rm {
         let Some(account) = removed else {
             return Ok(());
         };
+        let removed_id = account.id.clone();
+        app.update_state(|state| state.remove_account(&removed_id))?;
         let adapter = AdapterRegistry.adapter_for(account.provider);
         let profile = adapter.build_environment(&account, &app.paths.profiles_dir);
         if purge {

@@ -34,7 +34,13 @@ impl TestEnv {
             .env("TAYASSU_NO_UPDATE_CHECK", "1")
             .env_remove("SHELL")
             .env_remove("ZDOTDIR")
-            .env_remove("TAYASSU_COMPLETE");
+            .env_remove("TAYASSU_COMPLETE")
+            .env_remove("TAYASSU_HOST_HOME")
+            .env_remove("TAYASSU_HOST_CONFIG_FILE")
+            .env_remove("TAYASSU_HOST_STATE_FILE")
+            .env_remove("TAYASSU_HOST_PROFILES_DIR")
+            .env_remove("GH_TOKEN")
+            .env_remove("GITHUB_TOKEN");
         command
     }
 
@@ -1861,4 +1867,67 @@ fn ls_renders_locked_state_separately_from_auth_and_error() {
     assert!(table.contains("LOCKED"), "{table}");
     assert!(table.contains("locked"), "{table}");
     assert!(table.contains("tayassu run agy-locked"), "{table}");
+}
+
+#[cfg(unix)]
+#[test]
+fn nested_fake_home_preserves_host_routing_injects_gh_token_and_cleans_removed_state() {
+    let env = TestEnv::new();
+    let home = env.dir.path().join("home");
+    let local_bin = home.join(".local/bin");
+    fs::create_dir_all(&local_bin).expect("mkdir .local/bin");
+
+    // Host `gh` CLI returning an authenticated token when queried against the real host HOME.
+    let gh_path = local_bin.join("gh");
+    fs::write(
+        &gh_path,
+        format!(
+            "#!/usr/bin/env bash\nif [[ \"$1\" == \"auth\" && \"$2\" == \"token\" && \"$HOME\" == \"{}\" ]]; then\n  printf 'gho_host_secret_token\\n'\n  exit 0\nfi\nexit 1\n",
+            home.display()
+        ),
+    )
+    .expect("write mock gh");
+    fs::set_permissions(&gh_path, fs::Permissions::from_mode(SCRIPT_EXECUTABLE_MODE))
+        .expect("chmod gh");
+
+    // Mock `agy` agent running inside FakeHome that calls nested `tayassu __has-account` and prints GH_TOKEN.
+    let tayassu_bin = env!("CARGO_BIN_EXE_tayassu");
+    let mock_agy = env.write_mock_script(
+        "nested-agy.sh",
+        &format!(
+            "#!/usr/bin/env bash\nset -eu\nhas_acc=$(\"{tayassu_bin}\" __has-account agy)\nprintf 'HAS=%s|GH=%s|HOME=%s\\n' \"$has_acc\" \"${{GH_TOKEN:-}}\" \"$HOME\"\n"
+        ),
+    );
+
+    env.run_ok(&[
+        "add",
+        "agy",
+        "agy-shared",
+        "--no-login",
+        "--shared-keyring",
+        "--binary",
+        &mock_agy,
+    ]);
+    let out_exec = env
+        .command()
+        .env("PATH", format!("{}:/usr/bin:/bin", local_bin.display()))
+        .args(["run", "agy", "--account", "agy-shared"])
+        .output()
+        .expect("run agy");
+    assert!(out_exec.status.success(), "{out_exec:?}");
+    let out = String::from_utf8(out_exec.stdout).expect("utf8");
+    assert!(out.contains("HAS=true|GH=gho_host_secret_token|"), "{out}");
+
+    // `cooldown clear` on an unknown account must fail without polluting state.json.
+    let bad_clear = env.run_cli(&["cooldown", "clear", "ghost-account"]);
+    assert!(!bad_clear.status.success());
+    let state_path = env.dir.path().join("state/tayassu/state.json");
+    let state_before_rm = fs::read_to_string(&state_path).expect("read state");
+    assert!(!state_before_rm.contains("ghost-account"));
+    assert!(state_before_rm.contains("agy-shared"));
+
+    // `rm` removes orphaned status and cwd entries from state.json.
+    env.run_ok(&["rm", "agy-shared", "--purge"]);
+    let state_after_rm = fs::read_to_string(&state_path).expect("read state after rm");
+    assert!(!state_after_rm.contains("agy-shared"), "{state_after_rm}");
 }
