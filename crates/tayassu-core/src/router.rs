@@ -159,9 +159,10 @@ impl AccountRouter {
             return status.is_some_and(|st| {
                 st.last_probe_error.is_none()
                     && st.can_route(bucket, now)
-                    && st
-                        .lowest_remaining_percent(bucket, now)
-                        .is_some_and(|quota| !quota.is_exhausted())
+                    && (st.has_unlimited_quota(bucket)
+                        || st
+                            .lowest_remaining_percent(bucket, now)
+                            .is_some_and(|quota| !quota.is_exhausted()))
             });
         }
         status.is_none_or(|st| st.can_route(bucket, now))
@@ -287,7 +288,7 @@ impl AccountRouter {
             SelectionPolicy::Priority => {
                 candidates.sort_by_key(|(account, status, bucket)| {
                     let active = status.map_or(0, |st| st.active_sessions);
-                    let remaining = status.and_then(|st| st.lowest_remaining_percent(bucket, now));
+                    let remaining = status.and_then(|st| st.quota_rank(bucket, now));
                     (
                         account.priority,
                         active,
@@ -299,7 +300,7 @@ impl AccountRouter {
             SelectionPolicy::MostQuota => {
                 candidates.sort_by_key(|(account, status, bucket)| {
                     let active = status.map_or(0, |st| st.active_sessions);
-                    let remaining = status.and_then(|st| st.lowest_remaining_percent(bucket, now));
+                    let remaining = status.and_then(|st| st.quota_rank(bucket, now));
                     (
                         Reverse(remaining),
                         active,

@@ -205,6 +205,12 @@ impl QuotaWindow {
         }
     }
 
+    /// Returns `true` when this window represents an unlimited entitlement without percentage quota.
+    #[must_use]
+    pub fn is_unlimited(&self) -> bool {
+        self.window_name == "unlimited" || self.window_name.ends_with("-unlimited")
+    }
+
     /// Returns `true` when this window is exhausted and has not reset yet.
     #[must_use]
     pub fn is_exhausted_at(&self, now: DateTime<Utc>) -> bool {
@@ -299,6 +305,29 @@ pub struct KeyBudget {
     pub reset_interval: Option<String>,
 }
 
+impl KeyBudget {
+    /// Formats the full budget summary shared by `ls` and `dash` detail views.
+    #[must_use]
+    pub fn summary_line(&self, stale: bool) -> String {
+        let freshness = if stale { " (stale)" } else { "" };
+        let interval = self
+            .reset_interval
+            .as_deref()
+            .map_or_else(String::new, |value| format!(" ({value})"));
+        format!(
+            "OpenRouter budget ${} remaining{interval}{freshness}",
+            self.remaining_usd
+        )
+    }
+
+    /// Formats a compact budget label for summary columns, distinct from request quota.
+    #[must_use]
+    pub fn compact_label(&self, stale: bool) -> String {
+        let freshness = if stale { " stale" } else { "" };
+        format!("budget:${}{freshness}", self.remaining_usd)
+    }
+}
+
 /// Lookup abstraction over account runtime statuses.
 pub trait StatusLookup {
     /// Looks up the runtime status for `account_id`, if recorded.
@@ -346,8 +375,13 @@ pub struct AccountStatus {
     /// whose `tayassu` process was killed without running its destructors.
     #[serde(default)]
     pub session_pids: Vec<u32>,
-    /// Optional OS process start-time tokens keyed by PID to detect PID recycling.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    /// Optional OS process start-time ticks keyed by PID to detect PID recycling.
+    #[serde(
+        rename = "session_start_ticks",
+        alias = "session_tokens",
+        default,
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
     pub session_tokens: BTreeMap<u32, u64>,
 }
 
@@ -420,9 +454,11 @@ impl AccountStatus {
             return AccountHealth::Partial;
         }
         if status.is_none_or(|st| {
-            st.windows.iter().all(|window| {
-                window.remaining.is_none() || window.resets_at.is_some_and(|reset| reset <= now)
-            })
+            st.key_budget.is_none()
+                && !st.has_unlimited_quota(bucket)
+                && st.windows.iter().all(|window| {
+                    window.remaining.is_none() || window.resets_at.is_some_and(|reset| reset <= now)
+                })
         }) {
             return AccountHealth::Unknown;
         }
@@ -606,6 +642,36 @@ impl AccountStatus {
         latest
     }
 
+    /// Returns `true` when `bucket` is covered by an unlimited entitlement window.
+    #[must_use]
+    pub fn has_unlimited_quota(&self, bucket: &ModelBucket) -> bool {
+        self.windows
+            .iter()
+            .any(|window| self.covers(&window.bucket, bucket) && window.is_unlimited())
+    }
+
+    /// Returns `true` when authentication was confirmed without a probe failure.
+    #[must_use]
+    pub fn has_confirmed_auth(&self) -> bool {
+        self.last_probe_error.is_none()
+            && (self.last_probed_at.is_some()
+                || self
+                    .windows
+                    .iter()
+                    .any(|window| window.window_name == "auth"))
+    }
+
+    /// Returns the sortable quota rank for `bucket`, ranking unlimited entitlements above `100%`.
+    #[must_use]
+    pub fn quota_rank(&self, bucket: &ModelBucket, now: DateTime<Utc>) -> Option<u8> {
+        if self.has_unlimited_quota(bucket) {
+            Some(u8::MAX)
+        } else {
+            self.lowest_remaining_percent(bucket, now)
+                .map(RemainingPercent::value)
+        }
+    }
+
     /// Returns the minimum known remaining percentage across windows covering `bucket`.
     #[must_use]
     pub fn lowest_remaining_percent(
@@ -641,13 +707,19 @@ impl AccountStatus {
         .find(|candidate| states.contains(candidate))
     }
 
-    /// Compact quota text for `bucket`: `43%`, `~43%` (stale), `reset✓` or `unknown` (no percentage).
+    /// Compact quota text for `bucket`: `43%`, `~43%` (stale), `reset✓`, `unlimited`, or `unknown`.
     #[must_use]
     pub fn quota_label(&self, bucket: &ModelBucket, now: DateTime<Utc>) -> String {
         match self.bucket_state(bucket, now) {
             Some(WindowState::Reset) => "reset✓".to_owned(),
             state => self.lowest_remaining_percent(bucket, now).map_or_else(
-                || "unknown".to_owned(),
+                || {
+                    if self.has_unlimited_quota(bucket) {
+                        "unlimited".to_owned()
+                    } else {
+                        "unknown".to_owned()
+                    }
+                },
                 |pct| match state {
                     Some(WindowState::Fresh) => pct.to_string(),
                     _ => format!("~{pct}"),
