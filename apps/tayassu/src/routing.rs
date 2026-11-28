@@ -20,6 +20,10 @@ use tracing::{info, warn};
 /// Maximum attempts allowed when `--failover` is enabled (primary + 1 fallback account).
 const MAX_FAILOVER_ATTEMPTS: usize = 2;
 
+/// Agy CLI model IDs used when selecting a measured quota family.
+const AGY_CLAUDE_MODEL: &str = "claude-sonnet-5-5-medium";
+const AGY_GEMINI_MODEL: &str = "gemini-4-carbon-medium";
+
 /// CLI flags indicating the user is resuming an existing conversation in the current directory.
 const RESUME_FLAGS: &[&str] = &["-c", "--continue", "-r", "--resume", "--conversation"];
 
@@ -40,6 +44,7 @@ impl RunRequest {
         let use_model = self.require_quota
             && match provider {
                 ProviderKind::Opencode => true,
+                ProviderKind::Agy => matches!(bucket.as_str(), "claude" | "gemini"),
                 ProviderKind::Claude => matches!(bucket.as_str(), "opus" | "sonnet" | "haiku"),
                 _ => false,
             };
@@ -57,7 +62,12 @@ impl RunRequest {
         let index = usize::from(
             provider == ProviderKind::Opencode && args.first().is_some_and(|arg| arg == "run"),
         );
-        args.splice(index..index, ["--model".to_owned(), bucket.to_string()]);
+        let model = match (provider, bucket.as_str()) {
+            (ProviderKind::Agy, "claude") => AGY_CLAUDE_MODEL,
+            (ProviderKind::Agy, "gemini") => AGY_GEMINI_MODEL,
+            _ => bucket.as_str(),
+        };
+        args.splice(index..index, ["--model".to_owned(), model.to_owned()]);
         Ok(args)
     }
 }
