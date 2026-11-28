@@ -8,6 +8,15 @@ pub enum ProviderError {
     /// Copied credentials differ from their source.
     #[error("copied file differs from source: {path}; source was preserved")]
     CopyVerification { path: PathBuf },
+
+    /// Configured relative path in `shared_home_links` attempts path traversal or uses an absolute path.
+    #[error("unsafe shared home link '{path}': {reason}")]
+    UnsafeSharedLink {
+        /// Rejected path string.
+        path: String,
+        /// Validation failure reason.
+        reason: &'static str,
+    },
     /// Filesystem operation failed while preparing an isolated profile.
     #[error("profile filesystem error at {path}: {source}")]
     Io {

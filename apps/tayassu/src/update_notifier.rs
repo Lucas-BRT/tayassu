@@ -7,30 +7,45 @@ use chrono::{DateTime, TimeDelta, Utc};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use std::env;
-use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command as ProcessCommand, Stdio};
-use tayassu_store::{AppConfig, write_atomic};
+use tayassu_store::{AppConfig, Persistable, StorageFormat};
 
 /// Cache filename inside `$XDG_STATE_HOME/tayassu/`.
 const CACHE_FILE_NAME: &str = "update-check.json";
 
+/// Sibling lock filename serializing read-modify-write updates to `update-check.json`.
+const CACHE_LOCK_FILE_NAME: &str = "update-check.lock";
+
 /// Minimum hours between background release fetches and between terminal notices.
 const CHECK_INTERVAL_HOURS: i64 = 24;
+
+/// Minimum minutes before retrying a background spawn when one was just triggered.
+const SPAWN_DEBOUNCE_MINUTES: i64 = 10;
 
 /// Environment variable disabling background release checks and notices.
 const NO_UPDATE_CHECK_ENV: &str = "TAYASSU_NO_UPDATE_CHECK";
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct UpdateCheckCache {
-    checked_at: DateTime<Utc>,
+    #[serde(default)]
+    checked_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    spawned_at: Option<DateTime<Utc>>,
+    #[serde(default)]
     latest_tag: String,
+    #[serde(default)]
     latest_version: String,
     #[serde(default)]
     last_notified_at: Option<DateTime<Utc>>,
     #[serde(default)]
     last_notified_version: Option<String>,
+}
+
+impl Persistable for UpdateCheckCache {
+    const FORMAT: StorageFormat = StorageFormat::Json;
+    const LOCK_FILE_NAME: &'static str = CACHE_LOCK_FILE_NAME;
 }
 
 /// Coordinates background release checks and terminal update notices.
@@ -67,9 +82,22 @@ impl UpdateNotifier {
         let Some(cache_path) = cache_path_from_state(state_file) else {
             return;
         };
-        if let Some(cache) = load_cache(&cache_path)
-            && now.signed_duration_since(cache.checked_at) < TimeDelta::hours(CHECK_INTERVAL_HOURS)
-        {
+        let Ok((_, should_spawn)) = UpdateCheckCache::update_file_locked(&cache_path, |cache| {
+            let fresh = cache.checked_at.is_some_and(|at| {
+                now.signed_duration_since(at) < TimeDelta::hours(CHECK_INTERVAL_HOURS)
+            });
+            let recently_spawned = cache.spawned_at.is_some_and(|at| {
+                now.signed_duration_since(at) < TimeDelta::minutes(SPAWN_DEBOUNCE_MINUTES)
+            });
+            if fresh || recently_spawned {
+                return false;
+            }
+            cache.spawned_at = Some(now);
+            true
+        }) else {
+            return;
+        };
+        if !should_spawn {
             return;
         }
         let Ok(exe) = env::current_exe() else {
@@ -97,37 +125,37 @@ impl UpdateNotifier {
         let Some(cache_path) = cache_path_from_state(state_file) else {
             return;
         };
-        let Some(mut cache) = load_cache(&cache_path) else {
+        if !cache_path.exists() {
             return;
-        };
+        }
         let Ok(current) = current_version() else {
             return;
         };
-        let Ok(latest) = Version::parse(&cache.latest_version) else {
-            return;
-        };
-        if latest <= current {
-            return;
-        }
-        let recently_notified = cache.last_notified_version.as_deref()
-            == Some(cache.latest_version.as_str())
-            && cache.last_notified_at.is_some_and(|at| {
-                now.signed_duration_since(at) < TimeDelta::hours(CHECK_INTERVAL_HOURS)
-            });
-        if recently_notified {
-            return;
-        }
-
-        let _ = writeln!(
-            stderr,
-            "tayassu {latest} available (you have {current}). Run: tayassu update"
-        );
-        cache.last_notified_at = Some(now);
-        cache.last_notified_version = Some(cache.latest_version.clone());
-        let _ = save_cache(&cache_path, &cache);
+        let _ = UpdateCheckCache::update_file_locked(&cache_path, |cache| {
+            let Ok(latest) = Version::parse(&cache.latest_version) else {
+                return;
+            };
+            if latest <= current {
+                return;
+            }
+            let recently_notified = cache.last_notified_version.as_deref()
+                == Some(cache.latest_version.as_str())
+                && cache.last_notified_at.is_some_and(|at| {
+                    now.signed_duration_since(at) < TimeDelta::hours(CHECK_INTERVAL_HOURS)
+                });
+            if recently_notified {
+                return;
+            }
+            let _ = writeln!(
+                stderr,
+                "tayassu {latest} available (you have {current}). Run: tayassu update"
+            );
+            cache.last_notified_at = Some(now);
+            cache.last_notified_version = Some(cache.latest_version.clone());
+        });
     }
 
-    /// Queries `source` for the latest stable release and updates the cache file.
+    /// Queries `source` for the latest stable release and updates the cache file under lock.
     ///
     /// # Errors
     ///
@@ -140,15 +168,14 @@ impl UpdateNotifier {
         let cache_path = cache_path_from_state(state_file)
             .context("cannot resolve state directory for update cache")?;
         let release = source.latest(false)?;
-        let existing = load_cache(&cache_path);
-        let cache = UpdateCheckCache {
-            checked_at: now,
-            latest_tag: release.tag,
-            latest_version: release.version.to_string(),
-            last_notified_at: existing.as_ref().and_then(|c| c.last_notified_at),
-            last_notified_version: existing.and_then(|c| c.last_notified_version),
-        };
-        save_cache(&cache_path, &cache)
+        UpdateCheckCache::update_file_locked(&cache_path, |cache| {
+            cache.checked_at = Some(now);
+            cache.spawned_at = None;
+            cache.latest_tag = release.tag;
+            cache.latest_version = release.version.to_string();
+        })
+        .with_context(|| format!("failed to save {}", cache_path.display()))?;
+        Ok(())
     }
 }
 
@@ -156,66 +183,55 @@ fn cache_path_from_state(state_file: &Path) -> Option<PathBuf> {
     state_file.parent().map(|dir| dir.join(CACHE_FILE_NAME))
 }
 
-fn load_cache(path: &Path) -> Option<UpdateCheckCache> {
-    let raw = fs::read_to_string(path).ok()?;
-    serde_json::from_str(&raw).ok()
-}
-
-fn save_cache(path: &Path, cache: &UpdateCheckCache) -> Result<()> {
-    let json = serde_json::to_string_pretty(cache).context("failed to serialize update cache")?;
-    write_atomic(path, json.as_bytes()).context("failed to write update cache")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::release::Release;
+    use tempfile::TempDir;
 
-    struct FakeSource(Release);
+    struct StaticSource(Release);
 
-    impl ReleaseSource for FakeSource {
+    impl ReleaseSource for StaticSource {
         fn fetch_releases(&self) -> Result<Vec<Release>> {
             Ok(vec![self.0.clone()])
         }
+
         fn download(&self, _url: &str) -> Result<Vec<u8>> {
             Ok(Vec::new())
         }
     }
 
     #[test]
-    fn refresh_and_notify_throttles_to_once_per_day_on_tty() {
-        let dir = tempfile::tempdir().expect("tempdir");
+    fn notifies_at_most_once_per_day_for_same_version() {
+        let dir = TempDir::new().expect("temp dir");
         let state_file = dir.path().join("state.json");
         let now = Utc::now();
-        let source = FakeSource(Release {
+        let newer = Release {
             tag: "v99.0.0".to_owned(),
-            version: Version::new(99, 0, 0),
+            version: Version::parse("99.0.0").expect("ver"),
             prerelease: false,
             assets: Vec::new(),
-        });
+        };
 
-        UpdateNotifier::refresh_cache(&source, &state_file, now).expect("refresh");
+        UpdateNotifier::refresh_cache(&StaticSource(newer), &state_file, now)
+            .expect("refresh cache");
 
-        let mut non_tty = Vec::new();
-        UpdateNotifier::maybe_notify(&state_file, now, false, &mut non_tty);
-        assert_eq!(non_tty.len(), 0);
+        let mut buf = Vec::new();
+        UpdateNotifier::maybe_notify(&state_file, now, false, &mut buf);
+        assert!(buf.is_empty(), "non-TTY stderr must stay quiet");
 
-        let mut first = Vec::new();
-        UpdateNotifier::maybe_notify(&state_file, now, true, &mut first);
-        let msg = String::from_utf8(first).expect("utf8");
-        assert!(msg.contains("99.0.0 available"));
+        UpdateNotifier::maybe_notify(&state_file, now, true, &mut buf);
+        let first = String::from_utf8(buf.clone()).expect("utf8");
+        assert!(first.contains("99.0.0"), "{first}");
 
-        let mut second = Vec::new();
-        UpdateNotifier::maybe_notify(&state_file, now + TimeDelta::hours(1), true, &mut second);
-        assert_eq!(second.len(), 0);
-
-        let mut next_day = Vec::new();
-        UpdateNotifier::maybe_notify(
-            &state_file,
-            now + TimeDelta::hours(CHECK_INTERVAL_HOURS + 1),
-            true,
-            &mut next_day,
+        buf.clear();
+        UpdateNotifier::maybe_notify(&state_file, now + TimeDelta::hours(1), true, &mut buf);
+        assert!(
+            buf.is_empty(),
+            "duplicate notice within 24h must be suppressed"
         );
-        assert_ne!(next_day.len(), 0);
+
+        UpdateNotifier::maybe_notify(&state_file, now + TimeDelta::hours(25), true, &mut buf);
+        assert!(!buf.is_empty(), "notice should repeat after 24h");
     }
 }

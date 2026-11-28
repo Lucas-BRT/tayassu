@@ -10,11 +10,9 @@ chrono.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tayassu-core.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
-
-[dev-dependencies]
-tempfile.workspace = true
 
 [lints]
 workspace = true

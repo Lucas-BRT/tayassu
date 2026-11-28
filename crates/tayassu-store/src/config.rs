@@ -1,8 +1,7 @@
-use crate::atomic::{FileLock, write_atomic};
+use crate::atomic::{FileLock, Persistable, StorageFormat};
 use crate::error::StoreError;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::Path;
 use tayassu_core::{AccountConfig, AccountId, FallbackTarget, ProviderKind, SelectionPolicy};
 
@@ -42,6 +41,11 @@ impl Default for AppConfig {
     }
 }
 
+impl Persistable for AppConfig {
+    const FORMAT: StorageFormat = StorageFormat::Toml;
+    const LOCK_FILE_NAME: &'static str = CONFIG_LOCK_FILE_NAME;
+}
+
 impl AppConfig {
     /// Loads `config.toml` from `path`, returning an empty default config if the file does not exist.
     ///
@@ -49,17 +53,7 @@ impl AppConfig {
     ///
     /// Returns [`StoreError::Io`] or [`StoreError::ConfigParse`] on read/parse failures.
     pub fn load(path: &Path) -> Result<Self, StoreError> {
-        if !path.exists() {
-            return Ok(Self::default());
-        }
-        let raw = fs::read_to_string(path).map_err(|source| StoreError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
-        toml::from_str(&raw).map_err(|source| StoreError::ConfigParse {
-            path: path.to_path_buf(),
-            source,
-        })
+        Self::load_file(path)
     }
 
     /// Atomically writes this configuration to `path`.
@@ -68,8 +62,7 @@ impl AppConfig {
     ///
     /// Returns [`StoreError::ConfigSerialize`] or [`StoreError::Io`].
     pub fn save_atomic(&self, path: &Path) -> Result<(), StoreError> {
-        let serialized = toml::to_string_pretty(self)?;
-        write_atomic(path, serialized.as_bytes())
+        self.save_file_atomic(path)
     }
 
     /// Loads the latest config and runs an operation while holding its exclusive lock.
@@ -86,6 +79,18 @@ impl AppConfig {
     {
         let _lock = FileLock::acquire(path.with_file_name(CONFIG_LOCK_FILE_NAME))?;
         operation(Self::load(path)?)
+    }
+
+    /// Acquires `config.lock`, loads `config.toml`, applies `mutate`, and saves atomically.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError`] if locking, loading, or saving fails.
+    pub fn update_locked<T, F>(path: &Path, mutate: F) -> Result<(Self, T), StoreError>
+    where
+        F: FnOnce(&mut Self) -> T,
+    {
+        Self::update_file_locked(path, mutate)
     }
 
     /// Returns the first unused account id for `provider` (`claude`, `claude-2`, `claude-3`, ...).

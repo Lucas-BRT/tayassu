@@ -106,9 +106,7 @@ tayassu add claude work --binary /opt/claude/bin/claude --no-login
 
 Creates an isolated profile with clean authentication (clearing any stale
 credentials left behind under that profile id, without copying host auth),
-writes the account to `config.toml`, then starts the provider's login flow. On
-Linux, new `agy` accounts enable a private keyring by default (pass
-`--shared-keyring` to share the desktop Secret Service instead).
+writes the account to `config.toml`, then starts the provider's login flow.
 
 ### `tayassu run`
 
@@ -298,32 +296,16 @@ an exclusive file lock, so concurrent runs and background probes are safe.
 
 ### Separate Antigravity accounts on Linux
 
-New `agy` accounts created with `tayassu add agy <id>` enable
-`agy_private_keyring = true` automatically on Linux (pass `--shared-keyring` to
-share the desktop Secret Service instead). For existing `[[accounts]]` entries
-in `config.toml` that should use an isolated Google sign-in, add
-`agy_private_keyring = true`. Leave the option unset for profiles that should
-keep using the desktop Secret Service.
-
-The mode requires an active `XDG_RUNTIME_DIR`, plus `dbus-daemon`, `gdbus`,
-`gnome-keyring-daemon` on `PATH`. Each enabled profile
-gets a private session bus under `XDG_RUNTIME_DIR` and an encrypted login keyring
-under its isolated `home/.local/share/keyrings`.
+Each `agy` profile runs in its own isolated fake `HOME` (`0700`) with
+`AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` and `GNOME_KEYRING_CONTROL` stripped, so
+Antigravity stores each account's OAuth token in its own
+`home/.gemini/antigravity-cli/antigravity-oauth-token` (`0600`) without
+colliding on the desktop Secret Service — matching how `claude`, `codex`,
+`copilot`, and `opencode` isolate credentials across desktop, SSH, and
+background `systemd` probes.
 
 1. Run `tayassu add agy <id>` (or `tayassu login <id>` for an existing profile)
-   in a terminal. Choose a password for the private keyring on first use, then
-   complete the Antigravity sign-in. Exit the Antigravity session so Tayassu can
-   verify authentication through a fresh `/usage` process.
-2. Repeat for the second account with its own Google sign-in.
-3. Run `tayassu run agy --account <id>` for each account and check the identity
-   in the Antigravity banner. After a reboot, interactive `tayassu run` can
-   unlock an already initialized keyring directly; background `tayassu probe`
-   reports the locked state without prompting.
-
-If the profile contains `home/.gemini/antigravity-cli/antigravity-oauth-token`,
-Tayassu reports the file and preserves it. Move it out of the profile before
-onboarding. Tayassu also checks for this file after the provider exits. The
-Antigravity CLI controls its file fallback during execution, so a failed
-Secret Service write may still leave a credential in the profile. Private
-services separate routine credential lookups between profiles under the
-same Linux user.
+   and complete the Antigravity sign-in.
+2. Repeat for each additional account with its own Google sign-in.
+3. Run `tayassu run agy --account <id>` to verify the active identity in the
+   Antigravity banner.

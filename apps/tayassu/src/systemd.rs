@@ -1,6 +1,8 @@
 use anyhow::{Context, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use tayassu_store::write_atomic;
 
 /// Service unit filename installed under `$XDG_CONFIG_HOME/systemd/user/`.
 pub const SYSTEMD_SERVICE_NAME: &str = "tayassu-probe.service";
@@ -31,10 +33,10 @@ impl SystemdUnits {
         }
     }
 
-    /// Renders `(service_unit, timer_unit)` contents.
+    /// Renders `(service_unit, timer_unit)` contents with systemd-escaped executable path.
     #[must_use]
     pub fn render(&self) -> (String, String) {
-        let bin = format!("\"{}\"", self.binary_path.display());
+        let escaped = escape_systemd_arg(&self.binary_path.display().to_string());
         let service = format!(
             "[Unit]\n\
              Description=Refresh tayassu AI CLI account quotas and cooldowns\n\
@@ -42,7 +44,7 @@ impl SystemdUnits {
              \n\
              [Service]\n\
              Type=oneshot\n\
-             ExecStart={bin} probe --notify\n"
+             ExecStart={escaped} probe --notify\n"
         );
         let timer = format!(
             "[Unit]\n\
@@ -60,29 +62,42 @@ impl SystemdUnits {
         (service, timer)
     }
 
-    /// Writes both unit files into `systemd_user_dir`.
+    /// Returns `true` if both unit files already exist in `systemd_user_dir` with matching contents.
+    #[must_use]
+    pub fn is_up_to_date_in(&self, systemd_user_dir: &Path) -> bool {
+        let (expected_svc, expected_tmr) = self.render();
+        let svc_ok = fs::read_to_string(systemd_user_dir.join(SYSTEMD_SERVICE_NAME))
+            .is_ok_and(|cur| cur == expected_svc);
+        let tmr_ok = fs::read_to_string(systemd_user_dir.join(SYSTEMD_TIMER_NAME))
+            .is_ok_and(|cur| cur == expected_tmr);
+        svc_ok && tmr_ok
+    }
+
+    /// Writes both unit files atomically into `systemd_user_dir`.
     ///
     /// # Errors
     ///
     /// Returns an error if creating the directory or writing either unit file fails.
     pub fn install_to(&self, systemd_user_dir: &Path) -> Result<(PathBuf, PathBuf)> {
-        fs::create_dir_all(systemd_user_dir).with_context(|| {
-            format!(
-                "failed to create systemd user directory {}",
-                systemd_user_dir.display()
-            )
-        })?;
-
         let (service_body, timer_body) = self.render();
         let service_path = systemd_user_dir.join(SYSTEMD_SERVICE_NAME);
         let timer_path = systemd_user_dir.join(SYSTEMD_TIMER_NAME);
 
-        fs::write(&service_path, service_body)
+        write_atomic(&service_path, service_body.as_bytes())
             .with_context(|| format!("failed to write {}", service_path.display()))?;
-        fs::write(&timer_path, timer_body)
+        write_atomic(&timer_path, timer_body.as_bytes())
             .with_context(|| format!("failed to write {}", timer_path.display()))?;
 
         Ok((service_path, timer_path))
+    }
+
+    /// Best-effort `systemctl --user daemon-reload` after unit modifications.
+    pub fn reload_daemon_best_effort() {
+        let _ = Command::new("systemctl")
+            .args(["--user", "daemon-reload"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
     }
 
     /// Returns installed unit paths under `systemd_user_dir` that exist on disk.
@@ -95,7 +110,7 @@ impl SystemdUnits {
             .collect()
     }
 
-    /// Disables the timer (best-effort) and removes unit files from `systemd_user_dir`.
+    /// Disables the timer (best-effort), removes unit files, and reloads user systemd units.
     ///
     /// # Errors
     ///
@@ -105,17 +120,33 @@ impl SystemdUnits {
         if existing.is_empty() {
             return Ok(Vec::new());
         }
-        let _ = std::process::Command::new("systemctl")
+        let _ = Command::new("systemctl")
             .args(["--user", "disable", "--now", SYSTEMD_TIMER_NAME])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .status();
         for path in &existing {
             fs::remove_file(path)
                 .with_context(|| format!("failed to remove {}", path.display()))?;
         }
+        Self::reload_daemon_best_effort();
         Ok(existing)
     }
+}
+
+fn escape_systemd_arg(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 2);
+    out.push('"');
+    for ch in raw.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '$' => out.push_str("$$"),
+            _ => out.push(ch),
+        }
+    }
+    out.push('"');
+    out
 }
 
 #[cfg(test)]
@@ -141,5 +172,6 @@ mod tests {
         let (svc_path, tmr_path) = units.install_to(dir.path()).expect("install units");
         assert!(svc_path.is_file());
         assert!(tmr_path.is_file());
+        assert!(units.is_up_to_date_in(dir.path()));
     }
 }

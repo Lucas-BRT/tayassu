@@ -1,8 +1,11 @@
 use crate::app::{App, Execute};
+use crate::spawn::{account_executable, apply_real_host_env};
 use anyhow::{Context, Result};
 use clap::{Args, Subcommand};
+use std::collections::BTreeSet;
 use std::env;
 use std::io::Write;
+use std::path::PathBuf;
 use std::process::Command as ProcessCommand;
 use tayassu_core::ProviderKind;
 use tayassu_providers::{AdapterRegistry, HostDiscovery};
@@ -43,24 +46,38 @@ fn update_providers(
     dry_run: bool,
     out: &mut dyn Write,
 ) -> Result<()> {
-    let discovered: Vec<_> = HostDiscovery
-        .discover_all(&app.paths.home_dir, env::var_os("PATH").as_deref())
-        .into_iter()
-        .filter(|agent| provider_filter.is_none_or(|p| agent.provider == p))
-        .collect();
+    let mut targets: Vec<(ProviderKind, PathBuf)> = Vec::new();
+    let mut seen_binaries = BTreeSet::new();
 
-    if discovered.is_empty() {
+    for agent in HostDiscovery.discover_all(&app.paths.home_dir, env::var_os("PATH").as_deref()) {
+        if provider_filter.is_none_or(|p| agent.provider == p)
+            && seen_binaries.insert(agent.binary_path.clone())
+        {
+            targets.push((agent.provider, agent.binary_path));
+        }
+    }
+    for account in &app.config.accounts {
+        if account.binary_override.is_some()
+            && provider_filter.is_none_or(|p| account.provider == p)
+        {
+            let bin = account_executable(account, &app.paths.home_dir);
+            if bin.is_file() && seen_binaries.insert(bin.clone()) {
+                targets.push((account.provider, bin));
+            }
+        }
+    }
+
+    if targets.is_empty() {
         writeln!(out, "No installed AI CLI agents found to update.")?;
         return Ok(());
     }
 
-    for agent in &discovered {
-        let adapter = AdapterRegistry.adapter_for(agent.provider);
+    for (provider, binary_path) in &targets {
+        let adapter = AdapterRegistry.adapter_for(*provider);
         let Some(args) = adapter.update_args() else {
             writeln!(
                 out,
-                "{}: no built-in self-updater (update via your package manager)",
-                agent.provider
+                "{provider}: no built-in self-updater (update via your package manager)",
             )?;
             continue;
         };
@@ -68,9 +85,8 @@ fn update_providers(
         if dry_run {
             writeln!(
                 out,
-                "[dry-run] {} -> {} {}",
-                agent.provider,
-                agent.binary_path.display(),
+                "[dry-run] {provider} -> {} {}",
+                binary_path.display(),
                 args.join(" ")
             )?;
             continue;
@@ -78,28 +94,28 @@ fn update_providers(
 
         writeln!(
             out,
-            "Updating {} via {} {}...",
-            agent.provider,
-            agent.binary_path.display(),
+            "Updating {provider} via {} {}...",
+            binary_path.display(),
             args.join(" ")
         )?;
         out.flush()?;
 
-        let status = ProcessCommand::new(&agent.binary_path)
-            .args(&args)
-            .env("HOME", &app.paths.home_dir)
+        let mut cmd = ProcessCommand::new(binary_path);
+        cmd.args(&args);
+        apply_real_host_env(&mut cmd, &app.paths.home_dir);
+        let status = cmd
             .status()
-            .with_context(|| format!("failed to run updater for {}", agent.provider))?;
+            .with_context(|| format!("failed to run updater for {provider}"))?;
 
         if !status.success() {
-            warn!(provider = %agent.provider, code = ?status.code(), "updater returned non-zero");
+            warn!(%provider, code = ?status.code(), "updater returned non-zero");
             writeln!(
                 out,
-                "{}: updater exited with status {:?}",
-                agent.provider,
+                "{provider}: updater exited with status {:?}",
                 status.code()
             )?;
         }
     }
+
     Ok(())
 }

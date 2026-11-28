@@ -3,21 +3,20 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
 use tayassu_core::AccountConfig;
-use tayassu_providers::{AdapterRegistry, FAKE_HOME_SUBDIR, HostDiscovery, IsolationStrategy};
+use tayassu_providers::{AdapterRegistry, HostDiscovery, validate_relative_link};
 use tayassu_store::XdgPaths;
 
-/// Sensitive credential filenames checked for overly permissive Unix file modes.
+/// Sensitive credential paths (relative to `state_root`) checked for overly permissive Unix modes.
 const SENSITIVE_CRED_FILES: &[&str] = &[
     ".credentials.json",
     ".claude.json",
     "auth.json",
     "service.json",
     "hosts.json",
+    ".local/share/opencode/auth.json",
+    ".gemini/antigravity-cli/antigravity-oauth-token",
+    ".config/antigravity/plugin-secrets.json",
 ];
-
-/// Binaries required on Linux for private Antigravity keyrings.
-#[cfg(target_os = "linux")]
-const PRIVATE_KEYRING_BINARIES: &[&str] = &["dbus-daemon", "gdbus", "gnome-keyring-daemon"];
 
 /// Mask matching group/other permission bits on Unix (`0o077`).
 #[cfg(unix)]
@@ -88,6 +87,26 @@ impl DoctorReport {
 
             let adapter = AdapterRegistry.adapter_for(account.provider);
             let env_profile = adapter.build_environment(account, &paths.profiles_dir);
+            let state_root = env_profile.state_root();
+
+            for link in env_profile.all_shared_links() {
+                if let Err(err) = validate_relative_link(&link.source_rel)
+                    .and_then(|_| validate_relative_link(&link.dest_rel))
+                {
+                    report.push(CheckLevel::Error, &subject, err.to_string());
+                    continue;
+                }
+                if env_profile.profile_dir.is_dir() {
+                    let link_path = state_root.join(&link.dest_rel);
+                    if link_path.symlink_metadata().is_ok() && !link_path.exists() {
+                        report.push(
+                            CheckLevel::Error,
+                            &subject,
+                            format!("broken symlink in profile: {}", link_path.display()),
+                        );
+                    }
+                }
+            }
 
             if !env_profile.profile_dir.is_dir() {
                 report.push(
@@ -101,24 +120,9 @@ impl DoctorReport {
                 continue;
             }
 
-            if let IsolationStrategy::FakeHome { shared_links } = &env_profile.strategy {
-                let fake_home = env_profile.profile_dir.join(FAKE_HOME_SUBDIR);
-                for rel in shared_links {
-                    let link_path = fake_home.join(rel);
-                    if link_path.symlink_metadata().is_ok() && !link_path.exists() {
-                        report.push(
-                            CheckLevel::Error,
-                            &subject,
-                            format!("broken symlink in fake HOME: {}", link_path.display()),
-                        );
-                    }
-                }
-            }
-
-            check_credential_permissions(&env_profile.profile_dir, &subject, &mut report);
+            check_credential_permissions(&state_root, &subject, &mut report);
         }
 
-        check_private_keyring_deps(accounts, &paths.home_dir, path_env.as_deref(), &mut report);
         check_orphaned_profiles(accounts, &paths.profiles_dir, &mut report);
 
         report
@@ -165,12 +169,12 @@ impl DoctorReport {
 }
 
 #[cfg(unix)]
-fn check_credential_permissions(profile_dir: &Path, subject: &str, report: &mut DoctorReport) {
+fn check_credential_permissions(state_root: &Path, subject: &str, report: &mut DoctorReport) {
     use std::os::unix::fs::PermissionsExt;
 
     for cred in SENSITIVE_CRED_FILES {
-        let candidate = profile_dir.join(cred);
-        if let Ok(meta) = fs::metadata(&candidate)
+        let candidate = state_root.join(cred);
+        if let Ok(meta) = fs::symlink_metadata(&candidate)
             && meta.is_file()
             && (meta.permissions().mode() & GROUP_OTHER_PERM_MASK != 0)
         {
@@ -187,66 +191,7 @@ fn check_credential_permissions(profile_dir: &Path, subject: &str, report: &mut 
 }
 
 #[cfg(not(unix))]
-fn check_credential_permissions(_profile_dir: &Path, _subject: &str, _report: &mut DoctorReport) {}
-
-#[cfg(target_os = "linux")]
-fn check_private_keyring_deps(
-    accounts: &[AccountConfig],
-    home_dir: &Path,
-    path_env: Option<&std::ffi::OsStr>,
-    report: &mut DoctorReport,
-) {
-    if !accounts.iter().any(AccountConfig::uses_private_agy_keyring) {
-        return;
-    }
-    let has_runtime = env::var_os("XDG_RUNTIME_DIR")
-        .map(std::path::PathBuf::from)
-        .is_some_and(|dir| dir.is_absolute());
-    if has_runtime {
-        report.push(
-            CheckLevel::Ok,
-            "agy-keyring",
-            "XDG_RUNTIME_DIR is configured for private keyrings",
-        );
-    } else {
-        report.push(
-            CheckLevel::Error,
-            "agy-keyring",
-            "XDG_RUNTIME_DIR must point to an absolute runtime directory for private agy keyrings",
-        );
-    }
-    let missing: Vec<&str> = PRIVATE_KEYRING_BINARIES
-        .iter()
-        .copied()
-        .filter(|bin| {
-            HostDiscovery
-                .resolve_executable(bin, home_dir, path_env)
-                .is_none()
-        })
-        .collect();
-    if missing.is_empty() {
-        report.push(
-            CheckLevel::Ok,
-            "agy-keyring",
-            "all private keyring dependencies found on PATH",
-        );
-    } else {
-        report.push(
-            CheckLevel::Error,
-            "agy-keyring",
-            format!("missing private keyring tool(s): {}", missing.join(", ")),
-        );
-    }
-}
-
-#[cfg(not(target_os = "linux"))]
-fn check_private_keyring_deps(
-    _accounts: &[AccountConfig],
-    _home_dir: &Path,
-    _path_env: Option<&std::ffi::OsStr>,
-    _report: &mut DoctorReport,
-) {
-}
+fn check_credential_permissions(_state_root: &Path, _subject: &str, _report: &mut DoctorReport) {}
 
 fn check_orphaned_profiles(
     accounts: &[AccountConfig],

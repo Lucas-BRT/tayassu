@@ -14,6 +14,18 @@ pub const STATE_FILE_NAME: &str = "state.json";
 /// Profiles subdirectory stored under `$XDG_DATA_HOME/tayassu/`.
 pub const PROFILES_DIR_NAME: &str = "profiles";
 
+/// Internal env var preserving the real host `$HOME` across isolated `FakeHome` child sessions.
+pub const ENV_HOST_HOME: &str = "TAYASSU_HOST_HOME";
+
+/// Internal env var preserving the real host `config.toml` path across `FakeHome` child sessions.
+pub const ENV_HOST_CONFIG_FILE: &str = "TAYASSU_HOST_CONFIG_FILE";
+
+/// Internal env var preserving the real host `state.json` path across `FakeHome` child sessions.
+pub const ENV_HOST_STATE_FILE: &str = "TAYASSU_HOST_STATE_FILE";
+
+/// Internal env var preserving the real host `profiles/` root across `FakeHome` child sessions.
+pub const ENV_HOST_PROFILES_DIR: &str = "TAYASSU_HOST_PROFILES_DIR";
+
 const ENV_HOME: &str = "HOME";
 const ENV_XDG_CONFIG_HOME: &str = "XDG_CONFIG_HOME";
 const ENV_XDG_STATE_HOME: &str = "XDG_STATE_HOME";
@@ -33,27 +45,46 @@ pub struct XdgPaths {
 }
 
 impl XdgPaths {
-    /// Resolves XDG paths from the current process environment.
+    /// Resolves XDG paths from the current process environment, preferring preserved host paths
+    /// when invoked inside an isolated `FakeHome` child session.
     ///
     /// # Errors
     ///
     /// Returns [`StoreError::MissingHomeDir`] if `HOME` is unset or empty.
     pub fn from_env() -> Result<Self, StoreError> {
-        let home_dir = env::var_os(ENV_HOME)
-            .filter(|val| !val.is_empty())
-            .map(PathBuf::from)
+        let home_dir = non_empty_env_path(ENV_HOST_HOME)
+            .or_else(|| non_empty_env_path(ENV_HOME))
             .ok_or(StoreError::MissingHomeDir)?;
 
         let config_root = env_path_or(ENV_XDG_CONFIG_HOME, &home_dir.join(".config"));
         let state_root = env_path_or(ENV_XDG_STATE_HOME, &home_dir.join(".local/state"));
         let data_root = env_path_or(ENV_XDG_DATA_HOME, &home_dir.join(".local/share"));
 
+        let config_file = non_empty_env_path(ENV_HOST_CONFIG_FILE)
+            .unwrap_or_else(|| config_root.join(APP_DIR_NAME).join(CONFIG_FILE_NAME));
+        let state_file = non_empty_env_path(ENV_HOST_STATE_FILE)
+            .unwrap_or_else(|| state_root.join(APP_DIR_NAME).join(STATE_FILE_NAME));
+        let profiles_dir = non_empty_env_path(ENV_HOST_PROFILES_DIR)
+            .unwrap_or_else(|| data_root.join(APP_DIR_NAME).join(PROFILES_DIR_NAME));
+
         Ok(Self {
             home_dir,
-            config_file: config_root.join(APP_DIR_NAME).join(CONFIG_FILE_NAME),
-            state_file: state_root.join(APP_DIR_NAME).join(STATE_FILE_NAME),
-            profiles_dir: data_root.join(APP_DIR_NAME).join(PROFILES_DIR_NAME),
+            config_file,
+            state_file,
+            profiles_dir,
         })
+    }
+
+    /// Environment pairs exported to spawned agent processes so nested `tayassu` invocations
+    /// still resolve the host configuration and state instead of a `FakeHome` directory.
+    #[must_use]
+    pub fn host_preservation_env(&self) -> [(&'static str, &Path); 4] {
+        [
+            (ENV_HOST_HOME, &self.home_dir),
+            (ENV_HOST_CONFIG_FILE, &self.config_file),
+            (ENV_HOST_STATE_FILE, &self.state_file),
+            (ENV_HOST_PROFILES_DIR, &self.profiles_dir),
+        ]
     }
 
     /// Builds an isolated [`XdgPaths`] rooted at `base_dir` (useful for tests).
@@ -68,8 +99,12 @@ impl XdgPaths {
     }
 }
 
-fn env_path_or(var: &str, fallback: &Path) -> PathBuf {
+fn non_empty_env_path(var: &str) -> Option<PathBuf> {
     env::var_os(var)
         .filter(|val| !val.is_empty())
-        .map_or_else(|| fallback.to_path_buf(), PathBuf::from)
+        .map(PathBuf::from)
+}
+
+fn env_path_or(var: &str, fallback: &Path) -> PathBuf {
+    non_empty_env_path(var).unwrap_or_else(|| fallback.to_path_buf())
 }
