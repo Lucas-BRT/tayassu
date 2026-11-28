@@ -6,8 +6,11 @@ use anyhow::Result;
 use clap::Args;
 use clap_complete::ArgValueCandidates;
 use std::io::Write;
-use tayassu_core::{AccountConfig, AccountId};
+use tayassu_core::{AccountConfig, AccountId, ProviderKind};
 use tayassu_providers::AdapterRegistry;
+
+/// Exit status emitted when an interactive child exits via `Ctrl-C` (`SIGINT`).
+const SIGINT_EXIT_STATUS: &str = "exited with status 130";
 
 /// Authenticate an account by launching its provider CLI inside the isolated profile.
 #[derive(Debug, Args)]
@@ -32,7 +35,25 @@ impl Login {
         out.flush()?;
         let executable = account_executable(account, &app.paths.home_dir);
         let args = adapter.login_args();
-        spawn_interactive(account, &executable, &env_profile, &app.paths, &args)?;
+        let login_result = spawn_interactive(account, &executable, &env_profile, &app.paths, &args);
+        if let Err(login_err) = login_result {
+            if account.provider != ProviderKind::Agy {
+                return Err(login_err);
+            }
+            let probe_ok = probe_accounts(
+                std::slice::from_ref(account),
+                &app.config.accounts,
+                &app.paths,
+                &mut app.state,
+                false,
+                Some(out),
+            )
+            .is_ok_and(|(ok_count, _)| ok_count > 0);
+            if probe_ok && login_err.to_string().contains(SIGINT_EXIT_STATUS) {
+                return Ok(());
+            }
+            return Err(login_err);
+        }
 
         let account_id = account.id.clone();
         app.update_state(|state| {
