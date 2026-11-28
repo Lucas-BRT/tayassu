@@ -19,10 +19,15 @@ const SCREEN_SETTLE: Duration = Duration::from_millis(300);
 #[derive(Clone, Copy)]
 enum Phase {
     Prompt,
+    ProbeTrust,
     Menu,
     Panel,
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Keep the PTY lifecycle and probe state machine together"
+)]
 pub(crate) fn probe(
     executable: &Path,
     profile: &tayassu_providers::ProfileEnvironment,
@@ -93,6 +98,27 @@ pub(crate) fn probe(
             }
             let screen = terminal.screen().contents();
             match phase {
+                // Only accept trust for the empty, private directory created above.
+                Phase::Prompt
+                    if screen.contains("Accessing workspace:")
+                        && screen.lines().any(|line| line.trim() == "❯ No, exit")
+                        && screen
+                            .lines()
+                            .any(|line| line.trim() == "Yes, I trust this folder") =>
+                {
+                    writer.write_all(b"\x1b[B")?;
+                    writer.flush()?;
+                    phase = Phase::ProbeTrust;
+                }
+                Phase::ProbeTrust
+                    if screen
+                        .lines()
+                        .any(|line| line.trim() == "❯ Yes, I trust this folder") =>
+                {
+                    writer.write_all(b"\r")?;
+                    writer.flush()?;
+                    phase = Phase::Prompt;
+                }
                 Phase::Prompt
                     if screen.lines().any(|line| line.trim() == "❯")
                         && !screen.contains("Do you trust") =>
@@ -181,7 +207,8 @@ fn parse_screen(screen: &str, now: DateTime<Utc>) -> Result<Option<Vec<QuotaWind
             });
         }
         if let (Some(remaining), Some(reset)) = (*reading, line.strip_prefix("Resets ")) {
-            let resets_at = parse_reset(reset, now).context("unknown Claude Code reset format")?;
+            let resets_at = parse_reset(reset, now)
+                .with_context(|| format!("unknown Claude Code reset format: {reset}"))?;
             windows.push(QuotaWindow {
                 window_name: name.clone(),
                 bucket: bucket.clone(),
@@ -192,7 +219,7 @@ fn parse_screen(screen: &str, now: DateTime<Utc>) -> Result<Option<Vec<QuotaWind
         }
     }
 
-    Ok((!windows.is_empty() && current.is_none()).then_some(windows))
+    Ok((!windows.is_empty() && !screen.contains("Refreshing usage")).then_some(windows))
 }
 
 fn parse_percentage(line: &str) -> Option<(u8, &str)> {
@@ -206,8 +233,17 @@ fn parse_percentage(line: &str) -> Option<(u8, &str)> {
 fn parse_reset(raw: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
     let value = raw.strip_suffix("(UTC)")?.trim();
     let lower = value.to_ascii_lowercase();
-    if let Some((date, time)) = lower.split_once(',') {
-        let time = chrono::NaiveTime::parse_from_str(time.trim(), "%l:%M%P").ok()?;
+    let (date, time) = lower
+        .split_once(',')
+        .map_or((None, lower.as_str()), |(date, time)| (Some(date), time));
+    let time = time.trim();
+    let time = if time.contains(':') {
+        chrono::NaiveTime::parse_from_str(time, "%l:%M%P").ok()?
+    } else {
+        let (hour, period) = time.split_at_checked(time.len().checked_sub(2)?)?;
+        chrono::NaiveTime::parse_from_str(&format!("{hour}:00{period}"), "%l:%M%P").ok()?
+    };
+    if let Some(date) = date {
         for year in [now.year(), now.year().checked_add(1)?] {
             let Ok(parsed_date) = NaiveDate::parse_from_str(&format!("{year} {date}"), "%Y %b %e")
             else {
@@ -220,7 +256,6 @@ fn parse_reset(raw: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
         }
         None
     } else {
-        let time = chrono::NaiveTime::parse_from_str(&lower, "%l:%M%P").ok()?;
         let same_day = now.date_naive().and_time(time).and_utc();
         Some(if same_day > now {
             same_day
