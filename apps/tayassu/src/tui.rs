@@ -941,12 +941,19 @@ fn quota_view_lines(
                     format!("reset {}", time.format("%m-%d %H:%M UTC"))
                 }
             });
-            entries.push(quota_line(
-                &format!("{}/{}", window.bucket, window.window_name),
-                if expired { None } else { window.remaining },
-                window.is_exhausted_at(now),
-                reset.as_deref(),
-            ));
+            let name = format!("{}/{}", window.bucket, window.window_name);
+            let remaining = if expired { None } else { window.remaining };
+            if let Some(reset) = reset {
+                let percent = remaining.map_or_else(|| "—".to_owned(), |value| value.to_string());
+                entries.push(Line::from(format!("  {percent} · {reset} · {name}")));
+            } else {
+                entries.push(quota_line(
+                    &name,
+                    remaining,
+                    window.is_exhausted_at(now),
+                    None,
+                ));
+            }
         }
         if entries.is_empty() {
             entries.push(Line::from("  No measured quota · press r"));
