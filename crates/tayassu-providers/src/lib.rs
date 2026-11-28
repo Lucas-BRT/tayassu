@@ -8,13 +8,14 @@ mod quota_snapshot;
 
 pub use adapter::{
     AGY_PROBE_TIMEOUT_SECS, AdapterRegistry, AgyAdapter, CLAUDE_CONFIG_DIR_ENV, CODEX_HOME_ENV,
-    COPILOT_HOME_ENV, ClaudeAdapter, CodexAdapter, CopilotAdapter, CustomAdapter, OpencodeAdapter,
-    ProbeCommand, ProbeOutput, ProviderAdapter,
+    COPILOT_HOME_ENV, ClaudeAdapter, CodexAdapter, CopilotAdapter, CustomAdapter,
+    HostMigrationSpec, OpencodeAdapter, ProbeCommand, ProbeOutput, ProviderAdapter, ProviderSpec,
 };
 pub use error::ProviderError;
 pub use isolation::{
     DEFAULT_SHARED_HOME_LINKS, ENV_HOME, ENV_XDG_CACHE_HOME, ENV_XDG_CONFIG_HOME,
-    ENV_XDG_DATA_HOME, ENV_XDG_STATE_HOME, FAKE_HOME_SUBDIR, IsolationStrategy, ProfileEnvironment,
+    ENV_XDG_DATA_HOME, ENV_XDG_STATE_HOME, FAKE_HOME_SUBDIR, IsolationStrategy, JsonKeyMerge,
+    ProfileEnvironment, SharedLink, validate_relative_link,
 };
 pub use migration::{
     DiscoveredAgent, HostDiscovery, MigrationFile, MigrationMode, MigrationSummary,
@@ -594,5 +595,92 @@ OpenRouter      OpenRouter                  stored
             adapter.clear_auth(&env).expect("clear auth");
             assert!(!auth_path.exists(), "{provider} auth should be removed");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn claude_native_profile_links_skills_and_merges_mcp_without_leaking_auth() {
+        let real_home = TempDir::new().expect("real home");
+        let profiles_root = TempDir::new().expect("profiles");
+        fs::create_dir_all(real_home.path().join(".claude/skills/my-skill")).expect("mkdir skill");
+        fs::write(real_home.path().join(".claude/CLAUDE.md"), "# Rules\n").expect("write rules");
+        fs::write(
+            real_home.path().join(".claude.json"),
+            r#"{"oauthAccount":{"email":"host@example.com"},"mcpServers":{"neon":{"command":"npx"}}}"#,
+        )
+        .expect("write host .claude.json");
+
+        let account = AccountConfig::new(
+            "claude-clone".parse().expect("id"),
+            ProviderKind::Claude,
+            "Clone",
+        );
+        let env = ClaudeAdapter.build_environment(&account, profiles_root.path());
+        env.prepare(real_home.path()).expect("prepare claude");
+
+        assert!(env.profile_dir.join("skills/my-skill").is_dir());
+        assert!(env.profile_dir.join("CLAUDE.md").is_file());
+        let merged: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(env.profile_dir.join(".claude.json")).expect("read merged"),
+        )
+        .expect("parse merged");
+        assert!(merged.get("oauthAccount").is_none());
+        assert_eq!(merged["mcpServers"]["neon"]["command"], "npx");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fake_home_extends_links_replaces_empty_dirs_and_cleans_removed_links() {
+        let real_home = TempDir::new().expect("real home");
+        let profiles_root = TempDir::new().expect("profiles");
+        fs::create_dir_all(real_home.path().join(".config/gh")).expect("mkdir gh");
+        fs::create_dir_all(real_home.path().join(".custom-tool")).expect("mkdir custom");
+
+        let mut account = AccountConfig::new(
+            "agy-custom".parse().expect("id"),
+            ProviderKind::Agy,
+            "Custom",
+        );
+        account.shared_home_links = vec![".custom-tool".to_owned()];
+
+        let fake_home = profiles_root.path().join("agy/agy-custom/home");
+        // Pre-create an empty skills directory before host skills exist, then populate host skills.
+        fs::create_dir_all(fake_home.join(".gemini/antigravity-cli/skills")).expect("empty dir");
+        fs::create_dir_all(real_home.path().join(".gemini/antigravity-cli/skills/demo"))
+            .expect("host skill");
+
+        let env = AgyAdapter.build_environment(&account, profiles_root.path());
+        env.prepare(real_home.path()).expect("prepare");
+        assert!(fake_home.join(".config/gh").symlink_metadata().is_ok());
+        assert!(fake_home.join(".custom-tool").symlink_metadata().is_ok());
+        assert!(
+            fake_home
+                .join(".gemini/antigravity-cli/skills/demo")
+                .is_dir()
+        );
+        assert!(
+            !env.env_remove
+                .iter()
+                .any(|key| key == "GNOME_KEYRING_CONTROL"),
+            "shared-keyring agy profile should preserve GNOME_KEYRING_CONTROL"
+        );
+
+        // Removing `.custom-tool` from `shared_home_links` cleans up the stale managed symlink.
+        account.shared_home_links.clear();
+        let env2 = AgyAdapter.build_environment(&account, profiles_root.path());
+        env2.prepare(real_home.path()).expect("re-prepare");
+        assert!(fake_home.join(".custom-tool").symlink_metadata().is_err());
+    }
+
+    #[test]
+    fn rate_limit_detector_handles_multibyte_utf8_and_later_retry_anchors() {
+        let account = AccountConfig::new("c".parse().expect("id"), ProviderKind::Claude, "C");
+        let now = Utc::now();
+        let bucket = ModelBucket::default_bucket();
+        let text = "─── ❯ Atenção: operação falhou ─── Error: rate limit — please wait for output, try again in 5m";
+        let entry = ClaudeAdapter
+            .detect_rate_limit(&account, &bucket, text, now)
+            .expect("must not panic on multibyte UTF-8 and must detect limit");
+        assert_eq!(entry.resets_at.signed_duration_since(now).num_minutes(), 5);
     }
 }

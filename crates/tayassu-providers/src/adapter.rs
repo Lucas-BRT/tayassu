@@ -1,7 +1,10 @@
 use crate::error::ProviderError;
-use crate::isolation::{DEFAULT_SHARED_HOME_LINKS, IsolationStrategy, ProfileEnvironment};
-use chrono::{DateTime, NaiveDateTime, TimeDelta, Utc};
+use crate::isolation::{
+    DEFAULT_SHARED_HOME_LINKS, IsolationStrategy, JsonKeyMerge, ProfileEnvironment, SharedLink,
+};
+use chrono::{DateTime, Local, NaiveDateTime, TimeDelta, Utc};
 use serde::Deserialize;
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
@@ -22,6 +25,9 @@ pub const COPILOT_HOME_ENV: &str = "COPILOT_HOME";
 /// Timeout in seconds passed to `agy --print-timeout` during usage probes.
 pub const AGY_PROBE_TIMEOUT_SECS: u64 = 15;
 
+/// Env var pointing to the desktop GNOME keyring control socket.
+const ENV_GNOME_KEYRING_CONTROL: &str = "GNOME_KEYRING_CONTROL";
+
 /// Substring markers indicating a CLI hit a rate or usage limit.
 const RATE_LIMIT_MARKERS: &[&str] = &[
     "rate limit",
@@ -31,6 +37,14 @@ const RATE_LIMIT_MARKERS: &[&str] = &[
     "resource_exhausted",
     "limit reached",
 ];
+
+/// Keywords near a rate-limit marker confirming an error context.
+const ERROR_KEYWORDS: &[&str] = &[
+    "error", "429", "limit", "exceeded", "blocked", "throttl", "quota",
+];
+
+/// Byte radius inspected around a rate-limit marker (snapped to UTF-8 char boundaries).
+const MARKER_CONTEXT_BYTES: usize = 30;
 
 /// Phrases that introduce the time to wait inside a rate-limit message.
 const RETRY_ANCHORS: &[&[&str]] = &[
@@ -79,8 +93,11 @@ const COMPACT_TZ_OFFSET_LEN: usize = 5;
 const COPILOT_CREDENTIAL_FILES: &[&str] = &["config.json", "hosts.json"];
 
 /// Ambient host environment variables cleared before launching an isolated `agy` profile.
-const AGY_STRIPPED_ENV_VARS: &[&str] =
-    &["GNOME_KEYRING_CONTROL", "GEMINI_API_KEY", "GOOGLE_API_KEY"];
+const AGY_STRIPPED_ENV_VARS: &[&str] = &[
+    ENV_GNOME_KEYRING_CONTROL,
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+];
 
 /// Ambient host environment variables cleared before launching an isolated `claude` profile.
 const CLAUDE_STRIPPED_ENV_VARS: &[&str] = &[
@@ -97,7 +114,7 @@ const COPILOT_STRIPPED_ENV_VARS: &[&str] = &[
     "COPILOT_GITHUB_TOKEN",
     "GH_TOKEN",
     "GITHUB_TOKEN",
-    "GNOME_KEYRING_CONTROL",
+    ENV_GNOME_KEYRING_CONTROL,
 ];
 
 /// Ambient host environment variables cleared before launching an isolated `opencode` profile.
@@ -109,11 +126,11 @@ const OPENCODE_STRIPPED_ENV_VARS: &[&str] = &[
     "COPILOT_GITHUB_TOKEN",
     "GH_TOKEN",
     "GITHUB_TOKEN",
-    "GNOME_KEYRING_CONTROL",
+    ENV_GNOME_KEYRING_CONTROL,
 ];
 
 /// Ambient host environment variables cleared before launching a custom provider profile.
-const CUSTOM_STRIPPED_ENV_VARS: &[&str] = &["GNOME_KEYRING_CONTROL"];
+const CUSTOM_STRIPPED_ENV_VARS: &[&str] = &[ENV_GNOME_KEYRING_CONTROL];
 
 /// Profile-relative auth files or directories cleared when initializing a brand-new `agy` account.
 const AGY_AUTH_PATHS: &[&str] = &[
@@ -142,9 +159,44 @@ const OPENCODE_AUTH_PATHS: &[&str] = &[
 /// Shared links added for `agy` fake `HOME` so `agy update`, skills, and MCP configs stay unified.
 const AGY_EXTRA_SHARED_LINKS: &[&str] = &[
     ".local/bin",
+    ".agents",
     ".gemini/antigravity-cli/skills",
     ".gemini/antigravity-cli/mcp",
+    ".gemini/antigravity-cli/mcp_config.json",
     ".gemini/GEMINI.md",
+];
+
+/// Shared links added for `opencode` fake `HOME` so `opencode upgrade`, skills, and plugins stay unified.
+const OPENCODE_EXTRA_SHARED_LINKS: &[&str] = &[
+    ".opencode/bin",
+    ".agents",
+    ".config/opencode/skills",
+    ".config/opencode/plugins",
+    ".config/opencode/commands",
+    ".config/opencode/agent",
+    ".config/opencode/AGENTS.md",
+];
+
+/// Mapped host-to-profile symlinks for `claude` (`CLAUDE_CONFIG_DIR`).
+const CLAUDE_MAPPED_LINKS: &[(&str, &str)] = &[
+    (".claude/skills", "skills"),
+    (".claude/commands", "commands"),
+    (".claude/agents", "agents"),
+    (".claude/plugins", "plugins"),
+    (".claude/CLAUDE.md", "CLAUDE.md"),
+];
+
+/// Mapped host-to-profile symlinks for `codex` (`CODEX_HOME`).
+const CODEX_MAPPED_LINKS: &[(&str, &str)] = &[
+    (".codex/skills", "skills"),
+    (".codex/AGENTS.md", "AGENTS.md"),
+    (".codex/instructions.md", "instructions.md"),
+];
+
+/// Mapped host-to-profile symlinks for `copilot` (`COPILOT_HOME`).
+const COPILOT_MAPPED_LINKS: &[(&str, &str)] = &[
+    (".copilot/skills", "skills"),
+    (".copilot/instructions", "instructions"),
 ];
 
 /// First port of the range used for per-account `opencode` managed services (host default is 49374).
@@ -159,13 +211,237 @@ const FNV_OFFSET_BASIS: u32 = 0x811c_9dc5;
 /// FNV-1a 32-bit prime.
 const FNV_PRIME: u32 = 0x0100_0193;
 
-/// Shared links added for `opencode` fake `HOME` so `opencode upgrade`, skills, and plugins stay unified.
-const OPENCODE_EXTRA_SHARED_LINKS: &[&str] = &[
-    ".opencode/bin",
-    ".config/opencode/skills",
-    ".config/opencode/plugins",
-    ".config/opencode/AGENTS.md",
-];
+/// Declarative specification of one host file eligible for `tayassu import`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HostMigrationSpec {
+    /// Relative path under the real host `$HOME`.
+    pub source_rel: &'static str,
+    /// Relative destination path under [`ProfileEnvironment::state_root`].
+    pub dest_rel: &'static str,
+    /// Whether `tayassu import --move-auth` removes `source_rel` after verified copy.
+    pub removable_on_move: bool,
+}
+
+/// Static declarative metadata shared across [`ProviderAdapter`] implementations.
+#[derive(Debug, Clone, Copy)]
+pub struct ProviderSpec {
+    /// Provider kind owned by this specification.
+    pub kind: ProviderKind,
+    /// Dedicated home/config env var when natively supported (`None` => `FakeHome`).
+    pub native_env_var: Option<&'static str>,
+    /// Extra 1:1 `FakeHome` symlinks appended to [`DEFAULT_SHARED_HOME_LINKS`].
+    pub extra_home_links: &'static [&'static str],
+    /// Mapped host-to-profile symlinks created under `state_root` (used by `NativeEnvVar`).
+    pub mapped_links: &'static [(&'static str, &'static str)],
+    /// Selective non-auth JSON merges applied during profile preparation.
+    pub json_merges: &'static [JsonKeyMerge],
+    /// Non-JSON config files copied once when missing in `state_root`.
+    pub seed_files: &'static [(&'static str, &'static str)],
+    /// Ambient host env vars stripped before launching the provider CLI.
+    pub stripped_env_vars: &'static [&'static str],
+    /// Auth paths under `state_root` cleared on `tayassu add`.
+    pub auth_paths: &'static [&'static str],
+    /// Arguments passed to the CLI for interactive login.
+    pub login_args: &'static [&'static str],
+    /// Arguments passed to the CLI for self-updating on the host, if supported.
+    pub update_args: Option<&'static [&'static str]>,
+    /// Host credential/config files inspected by `tayassu import`.
+    pub migration_files: &'static [HostMigrationSpec],
+    /// Human-readable note explaining how auto-updates remain safe.
+    pub update_safety_note: &'static str,
+    /// Whether imported accounts always require an interactive `tayassu login`.
+    pub always_requires_relogin: bool,
+}
+
+const AGY_SPEC: ProviderSpec = ProviderSpec {
+    kind: ProviderKind::Agy,
+    native_env_var: None,
+    extra_home_links: AGY_EXTRA_SHARED_LINKS,
+    mapped_links: &[],
+    json_merges: &[
+        JsonKeyMerge {
+            source_rel: ".gemini/antigravity-cli/settings.json",
+            dest_rel: ".gemini/antigravity-cli/settings.json",
+            keys: &["mcpServers", "mcp"],
+            create_if_missing: true,
+        },
+        JsonKeyMerge {
+            source_rel: ".gemini/settings.json",
+            dest_rel: ".gemini/settings.json",
+            keys: &["mcpServers", "mcp"],
+            create_if_missing: true,
+        },
+    ],
+    seed_files: &[],
+    stripped_env_vars: AGY_STRIPPED_ENV_VARS,
+    auth_paths: AGY_AUTH_PATHS,
+    login_args: &["--print=/usage"],
+    update_args: Some(&["update"]),
+    migration_files: &[HostMigrationSpec {
+        source_rel: ".gemini/antigravity-cli/settings.json",
+        dest_rel: ".gemini/antigravity-cli/settings.json",
+        removable_on_move: false,
+    }],
+    update_safety_note: "Uses fake HOME with ~/.local/bin symlinked so agy update updates the shared host binary",
+    always_requires_relogin: true,
+};
+
+const CLAUDE_SPEC: ProviderSpec = ProviderSpec {
+    kind: ProviderKind::Claude,
+    native_env_var: Some(CLAUDE_CONFIG_DIR_ENV),
+    extra_home_links: &[],
+    mapped_links: CLAUDE_MAPPED_LINKS,
+    json_merges: &[
+        JsonKeyMerge {
+            source_rel: ".claude.json",
+            dest_rel: ".claude.json",
+            keys: &["mcpServers"],
+            create_if_missing: true,
+        },
+        JsonKeyMerge {
+            source_rel: ".claude/settings.json",
+            dest_rel: "settings.json",
+            keys: &["mcpServers", "hooks", "permissions", "enabledPlugins"],
+            create_if_missing: true,
+        },
+    ],
+    seed_files: &[],
+    stripped_env_vars: CLAUDE_STRIPPED_ENV_VARS,
+    auth_paths: CLAUDE_AUTH_PATHS,
+    login_args: &["auth", "login"],
+    update_args: Some(&["update"]),
+    migration_files: &[
+        HostMigrationSpec {
+            source_rel: ".claude/.credentials.json",
+            dest_rel: ".credentials.json",
+            removable_on_move: true,
+        },
+        HostMigrationSpec {
+            source_rel: ".claude/settings.json",
+            dest_rel: "settings.json",
+            removable_on_move: false,
+        },
+        HostMigrationSpec {
+            source_rel: ".claude.json",
+            dest_rel: ".claude.json",
+            removable_on_move: true,
+        },
+    ],
+    update_safety_note: "Uses CLAUDE_CONFIG_DIR; ~/.local/share/claude/versions and auto-updater stay untouched",
+    always_requires_relogin: false,
+};
+
+const CODEX_SPEC: ProviderSpec = ProviderSpec {
+    kind: ProviderKind::Codex,
+    native_env_var: Some(CODEX_HOME_ENV),
+    extra_home_links: &[],
+    mapped_links: CODEX_MAPPED_LINKS,
+    json_merges: &[],
+    seed_files: &[(".codex/config.toml", "config.toml")],
+    stripped_env_vars: CODEX_STRIPPED_ENV_VARS,
+    auth_paths: CODEX_AUTH_PATHS,
+    login_args: &["login"],
+    update_args: None,
+    migration_files: &[
+        HostMigrationSpec {
+            source_rel: ".codex/auth.json",
+            dest_rel: "auth.json",
+            removable_on_move: true,
+        },
+        HostMigrationSpec {
+            source_rel: ".codex/config.toml",
+            dest_rel: "config.toml",
+            removable_on_move: false,
+        },
+    ],
+    update_safety_note: "Uses CODEX_HOME; ~/.codex/packages/standalone binary and auto-updater stay untouched",
+    always_requires_relogin: false,
+};
+
+const COPILOT_SPEC: ProviderSpec = ProviderSpec {
+    kind: ProviderKind::Copilot,
+    native_env_var: Some(COPILOT_HOME_ENV),
+    extra_home_links: &[],
+    mapped_links: COPILOT_MAPPED_LINKS,
+    json_merges: &[JsonKeyMerge {
+        source_rel: ".copilot/mcp-config.json",
+        dest_rel: "mcp-config.json",
+        keys: &["mcpServers"],
+        create_if_missing: true,
+    }],
+    seed_files: &[],
+    stripped_env_vars: COPILOT_STRIPPED_ENV_VARS,
+    auth_paths: COPILOT_AUTH_PATHS,
+    login_args: &["login"],
+    update_args: Some(&["update"]),
+    migration_files: &[
+        HostMigrationSpec {
+            source_rel: ".copilot/config.json",
+            dest_rel: "config.json",
+            removable_on_move: true,
+        },
+        HostMigrationSpec {
+            source_rel: ".copilot/hosts.json",
+            dest_rel: "hosts.json",
+            removable_on_move: true,
+        },
+        HostMigrationSpec {
+            source_rel: ".copilot/mcp-config.json",
+            dest_rel: "mcp-config.json",
+            removable_on_move: false,
+        },
+    ],
+    update_safety_note: "Uses COPILOT_HOME; ~/.local/bin/copilot and auto-updater stay untouched",
+    always_requires_relogin: false,
+};
+
+const OPENCODE_SPEC: ProviderSpec = ProviderSpec {
+    kind: ProviderKind::Opencode,
+    native_env_var: None,
+    extra_home_links: OPENCODE_EXTRA_SHARED_LINKS,
+    mapped_links: &[],
+    json_merges: &[JsonKeyMerge {
+        source_rel: ".config/opencode/opencode.json",
+        dest_rel: ".config/opencode/opencode.json",
+        keys: &["mcp", "plugin", "instructions"],
+        create_if_missing: true,
+    }],
+    seed_files: &[],
+    stripped_env_vars: OPENCODE_STRIPPED_ENV_VARS,
+    auth_paths: OPENCODE_AUTH_PATHS,
+    login_args: &["auth", "login"],
+    update_args: Some(&["upgrade"]),
+    migration_files: &[
+        HostMigrationSpec {
+            source_rel: ".config/opencode/opencode.json",
+            dest_rel: ".config/opencode/opencode.json",
+            removable_on_move: false,
+        },
+        HostMigrationSpec {
+            source_rel: ".local/share/opencode/auth.json",
+            dest_rel: ".local/share/opencode/auth.json",
+            removable_on_move: true,
+        },
+    ],
+    update_safety_note: "Uses fake HOME with ~/.opencode/bin symlinked so opencode upgrade updates the shared host binary",
+    always_requires_relogin: false,
+};
+
+const CUSTOM_SPEC: ProviderSpec = ProviderSpec {
+    kind: ProviderKind::Custom,
+    native_env_var: None,
+    extra_home_links: &[],
+    mapped_links: &[],
+    json_merges: &[],
+    seed_files: &[],
+    stripped_env_vars: CUSTOM_STRIPPED_ENV_VARS,
+    auth_paths: &[],
+    login_args: &[],
+    update_args: None,
+    migration_files: &[],
+    update_safety_note: "Custom provider; manage updates and credentials manually",
+    always_requires_relogin: true,
+};
 
 /// Command arguments used to probe usage or auth status non-interactively for a provider.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -189,20 +465,39 @@ pub struct ProbeOutput {
 
 /// Contract implemented by each AI CLI provider adapter.
 pub trait ProviderAdapter: Send + Sync {
+    /// Static metadata specification for this provider.
+    fn spec(&self) -> &'static ProviderSpec;
+
     /// Provider kind handled by this adapter.
-    fn kind(&self) -> ProviderKind;
+    fn kind(&self) -> ProviderKind {
+        self.spec().kind
+    }
 
     /// Isolation strategy used for accounts of this provider.
-    fn isolation(&self, account: &AccountConfig) -> IsolationStrategy;
+    fn isolation(&self, account: &AccountConfig) -> IsolationStrategy {
+        if let Some(var_name) = self.spec().native_env_var {
+            IsolationStrategy::NativeEnvVar { var_name }
+        } else {
+            IsolationStrategy::FakeHome {
+                shared_links: resolved_shared_links(account, self.spec().extra_home_links),
+            }
+        }
+    }
 
     /// Arguments passed to the CLI executable for interactive account login.
     fn login_args(&self) -> Vec<String> {
-        Vec::new()
+        self.spec()
+            .login_args
+            .iter()
+            .map(|arg| (*arg).to_owned())
+            .collect()
     }
 
     /// Arguments passed to the CLI executable to self-update in the real host `$HOME`.
     fn update_args(&self) -> Option<Vec<String>> {
-        None
+        self.spec()
+            .update_args
+            .map(|args| args.iter().map(|arg| (*arg).to_owned()).collect())
     }
 
     /// Non-interactive probe command specification, if supported by this provider.
@@ -222,13 +517,18 @@ pub trait ProviderAdapter: Send + Sync {
 
     /// Ambient host environment variables removed before launching this provider's CLI.
     fn stripped_env_vars(&self) -> &'static [&'static str] {
-        &[]
+        self.spec().stripped_env_vars
+    }
+
+    /// Account-aware ambient host environment variables removed before launching `account`.
+    fn stripped_env_vars_for(&self, _account: &AccountConfig) -> Vec<&'static str> {
+        self.stripped_env_vars().to_vec()
     }
 
     /// Relative auth files or directories under [`ProfileEnvironment::state_root`] cleared when
     /// creating a fresh profile with `tayassu add`.
     fn auth_paths(&self) -> &'static [&'static str] {
-        &[]
+        self.spec().auth_paths
     }
 
     /// Removes any pre-existing auth artifacts for this provider from `profile` so a newly added
@@ -262,11 +562,25 @@ pub trait ProviderAdapter: Send + Sync {
         account: &AccountConfig,
         profiles_root: &Path,
     ) -> ProfileEnvironment {
+        let spec = self.spec();
         let profile_dir = profiles_root
             .join(self.kind().as_str())
             .join(account.id.as_str());
+        let extra_links = spec
+            .mapped_links
+            .iter()
+            .map(|&(src, dst)| SharedLink::mapped(src, dst))
+            .collect();
+        let seed_files = spec
+            .seed_files
+            .iter()
+            .map(|&(src, dst)| SharedLink::mapped(src, dst))
+            .collect();
         ProfileEnvironment::new(profile_dir, self.isolation(account))
-            .with_removed_env(self.stripped_env_vars().iter().copied())
+            .with_removed_env(self.stripped_env_vars_for(account))
+            .with_extra_links(extra_links)
+            .with_json_merges(spec.json_merges.to_vec())
+            .with_seed_files(seed_files)
     }
 
     /// Parses raw usage or auth status output into quota windows and cooldowns.
@@ -294,20 +608,12 @@ pub trait ProviderAdapter: Send + Sync {
         now: DateTime<Utc>,
     ) -> Option<CooldownEntry> {
         let lowered = output.to_ascii_lowercase();
-        // Only consider 429 as a rate limit when it appears as a standalone HTTP-like status,
-        // not embedded in longer numbers (e.g., "1429" or "status-429-extra").
         let has_status_429 = mentions_status_429(&lowered);
-
-        // Rate-limit markers must appear in a context that looks like an error/output line,
-        // not just as substring anywhere in the (truncated) stderr. We check if the marker
-        // appears adjacent to error-related keywords, which distinguishes real rate-limit
-        // output from incidental text.
         let has_rate_limit_marker = RATE_LIMIT_MARKERS
             .iter()
             .any(|marker| is_marker_adjacent_to_error_keyword(&lowered, marker));
 
-        let matched = has_status_429 || has_rate_limit_marker;
-        if !matched {
+        if !has_status_429 && !has_rate_limit_marker {
             return None;
         }
 
@@ -359,6 +665,17 @@ impl AgyAdapter {
         }
     }
 
+    fn is_quota_row(columns: &[&str]) -> bool {
+        let window_col = columns[1].to_ascii_lowercase();
+        let value_col = columns[2].trim();
+        value_col.contains('%')
+            || value_col.eq_ignore_ascii_case(AGY_DISABLED_WINDOW)
+            || window_col.contains("limit")
+            || window_col.contains("remaining")
+            || window_col.contains("hour")
+            || window_col.contains("week")
+    }
+
     fn parse_reset_timestamp(raw: &str) -> Result<DateTime<Utc>, ProviderError> {
         let trimmed = raw.trim();
         let normalized = normalize_offset_suffix(trimmed);
@@ -370,7 +687,11 @@ impl AgyAdapter {
             return Ok(dt.with_timezone(&Utc));
         }
         if let Ok(naive) = NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%d %H:%M") {
-            return Ok(naive.and_utc());
+            let utc_dt = naive
+                .and_local_timezone(Local)
+                .earliest()
+                .map_or_else(|| naive.and_utc(), |local| local.with_timezone(&Utc));
+            return Ok(utc_dt);
         }
 
         Err(ProviderError::ParseUsage {
@@ -381,30 +702,20 @@ impl AgyAdapter {
 }
 
 impl ProviderAdapter for AgyAdapter {
-    fn kind(&self) -> ProviderKind {
-        ProviderKind::Agy
+    fn spec(&self) -> &'static ProviderSpec {
+        &AGY_SPEC
     }
 
-    fn isolation(&self, account: &AccountConfig) -> IsolationStrategy {
-        IsolationStrategy::FakeHome {
-            shared_links: resolved_shared_links(account, AGY_EXTRA_SHARED_LINKS),
+    fn stripped_env_vars_for(&self, account: &AccountConfig) -> Vec<&'static str> {
+        if account.agy_private_keyring {
+            AGY_STRIPPED_ENV_VARS.to_vec()
+        } else {
+            AGY_STRIPPED_ENV_VARS
+                .iter()
+                .copied()
+                .filter(|&var| var != ENV_GNOME_KEYRING_CONTROL)
+                .collect()
         }
-    }
-
-    fn stripped_env_vars(&self) -> &'static [&'static str] {
-        AGY_STRIPPED_ENV_VARS
-    }
-
-    fn auth_paths(&self) -> &'static [&'static str] {
-        AGY_AUTH_PATHS
-    }
-
-    fn login_args(&self) -> Vec<String> {
-        vec!["--print=/usage".to_owned()]
-    }
-
-    fn update_args(&self) -> Option<Vec<String>> {
-        Some(vec!["update".to_owned()])
     }
 
     fn probe_command(&self) -> Option<ProbeCommand> {
@@ -443,7 +754,7 @@ impl ProviderAdapter for AgyAdapter {
             }
 
             let columns = split_table_columns(trimmed);
-            if columns.len() < AGY_MIN_ROW_COLUMNS {
+            if columns.len() < AGY_MIN_ROW_COLUMNS || !Self::is_quota_row(&columns) {
                 continue;
             }
 
@@ -520,30 +831,8 @@ struct ClaudeAuthStatus {
 pub struct ClaudeAdapter;
 
 impl ProviderAdapter for ClaudeAdapter {
-    fn kind(&self) -> ProviderKind {
-        ProviderKind::Claude
-    }
-
-    fn isolation(&self, _account: &AccountConfig) -> IsolationStrategy {
-        IsolationStrategy::NativeEnvVar {
-            var_name: CLAUDE_CONFIG_DIR_ENV,
-        }
-    }
-
-    fn stripped_env_vars(&self) -> &'static [&'static str] {
-        CLAUDE_STRIPPED_ENV_VARS
-    }
-
-    fn auth_paths(&self) -> &'static [&'static str] {
-        CLAUDE_AUTH_PATHS
-    }
-
-    fn login_args(&self) -> Vec<String> {
-        vec!["auth".to_owned(), "login".to_owned()]
-    }
-
-    fn update_args(&self) -> Option<Vec<String>> {
-        Some(vec!["update".to_owned()])
+    fn spec(&self) -> &'static ProviderSpec {
+        &CLAUDE_SPEC
     }
 
     fn probe_command(&self) -> Option<ProbeCommand> {
@@ -604,26 +893,8 @@ impl ProviderAdapter for ClaudeAdapter {
 pub struct CodexAdapter;
 
 impl ProviderAdapter for CodexAdapter {
-    fn kind(&self) -> ProviderKind {
-        ProviderKind::Codex
-    }
-
-    fn isolation(&self, _account: &AccountConfig) -> IsolationStrategy {
-        IsolationStrategy::NativeEnvVar {
-            var_name: CODEX_HOME_ENV,
-        }
-    }
-
-    fn stripped_env_vars(&self) -> &'static [&'static str] {
-        CODEX_STRIPPED_ENV_VARS
-    }
-
-    fn auth_paths(&self) -> &'static [&'static str] {
-        CODEX_AUTH_PATHS
-    }
-
-    fn login_args(&self) -> Vec<String> {
-        vec!["login".to_owned()]
+    fn spec(&self) -> &'static ProviderSpec {
+        &CODEX_SPEC
     }
 
     fn probe_command(&self) -> Option<ProbeCommand> {
@@ -674,30 +945,8 @@ impl ProviderAdapter for CodexAdapter {
 pub struct CopilotAdapter;
 
 impl ProviderAdapter for CopilotAdapter {
-    fn kind(&self) -> ProviderKind {
-        ProviderKind::Copilot
-    }
-
-    fn isolation(&self, _account: &AccountConfig) -> IsolationStrategy {
-        IsolationStrategy::NativeEnvVar {
-            var_name: COPILOT_HOME_ENV,
-        }
-    }
-
-    fn stripped_env_vars(&self) -> &'static [&'static str] {
-        COPILOT_STRIPPED_ENV_VARS
-    }
-
-    fn auth_paths(&self) -> &'static [&'static str] {
-        COPILOT_AUTH_PATHS
-    }
-
-    fn login_args(&self) -> Vec<String> {
-        vec!["login".to_owned()]
-    }
-
-    fn update_args(&self) -> Option<Vec<String>> {
-        Some(vec!["update".to_owned()])
+    fn spec(&self) -> &'static ProviderSpec {
+        &COPILOT_SPEC
     }
 
     fn probe_local(
@@ -728,22 +977,8 @@ impl ProviderAdapter for CopilotAdapter {
 pub struct OpencodeAdapter;
 
 impl ProviderAdapter for OpencodeAdapter {
-    fn kind(&self) -> ProviderKind {
-        ProviderKind::Opencode
-    }
-
-    fn isolation(&self, account: &AccountConfig) -> IsolationStrategy {
-        IsolationStrategy::FakeHome {
-            shared_links: resolved_shared_links(account, OPENCODE_EXTRA_SHARED_LINKS),
-        }
-    }
-
-    fn stripped_env_vars(&self) -> &'static [&'static str] {
-        OPENCODE_STRIPPED_ENV_VARS
-    }
-
-    fn auth_paths(&self) -> &'static [&'static str] {
-        OPENCODE_AUTH_PATHS
+    fn spec(&self) -> &'static ProviderSpec {
+        &OPENCODE_SPEC
     }
 
     fn build_environment(
@@ -751,20 +986,14 @@ impl ProviderAdapter for OpencodeAdapter {
         account: &AccountConfig,
         profiles_root: &Path,
     ) -> ProfileEnvironment {
+        let spec = self.spec();
         let profile_dir = profiles_root
             .join(self.kind().as_str())
             .join(account.id.as_str());
         ProfileEnvironment::new(profile_dir, self.isolation(account))
-            .with_removed_env(self.stripped_env_vars().iter().copied())
+            .with_removed_env(self.stripped_env_vars_for(account))
+            .with_json_merges(spec.json_merges.to_vec())
             .with_service_port(opencode_service_port(account.id.as_str()))
-    }
-
-    fn login_args(&self) -> Vec<String> {
-        vec!["auth".to_owned(), "login".to_owned()]
-    }
-
-    fn update_args(&self) -> Option<Vec<String>> {
-        Some(vec!["upgrade".to_owned()])
     }
 
     fn probe_command(&self) -> Option<ProbeCommand> {
@@ -780,7 +1009,7 @@ impl ProviderAdapter for OpencodeAdapter {
         _now: DateTime<Utc>,
     ) -> Result<ProbeOutput, ProviderError> {
         let mut windows = Vec::new();
-        let mut seen_buckets = std::collections::BTreeSet::new();
+        let mut seen_buckets = BTreeSet::new();
 
         for line in raw_output.lines() {
             let trimmed = line.trim();
@@ -836,18 +1065,8 @@ fn opencode_service_port(account_id: &str) -> u16 {
 pub struct CustomAdapter;
 
 impl ProviderAdapter for CustomAdapter {
-    fn kind(&self) -> ProviderKind {
-        ProviderKind::Custom
-    }
-
-    fn isolation(&self, account: &AccountConfig) -> IsolationStrategy {
-        IsolationStrategy::FakeHome {
-            shared_links: resolved_shared_links(account, &[]),
-        }
-    }
-
-    fn stripped_env_vars(&self) -> &'static [&'static str] {
-        CUSTOM_STRIPPED_ENV_VARS
+    fn spec(&self) -> &'static ProviderSpec {
+        &CUSTOM_SPEC
     }
 }
 
@@ -870,16 +1089,23 @@ impl AdapterRegistry {
     }
 }
 
+/// Combines default shared home links, provider-specific links, and user-configured links without
+/// dropping defaults when `account.shared_home_links` is populated.
 fn resolved_shared_links(account: &AccountConfig, extra_defaults: &[&str]) -> Vec<String> {
-    if account.shared_home_links.is_empty() {
-        DEFAULT_SHARED_HOME_LINKS
-            .iter()
-            .chain(extra_defaults.iter())
-            .map(|entry| (*entry).to_owned())
-            .collect()
-    } else {
-        account.shared_home_links.clone()
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for entry in DEFAULT_SHARED_HOME_LINKS
+        .iter()
+        .chain(extra_defaults.iter())
+        .copied()
+        .chain(account.shared_home_links.iter().map(String::as_str))
+    {
+        let trimmed = entry.trim();
+        if !trimmed.is_empty() && seen.insert(trimmed.to_owned()) {
+            out.push(trimmed.to_owned());
+        }
     }
+    out
 }
 
 fn slugify(raw: &str) -> String {
@@ -969,16 +1195,25 @@ fn parse_retry_after_secs(lowered: &str) -> Option<i64> {
         .filter(|token| !token.is_empty())
         .collect();
 
-    let (start, anchor) = RETRY_ANCHORS
-        .iter()
-        .filter_map(|anchor| {
-            tokens
-                .windows(anchor.len())
-                .position(|window| window == *anchor)
-                .map(|position| (position + anchor.len(), *anchor))
-        })
-        .min_by_key(|(start, _)| *start)?;
+    let mut candidate_anchors: Vec<(usize, &[&str])> = Vec::new();
+    for &anchor in RETRY_ANCHORS {
+        for (pos, window) in tokens.windows(anchor.len()).enumerate() {
+            if window == anchor {
+                candidate_anchors.push((pos + anchor.len(), anchor));
+            }
+        }
+    }
+    candidate_anchors.sort_by_key(|&(start, _)| start);
 
+    for (start, anchor) in candidate_anchors {
+        if let Some(secs) = parse_duration_from_tokens(&tokens, start, anchor) {
+            return Some(secs);
+        }
+    }
+    None
+}
+
+fn parse_duration_from_tokens(tokens: &[&str], start: usize, anchor: &[&str]) -> Option<i64> {
     let mut total_secs: i64 = 0;
     let mut idx = start;
     while idx < tokens.len() {
@@ -995,7 +1230,6 @@ fn parse_retry_after_secs(lowered: &str) -> Option<i64> {
                     total_secs = total_secs.saturating_add(value.saturating_mul(multiplier));
                     idx += 2;
                 }
-                // A bare number right after "retry after" is a count of seconds.
                 None if idx == start
                     && anchor == ["retry", "after"]
                     && tokens.get(idx + 1).is_none() =>
@@ -1026,28 +1260,24 @@ fn mentions_status_429(text: &str) -> bool {
         })
 }
 
-/// Returns `true` when a rate-limit marker is adjacent to a clear error/rate-keyword
-/// such as "error", "429", "limit", "exceeded", etc. This prevents matching markers
-/// that happen to appear in neutral or positive context.
+/// Returns `true` when any occurrence of `marker` in `lowered` appears near an error keyword,
+/// snapping slice bounds to valid UTF-8 character boundaries.
 fn is_marker_adjacent_to_error_keyword(lowered: &str, marker: &str) -> bool {
-    // Check for common error/retry indicators nearby.
-    const ERROR_KEYWORDS: &[&str] = &[
-        "error", "429", "limit", "exceeded", "blocked", "throttl", "quota",
-    ];
-    // Search for the marker and check if it's near error-related keywords.
-    let Some(marker_pos) = lowered.find(marker) else {
-        return false;
-    };
-    // Grab a small window around the marker (up to 30 chars before/after).
-    let start = marker_pos.saturating_sub(30);
-    let end = std::cmp::min(lowered.len(), marker_pos + marker.len() + 30);
-    let window = &lowered[start..end];
-    for kw in ERROR_KEYWORDS {
-        if window.contains(*kw) {
-            return true;
+    lowered.match_indices(marker).any(|(marker_pos, _)| {
+        let mut start = marker_pos.saturating_sub(MARKER_CONTEXT_BYTES);
+        while start > 0 && !lowered.is_char_boundary(start) {
+            start -= 1;
         }
-    }
-    false
+        let mut end = std::cmp::min(
+            lowered.len(),
+            marker_pos + marker.len() + MARKER_CONTEXT_BYTES,
+        );
+        while end < lowered.len() && !lowered.is_char_boundary(end) {
+            end += 1;
+        }
+        let window = &lowered[start..end];
+        ERROR_KEYWORDS.iter().any(|kw| window.contains(*kw))
+    })
 }
 
 fn parse_compact_duration_token(token: &str) -> Option<i64> {
