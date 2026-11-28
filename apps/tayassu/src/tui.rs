@@ -949,7 +949,7 @@ fn quota_view_lines(
             }
         }
         if entries.is_empty() {
-            entries.push(Line::from("  No model catalog · press r"));
+            entries.push(Line::from("  Catalog: OpenCode only"));
         }
     } else {
         for window in status
