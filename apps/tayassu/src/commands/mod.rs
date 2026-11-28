@@ -31,6 +31,7 @@ pub enum Command {
     /// Automatic routing and background probing.
     Auto(auto::Auto),
     /// Open an interactive live dashboard.
+    #[command(visible_alias = "dashboard")]
     Dash(dash::Dash),
     /// Register an account and log in.
     Add(add::Add),

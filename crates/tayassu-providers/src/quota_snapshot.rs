@@ -103,12 +103,8 @@ fn copilot_windows(snapshot: &Value) -> Result<Vec<QuotaWindow>, &'static str> {
             continue;
         };
         let entitlement = meter["entitlementRequests"].as_i64();
-        if matches!(entitlement, Some(0 | -1)) || meter["remainingPercentage"].is_null() {
-            continue;
-        }
-        let percent = meter["remainingPercentage"]
-            .as_f64()
-            .ok_or("invalid Copilot remainingPercentage")?;
+        let is_unlimited =
+            entitlement == Some(-1) || meter["isUnlimitedEntitlement"].as_bool() == Some(true);
         let resets_at = match &meter["resetDate"] {
             Value::Null => None,
             value => {
@@ -120,6 +116,21 @@ fn copilot_windows(snapshot: &Value) -> Result<Vec<QuotaWindow>, &'static str> {
                 )
             }
         };
+        if is_unlimited {
+            windows.push(QuotaWindow {
+                window_name: format!("{}-unlimited", name.replace('_', "-")),
+                bucket: ModelBucket::default_bucket(),
+                remaining: None,
+                resets_at,
+            });
+            continue;
+        }
+        if entitlement == Some(0) || meter["remainingPercentage"].is_null() {
+            continue;
+        }
+        let percent = meter["remainingPercentage"]
+            .as_f64()
+            .ok_or("invalid Copilot remainingPercentage")?;
         windows.push(QuotaWindow {
             window_name: name.replace('_', "-"),
             bucket: ModelBucket::default_bucket(),
@@ -189,7 +200,9 @@ mod tests {
         let unlimited = parse_quota_snapshot(ProviderKind::Copilot, &json!({
             "quotaSnapshots": { "premium_interactions": { "remainingPercentage": 100, "entitlementRequests": -1 } }
         })).expect("unlimited quota");
-        assert_eq!(unlimited.windows, []);
+        assert_eq!(unlimited.windows.len(), 1);
+        assert!(unlimited.windows[0].is_unlimited());
+        assert_eq!(unlimited.windows[0].remaining, None);
     }
     #[test]
     fn copilot_uses_chat_when_premium_entitlement_is_zero() {

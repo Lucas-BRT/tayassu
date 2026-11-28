@@ -159,9 +159,10 @@ impl AccountRouter {
             return status.is_some_and(|st| {
                 st.last_probe_error.is_none()
                     && st.can_route(bucket, now)
-                    && st
-                        .lowest_remaining_percent(bucket, now)
-                        .is_some_and(|quota| !quota.is_exhausted())
+                    && (st.has_unlimited_quota(bucket)
+                        || st
+                            .lowest_remaining_percent(bucket, now)
+                            .is_some_and(|quota| !quota.is_exhausted()))
             });
         }
         status.is_none_or(|st| st.can_route(bucket, now))
@@ -176,6 +177,29 @@ impl AccountRouter {
         requested: &ModelBucket,
         now: DateTime<Utc>,
     ) -> Option<ModelBucket> {
+        if provider == ProviderKind::Agy
+            && requested == &ModelBucket::default_bucket()
+            && let Some(status) = status
+        {
+            let mut families = status.windows.iter().filter(|window| {
+                matches!(window.bucket.as_str(), "claude" | "gemini")
+                    && window.remaining.is_some()
+                    && window.resets_at.is_none_or(|reset| reset > now)
+            });
+            if let Some(first) = families.next() {
+                return std::iter::once(first)
+                    .chain(families)
+                    .map(|window| &window.bucket)
+                    .filter(|bucket| self.accepts(Some(status), bucket, now))
+                    .max_by_key(|bucket| {
+                        (
+                            status.lowest_remaining_percent(bucket, now),
+                            Reverse(*bucket),
+                        )
+                    })
+                    .cloned();
+            }
+        }
         if self.require_quota && provider == ProviderKind::Opencode {
             let status = status?;
             if requested == &ModelBucket::default_bucket() {
@@ -264,7 +288,7 @@ impl AccountRouter {
             SelectionPolicy::Priority => {
                 candidates.sort_by_key(|(account, status, bucket)| {
                     let active = status.map_or(0, |st| st.active_sessions);
-                    let remaining = status.and_then(|st| st.lowest_remaining_percent(bucket, now));
+                    let remaining = status.and_then(|st| st.quota_rank(bucket, now));
                     (
                         account.priority,
                         active,
@@ -276,7 +300,7 @@ impl AccountRouter {
             SelectionPolicy::MostQuota => {
                 candidates.sort_by_key(|(account, status, bucket)| {
                     let active = status.map_or(0, |st| st.active_sessions);
-                    let remaining = status.and_then(|st| st.lowest_remaining_percent(bucket, now));
+                    let remaining = status.and_then(|st| st.quota_rank(bucket, now));
                     (
                         Reverse(remaining),
                         active,

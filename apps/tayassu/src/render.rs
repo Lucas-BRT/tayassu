@@ -133,20 +133,8 @@ impl<'a> StatusTable<'a> {
                 account.label
             )?;
             if let Some(budget) = status.and_then(|st| st.key_budget.as_ref()) {
-                let freshness = if status.is_some_and(|st| st.last_probe_error.is_some()) {
-                    " (stale)"
-                } else {
-                    ""
-                };
-                let interval = budget
-                    .reset_interval
-                    .as_deref()
-                    .map_or_else(String::new, |value| format!(" ({value})"));
-                writeln!(
-                    writer,
-                    "  {}: OpenRouter budget ${} remaining{interval}{freshness}",
-                    account.id, budget.remaining_usd
-                )?;
+                let stale = status.is_some_and(|st| st.last_probe_error.is_some());
+                writeln!(writer, "  {}: {}", account.id, budget.summary_line(stale))?;
             }
             if let Some(failure) = status.and_then(|st| st.last_probe_error.as_ref()) {
                 let id = &account.id;

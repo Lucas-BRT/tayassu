@@ -13,8 +13,8 @@ pub const SYSTEMD_TIMER_NAME: &str = "tayassu-probe.timer";
 /// Default background probe interval in minutes.
 pub const DEFAULT_PROBE_INTERVAL_MINUTES: u64 = 15;
 
-/// Delay after user login before the first background probe runs.
-const BOOT_DELAY_MINUTES: u64 = 2;
+/// Delay after timer activation before the first background probe runs.
+const FIRST_PROBE_DELAY_MINUTES: u64 = 2;
 
 /// Generator for `systemd --user` background probe units.
 #[derive(Debug, Clone)]
@@ -51,7 +51,7 @@ impl SystemdUnits {
              Description=Periodic tayassu quota probe timer\n\
              \n\
              [Timer]\n\
-             OnBootSec={BOOT_DELAY_MINUTES}m\n\
+             OnActiveSec={FIRST_PROBE_DELAY_MINUTES}m\n\
              OnUnitActiveSec={}m\n\
              Persistent=true\n\
              \n\
@@ -167,6 +167,7 @@ mod tests {
         let (service, timer) = units.render();
 
         assert!(service.contains(r#"ExecStart="/usr/local/bin/tayassu" probe --notify"#));
+        assert!(timer.contains(&format!("OnActiveSec={FIRST_PROBE_DELAY_MINUTES}m")));
         assert!(timer.contains("OnUnitActiveSec=10m"));
 
         let (svc_path, tmr_path) = units.install_to(dir.path()).expect("install units");
