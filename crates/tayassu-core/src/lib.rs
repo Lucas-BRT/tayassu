@@ -11,9 +11,10 @@ pub use account::{
 };
 pub use error::CoreError;
 pub use quota::{
-    AGY_PROBE_COOLDOWN_REASON_PREFIX, AccountStatus, CooldownEntry, DEFAULT_FALLBACK_COOLDOWN_SECS,
-    FRESH_WINDOW_MINUTES, KeyBudget, MAX_REMAINING_PERCENT, MIN_REMAINING_PERCENT, ProbeFailure,
-    ProbeFailureKind, QuotaWindow, RemainingPercent, WindowState,
+    AGY_PROBE_COOLDOWN_REASON_PREFIX, AccountHealth, AccountStatus, CooldownEntry,
+    DEFAULT_FALLBACK_COOLDOWN_SECS, FRESH_WINDOW_MINUTES, KeyBudget, MAX_REMAINING_PERCENT,
+    MIN_REMAINING_PERCENT, ProbeFailure, ProbeFailureKind, QuotaWindow, RemainingPercent,
+    StatusLookup, WindowState, format_countdown,
 };
 pub use router::{AccountRouter, FallbackTarget, SelectionPolicy};
 
@@ -266,5 +267,90 @@ mod tests {
 
         status.remove_session(LIVE_PID);
         assert_eq!(status.active_sessions, 0);
+    }
+
+    #[test]
+    fn recycled_pid_session_is_detected_and_pruned() {
+        const REUSED_PID: u32 = 42;
+        const OLD_START_TOKEN: u64 = 1000;
+        const NEW_START_TOKEN: u64 = 2000;
+
+        let mut status = AccountStatus::empty("a".parse().expect("id"));
+        status.add_session_with_token(REUSED_PID, Some(OLD_START_TOKEN));
+        assert_eq!(status.active_sessions, 1);
+
+        let token_lookup = |pid: u32| (pid == REUSED_PID).then_some(NEW_START_TOKEN);
+        assert!(status.sessions_stale_with(token_lookup));
+        status.prune_sessions_with(token_lookup);
+        assert_eq!(status.active_sessions, 0);
+        assert!(status.session_tokens.is_empty());
+    }
+
+    #[test]
+    fn claude_require_quota_routes_default_or_measured_family() {
+        let now = Utc::now();
+        let claude = AccountConfig::new("claude-a".parse().expect("id"), ProviderKind::Claude, "C");
+        let mut st = AccountStatus::empty(claude.id.clone());
+        st.last_probed_at = Some(now);
+        st.windows.push(QuotaWindow {
+            window_name: "current session".to_owned(),
+            bucket: ModelBucket::default_bucket(),
+            remaining: Some(RemainingPercent::try_from(HIGH_QUOTA_PCT).expect("pct")),
+            resets_at: None,
+        });
+        st.windows.push(QuotaWindow {
+            window_name: "current week (opus)".to_owned(),
+            bucket: "opus".parse().expect("opus"),
+            remaining: Some(RemainingPercent::try_from(LOW_QUOTA_PCT).expect("pct")),
+            resets_at: None,
+        });
+
+        let router = AccountRouter::new(SelectionPolicy::MostQuota).require_quota(true);
+        let default_bucket = ModelBucket::default_bucket();
+        assert_eq!(
+            router.resolve_bucket(ProviderKind::Claude, Some(&st), &default_bucket, now),
+            Some(default_bucket.clone())
+        );
+
+        // Exhaust Opus, measure Sonnet > 0% => routes explicitly to `sonnet`.
+        st.windows[1].remaining = Some(RemainingPercent::try_from(0).expect("zero"));
+        st.windows.push(QuotaWindow {
+            window_name: "current week (sonnet)".to_owned(),
+            bucket: "sonnet".parse().expect("sonnet"),
+            remaining: Some(RemainingPercent::try_from(HIGH_QUOTA_PCT).expect("pct")),
+            resets_at: None,
+        });
+        assert_eq!(
+            router
+                .resolve_bucket(ProviderKind::Claude, Some(&st), &default_bucket, now)
+                .as_ref()
+                .map(ModelBucket::as_str),
+            Some("sonnet")
+        );
+    }
+
+    #[test]
+    fn passive_cooldown_on_mapped_model_clears_when_scope_has_quota() {
+        let now = Utc::now();
+        let model: ModelBucket = "openrouter/meta:free".parse().expect("model");
+        let scope: ModelBucket = "openrouter-free".parse().expect("scope");
+        let mut status = AccountStatus::empty("open".parse().expect("id"));
+        status.model_buckets.insert(model.clone(), scope.clone());
+        status.set_cooldown(CooldownEntry {
+            bucket: model,
+            resets_at: now + TimeDelta::hours(TEST_COOLDOWN_HOURS),
+            reason: "detected-rate-limit:opencode".to_owned(),
+        });
+        status.refresh_probe_windows(
+            vec![QuotaWindow {
+                window_name: "free-requests-daily".to_owned(),
+                bucket: scope,
+                remaining: Some(RemainingPercent::try_from(HIGH_QUOTA_PCT).expect("pct")),
+                resets_at: None,
+            }],
+            Vec::new(),
+            now,
+        );
+        assert_eq!(status.cooldowns, []);
     }
 }

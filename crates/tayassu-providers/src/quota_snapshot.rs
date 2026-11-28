@@ -95,40 +95,39 @@ fn copilot_windows(snapshot: &Value) -> Result<Vec<QuotaWindow>, &'static str> {
     let snapshots = snapshot["quotaSnapshots"]
         .as_object()
         .ok_or("missing Copilot quota snapshots")?;
-    // An entitlement of zero indicates this plan does not use that meter.
+    // An entitlement of zero indicates this plan does not use that meter; -1 means unlimited.
     // Completion entitlement applies to editor completions rather than CLI conversations.
-    let meter = ["premium_interactions", "chat"]
-        .into_iter()
-        .find_map(|name| {
-            let meter = snapshots.get(name)?;
-            (meter["entitlementRequests"].as_i64() != Some(0)).then_some((name, meter))
-        });
-    let Some((name, meter)) = meter else {
-        return Ok(Vec::new());
-    };
-    if meter["entitlementRequests"].as_i64() == Some(-1) || meter["remainingPercentage"].is_null() {
-        return Ok(Vec::new());
-    }
-    let percent = meter["remainingPercentage"]
-        .as_f64()
-        .ok_or("invalid Copilot remainingPercentage")?;
-    let resets_at = match &meter["resetDate"] {
-        Value::Null => None,
-        value => {
-            let date = value.as_str().ok_or("invalid Copilot reset date")?;
-            Some(
-                DateTime::parse_from_rfc3339(date)
-                    .map_err(|_| "invalid Copilot reset date")?
-                    .with_timezone(&Utc),
-            )
+    let mut windows = Vec::new();
+    for name in ["premium_interactions", "chat"] {
+        let Some(meter) = snapshots.get(name) else {
+            continue;
+        };
+        let entitlement = meter["entitlementRequests"].as_i64();
+        if matches!(entitlement, Some(0 | -1)) || meter["remainingPercentage"].is_null() {
+            continue;
         }
-    };
-    Ok(vec![QuotaWindow {
-        window_name: name.replace('_', "-"),
-        bucket: ModelBucket::default_bucket(),
-        remaining: Some(percent_left(percent, percent)?),
-        resets_at,
-    }])
+        let percent = meter["remainingPercentage"]
+            .as_f64()
+            .ok_or("invalid Copilot remainingPercentage")?;
+        let resets_at = match &meter["resetDate"] {
+            Value::Null => None,
+            value => {
+                let date = value.as_str().ok_or("invalid Copilot reset date")?;
+                Some(
+                    DateTime::parse_from_rfc3339(date)
+                        .map_err(|_| "invalid Copilot reset date")?
+                        .with_timezone(&Utc),
+                )
+            }
+        };
+        windows.push(QuotaWindow {
+            window_name: name.replace('_', "-"),
+            bucket: ModelBucket::default_bucket(),
+            remaining: Some(percent_left(percent, percent)?),
+            resets_at,
+        });
+    }
+    Ok(windows)
 }
 
 #[expect(

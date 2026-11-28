@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "apps/tayassu",
     "crates/tayassu-core",
+    "crates/tayassu-macros",
     "crates/tayassu-providers",
     "crates/tayassu-store",
 ]
@@ -40,6 +41,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 tayassu-core = { path = "crates/tayassu-core" }
+tayassu-macros = { path = "crates/tayassu-macros" }
 tayassu-providers = { path = "crates/tayassu-providers" }
 tayassu-store = { path = "crates/tayassu-store" }
 

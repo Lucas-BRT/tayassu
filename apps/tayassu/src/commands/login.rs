@@ -1,7 +1,8 @@
 use crate::app::{App, Execute};
+use crate::probing::probe_accounts;
 use crate::shell::account_candidates;
 use crate::spawn::{account_executable, spawn_interactive};
-use anyhow::{Context, Result};
+use anyhow::Result;
 use clap::Args;
 use clap_complete::ArgValueCandidates;
 use std::io::Write;
@@ -17,14 +18,10 @@ pub struct Login {
 }
 
 impl Login {
-    /// Prepares the profile of `account` and runs its interactive login flow.
-    pub fn run(app: &App, account: &AccountConfig, out: &mut dyn Write) -> Result<()> {
+    /// Prepares the profile of `account`, runs its interactive login flow, and refreshes state.
+    pub fn run(app: &mut App, account: &AccountConfig, out: &mut dyn Write) -> Result<()> {
         let adapter = AdapterRegistry.adapter_for(account.provider);
-        let env_profile = crate::spawn::prepare_profile(
-            account,
-            &app.paths,
-            crate::agy_keyring::Operation::Login,
-        )?;
+        let env_profile = crate::spawn::prepare_profile(account, &app.paths)?;
         writeln!(
             out,
             "Logging in '{}' ({}) using isolated profile {}",
@@ -34,28 +31,22 @@ impl Login {
         )?;
         out.flush()?;
         let executable = account_executable(account, &app.paths.home_dir);
-        let args = if account.uses_private_agy_keyring() {
-            Vec::new()
-        } else {
-            adapter.login_args()
-        };
-        let outcome = spawn_interactive(account, &executable, &env_profile, &args);
-        crate::agy_keyring::check_after_launch(account, &env_profile)?;
-        outcome?;
-        if account.uses_private_agy_keyring() {
-            crate::probing::run_single_probe(
-                account,
-                &app.config.accounts,
-                &app.paths,
-                chrono::Utc::now(),
-            )
-            .context("could not confirm Antigravity authentication in a fresh process")?;
-            writeln!(
-                out,
-                "Confirmed Antigravity authentication for '{}'",
-                account.id
-            )?;
-        }
+        let args = adapter.login_args();
+        spawn_interactive(account, &executable, &env_profile, &app.paths, &args)?;
+
+        let account_id = account.id.clone();
+        app.update_state(|state| {
+            state.status_for_mut(&account_id).last_probe_error = None;
+        })?;
+
+        let _ = probe_accounts(
+            std::slice::from_ref(account),
+            &app.config.accounts,
+            &app.paths,
+            &mut app.state,
+            false,
+            Some(out),
+        );
         Ok(())
     }
 }

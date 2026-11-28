@@ -10,24 +10,18 @@ use tayassu_core::{AccountConfig, AccountId, ProviderKind};
 use tayassu_store::{AppConfig, RuntimeState, XdgPaths};
 
 /// Default providers wrapped by `tayassu activate` when `--provider` is omitted.
-pub const DEFAULT_SHELL_PROVIDERS: &[ProviderKind] = &[
-    ProviderKind::Agy,
-    ProviderKind::Claude,
-    ProviderKind::Codex,
-    ProviderKind::Copilot,
-    ProviderKind::Opencode,
-];
+pub const DEFAULT_SHELL_PROVIDERS: &[ProviderKind] = &ProviderKind::BUILTIN;
 
 /// Environment variable used by the generated shell completers.
 pub const COMPLETION_ENV: &str = "TAYASSU_COMPLETE";
 
 /// Marker line that makes rc-file edits idempotent.
-const RC_MARKER: &str = "# tayassu activate";
+pub const RC_MARKER: &str = "# tayassu activate";
 
-/// Fish configuration snippet directory, relative to `$HOME`.
-const FISH_CONF_DIR: &str = ".config/fish";
+/// Fish configuration directory name under `$XDG_CONFIG_HOME` (or `~/.config`).
+pub const FISH_DIR_NAME: &str = "fish";
 
-/// Fish snippet filename under `conf.d/` (autoloaded by fish).
+/// Fish snippet filename under `fish/conf.d/` (autoloaded by fish).
 const FISH_CONF_FILE: &str = "conf.d/tayassu.fish";
 
 /// Environment variable set by `clap_complete` with the active completion word index.
@@ -35,6 +29,81 @@ const COMPLETE_INDEX_ENV: &str = "_CLAP_COMPLETE_INDEX";
 
 /// Flags that consume a following value token in `run`, `where`, and `ls`.
 const VALUE_FLAGS: &[&str] = &["--account", "--chain", "--model", "--policy"];
+
+/// Resolved startup directory roots for shell integration hooks.
+#[derive(Debug, Clone)]
+pub struct ShellPaths {
+    /// User `$HOME` directory (used for `~/.bashrc` and legacy `~/.config/fish`).
+    pub home: PathBuf,
+    /// Active `$XDG_CONFIG_HOME` directory (defaults to `$HOME/.config`).
+    pub config: PathBuf,
+    /// Directory containing `.zshrc` (`$ZDOTDIR` when set, otherwise `$HOME`).
+    pub zsh: PathBuf,
+}
+
+impl ShellPaths {
+    /// Builds default paths rooted strictly under `home` (isolated from ambient env).
+    #[cfg(test)]
+    #[must_use]
+    pub fn from_home(home: &Path) -> Self {
+        Self {
+            home: home.to_path_buf(),
+            config: home.join(".config"),
+            zsh: home.to_path_buf(),
+        }
+    }
+
+    /// Resolves paths from `paths` plus `ZDOTDIR` / `XDG_CONFIG_HOME` environment overrides.
+    #[must_use]
+    pub fn from_xdg(paths: &XdgPaths) -> Self {
+        let default_config = paths.home_dir.join(".config");
+        let config = paths
+            .config_file
+            .parent()
+            .and_then(Path::parent)
+            .map_or_else(|| default_config.clone(), Path::to_path_buf);
+        let zsh = env::var_os("ZDOTDIR")
+            .filter(|dir| !dir.is_empty())
+            .map_or_else(|| paths.home_dir.clone(), PathBuf::from);
+        Self {
+            home: paths.home_dir.clone(),
+            config,
+            zsh,
+        }
+    }
+}
+
+/// Removes a marked 2-line block (`marker` followed by a line matching `predicate`) from `existing`.
+#[must_use]
+pub fn strip_marked_block(
+    existing: &str,
+    marker: &str,
+    next_line_matches: impl Fn(&str) -> bool,
+) -> String {
+    let mut kept: Vec<&str> = Vec::new();
+    let mut lines = existing.lines();
+    while let Some(line) = lines.next() {
+        if line.trim() == marker {
+            if let Some(next) = lines.next() {
+                if next_line_matches(next) {
+                    if kept.last().is_some_and(|prev| prev.is_empty()) {
+                        kept.pop();
+                    }
+                    continue;
+                }
+                kept.push(line);
+                kept.push(next);
+            }
+            continue;
+        }
+        kept.push(line);
+    }
+    let mut updated = kept.join("\n");
+    if existing.ends_with('\n') && !updated.is_empty() {
+        updated.push('\n');
+    }
+    updated
+}
 
 fn load_completion_config() -> Option<AppConfig> {
     let paths = XdgPaths::from_env().ok()?;
@@ -75,7 +144,6 @@ impl CompletionContext {
         let cursor = index
             .unwrap_or_else(|| words.len().saturating_sub(1))
             .min(words.len());
-        // Skip binary name (`words[0]`) and subcommand (`words[1]`).
         if cursor <= 2 {
             return Self::default();
         }
@@ -146,32 +214,29 @@ fn account_candidate(account: &AccountConfig) -> CompletionCandidate {
     CompletionCandidate::new(account.id.to_string()).help(Some(help.into()))
 }
 
-pub fn account_candidates() -> Vec<CompletionCandidate> {
+fn filtered_account_candidates(
+    predicate: impl Fn(&AccountConfig) -> bool,
+) -> Vec<CompletionCandidate> {
     load_completion_config().map_or_else(Vec::new, |config| {
-        config.accounts.iter().map(account_candidate).collect()
+        config
+            .accounts
+            .iter()
+            .filter(|account| predicate(account))
+            .map(account_candidate)
+            .collect()
     })
+}
+
+pub fn account_candidates() -> Vec<CompletionCandidate> {
+    filtered_account_candidates(|_| true)
 }
 
 pub fn enabled_account_candidates() -> Vec<CompletionCandidate> {
-    load_completion_config().map_or_else(Vec::new, |config| {
-        config
-            .accounts
-            .iter()
-            .filter(|account| account.enabled)
-            .map(account_candidate)
-            .collect()
-    })
+    filtered_account_candidates(|account| account.enabled)
 }
 
 pub fn disabled_account_candidates() -> Vec<CompletionCandidate> {
-    load_completion_config().map_or_else(Vec::new, |config| {
-        config
-            .accounts
-            .iter()
-            .filter(|account| !account.enabled)
-            .map(account_candidate)
-            .collect()
-    })
+    filtered_account_candidates(|account| !account.enabled)
 }
 
 /// First positional target for `run` and `where`: enabled providers plus configured accounts.
@@ -179,10 +244,7 @@ pub fn run_target_candidates() -> Vec<CompletionCandidate> {
     load_completion_config().map_or_else(Vec::new, |config| {
         let mut seen = BTreeSet::new();
         let mut candidates = Vec::new();
-        for &provider in DEFAULT_SHELL_PROVIDERS
-            .iter()
-            .chain(&[ProviderKind::Custom])
-        {
+        for provider in ProviderKind::ALL {
             if config
                 .accounts
                 .iter()
@@ -231,10 +293,7 @@ pub fn probe_target_candidates() -> Vec<CompletionCandidate> {
                 candidates.push(account_candidate(account));
             }
         }
-        for &provider in DEFAULT_SHELL_PROVIDERS
-            .iter()
-            .chain(&[ProviderKind::Custom])
-        {
+        for provider in ProviderKind::ALL {
             if config
                 .accounts
                 .iter()
@@ -297,10 +356,8 @@ pub fn chain_candidates() -> Vec<CompletionCandidate> {
 }
 
 pub fn provider_candidates() -> Vec<CompletionCandidate> {
-    DEFAULT_SHELL_PROVIDERS
-        .iter()
-        .copied()
-        .chain([ProviderKind::Custom])
+    ProviderKind::ALL
+        .into_iter()
         .map(|provider| CompletionCandidate::new(provider.as_str()))
         .collect()
 }
@@ -316,26 +373,26 @@ pub trait Shell {
     /// Line registering dynamic tab completion.
     fn completion(&self) -> String;
 
-    /// Idempotently hooks `tayassu activate` into this shell's startup under `home`.
+    /// Idempotently hooks `tayassu activate` into this shell's startup under `paths`.
     ///
     /// # Errors
     ///
     /// Returns an I/O error when a startup file cannot be written.
-    fn install(&self, home: &Path) -> io::Result<Option<String>>;
+    fn install_in(&self, paths: &ShellPaths) -> io::Result<Option<String>>;
 
-    /// Removes the `tayassu activate` hook from this shell's startup under `home`.
+    /// Removes the `tayassu activate` hook from this shell's startup under `paths`.
     ///
     /// # Errors
     ///
     /// Returns an I/O error when a startup file cannot be read or updated.
-    fn uninstall(&self, home: &Path) -> io::Result<Option<String>>;
+    fn uninstall_in(&self, paths: &ShellPaths) -> io::Result<Option<String>>;
 
     /// Startup file path that would be modified or removed if currently configured.
     ///
     /// # Errors
     ///
     /// Returns an I/O error when a startup file cannot be inspected.
-    fn installed_path(&self, home: &Path) -> io::Result<Option<PathBuf>>;
+    fn installed_path_in(&self, paths: &ShellPaths) -> io::Result<Option<PathBuf>>;
 
     /// Full activation script: wrappers for `providers` followed by completion.
     fn activation(&self, providers: &[ProviderKind], failover: bool) -> String {
@@ -350,10 +407,10 @@ pub trait Shell {
     }
 }
 
-/// A [`Shell`] configured through a single rc file that sources `tayassu activate`.
+/// Supertrait for POSIX-style shells configured through a single rc file (`~/.bashrc`, `~/.zshrc`).
 pub trait RcShell: Shell {
-    /// rc filename relative to `$HOME`.
-    fn rc_file(&self) -> &'static str;
+    /// Resolves the rc file path from `paths`.
+    fn rc_path(&self, paths: &ShellPaths) -> PathBuf;
 
     /// Line appended to the rc file.
     fn activate_line(&self) -> String {
@@ -368,9 +425,9 @@ pub trait RcShell: Shell {
     /// # Errors
     ///
     /// Returns an I/O error when the rc file cannot be read or appended to.
-    fn install_rc(&self, home: &Path) -> io::Result<Option<String>> {
+    fn install_rc(&self, paths: &ShellPaths) -> io::Result<Option<String>> {
         use std::io::Write as _;
-        let path = home.join(self.rc_file());
+        let path = self.rc_path(paths);
         if !path.exists() {
             return Ok(None);
         }
@@ -397,8 +454,8 @@ pub trait RcShell: Shell {
     /// # Errors
     ///
     /// Returns an I/O error when the rc file cannot be read.
-    fn installed_rc(&self, home: &Path) -> io::Result<Option<PathBuf>> {
-        let path = home.join(self.rc_file());
+    fn installed_rc(&self, paths: &ShellPaths) -> io::Result<Option<PathBuf>> {
+        let path = self.rc_path(paths);
         if !path.is_file() {
             return Ok(None);
         }
@@ -411,8 +468,8 @@ pub trait RcShell: Shell {
     /// # Errors
     ///
     /// Returns an I/O error when the rc file cannot be read or written.
-    fn uninstall_rc(&self, home: &Path) -> io::Result<Option<String>> {
-        let path = home.join(self.rc_file());
+    fn uninstall_rc(&self, paths: &ShellPaths) -> io::Result<Option<String>> {
+        let path = self.rc_path(paths);
         if !path.is_file() {
             return Ok(None);
         }
@@ -420,28 +477,9 @@ pub trait RcShell: Shell {
         if !existing.contains(RC_MARKER) {
             return Ok(None);
         }
-        let mut kept: Vec<&str> = Vec::new();
-        let mut skip_next = false;
-        for line in existing.lines() {
-            if skip_next {
-                skip_next = false;
-                if line.contains("command -v tayassu") && line.contains("tayassu activate") {
-                    continue;
-                }
-            }
-            if line.trim() == RC_MARKER {
-                if kept.last().is_some_and(|prev| prev.is_empty()) {
-                    kept.pop();
-                }
-                skip_next = true;
-                continue;
-            }
-            kept.push(line);
-        }
-        let mut updated = kept.join("\n");
-        if existing.ends_with('\n') && !updated.is_empty() {
-            updated.push('\n');
-        }
+        let updated = strip_marked_block(&existing, RC_MARKER, |line| {
+            line.contains("command -v tayassu") && line.contains("tayassu activate")
+        });
         fs::write(&path, updated)?;
         Ok(Some(format!(
             "{}: removed activation from {}",
@@ -462,61 +500,74 @@ fn posix_wrapper(provider: ProviderKind, failover: bool) -> String {
     )
 }
 
-struct Bash;
-struct Zsh;
+/// Shared implementation for POSIX rc-based shells (`bash` and `zsh`).
+struct PosixRcShell {
+    name: &'static str,
+    use_zdotdir: bool,
+    rc_filename: &'static str,
+}
+
+static BASH_SHELL: PosixRcShell = PosixRcShell {
+    name: "bash",
+    use_zdotdir: false,
+    rc_filename: ".bashrc",
+};
+
+static ZSH_SHELL: PosixRcShell = PosixRcShell {
+    name: "zsh",
+    use_zdotdir: true,
+    rc_filename: ".zshrc",
+};
+
+impl Shell for PosixRcShell {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+    fn wrapper(&self, provider: ProviderKind, failover: bool) -> String {
+        posix_wrapper(provider, failover)
+    }
+    fn completion(&self) -> String {
+        format!("eval \"$({COMPLETION_ENV}={} tayassu)\"", self.name)
+    }
+    fn install_in(&self, paths: &ShellPaths) -> io::Result<Option<String>> {
+        self.install_rc(paths)
+    }
+    fn uninstall_in(&self, paths: &ShellPaths) -> io::Result<Option<String>> {
+        self.uninstall_rc(paths)
+    }
+    fn installed_path_in(&self, paths: &ShellPaths) -> io::Result<Option<PathBuf>> {
+        self.installed_rc(paths)
+    }
+}
+
+impl RcShell for PosixRcShell {
+    fn rc_path(&self, paths: &ShellPaths) -> PathBuf {
+        let dir = if self.use_zdotdir {
+            &paths.zsh
+        } else {
+            &paths.home
+        };
+        dir.join(self.rc_filename)
+    }
+}
+
 struct Fish;
 
-impl Shell for Bash {
-    fn name(&self) -> &'static str {
-        "bash"
-    }
-    fn wrapper(&self, provider: ProviderKind, failover: bool) -> String {
-        posix_wrapper(provider, failover)
-    }
-    fn completion(&self) -> String {
-        format!("eval \"$({COMPLETION_ENV}=bash tayassu)\"")
-    }
-    fn install(&self, home: &Path) -> io::Result<Option<String>> {
-        self.install_rc(home)
-    }
-    fn uninstall(&self, home: &Path) -> io::Result<Option<String>> {
-        self.uninstall_rc(home)
-    }
-    fn installed_path(&self, home: &Path) -> io::Result<Option<PathBuf>> {
-        self.installed_rc(home)
-    }
-}
-
-impl RcShell for Bash {
-    fn rc_file(&self) -> &'static str {
-        ".bashrc"
-    }
-}
-
-impl Shell for Zsh {
-    fn name(&self) -> &'static str {
-        "zsh"
-    }
-    fn wrapper(&self, provider: ProviderKind, failover: bool) -> String {
-        posix_wrapper(provider, failover)
-    }
-    fn completion(&self) -> String {
-        format!("eval \"$({COMPLETION_ENV}=zsh tayassu)\"")
-    }
-    fn install(&self, home: &Path) -> io::Result<Option<String>> {
-        self.install_rc(home)
-    }
-    fn uninstall(&self, home: &Path) -> io::Result<Option<String>> {
-        self.uninstall_rc(home)
-    }
-    fn installed_path(&self, home: &Path) -> io::Result<Option<PathBuf>> {
-        self.installed_rc(home)
-    }
-}
-
-impl RcShell for Zsh {
-    fn rc_file(&self) -> &'static str {
-        ".zshrc"
+impl Fish {
+    fn snippet_path(paths: &ShellPaths) -> PathBuf {
+        let primary = paths.config.join(FISH_DIR_NAME).join(FISH_CONF_FILE);
+        if primary.exists() || paths.config.join(FISH_DIR_NAME).is_dir() {
+            return primary;
+        }
+        let legacy = paths
+            .home
+            .join(".config")
+            .join(FISH_DIR_NAME)
+            .join(FISH_CONF_FILE);
+        if legacy.exists() || paths.home.join(".config").join(FISH_DIR_NAME).is_dir() {
+            return legacy;
+        }
+        primary
     }
 }
 
@@ -536,11 +587,17 @@ impl Shell for Fish {
     fn completion(&self) -> String {
         format!("env {COMPLETION_ENV}=fish tayassu | source")
     }
-    fn install(&self, home: &Path) -> io::Result<Option<String>> {
-        if !home.join(FISH_CONF_DIR).is_dir() {
+    fn install_in(&self, paths: &ShellPaths) -> io::Result<Option<String>> {
+        let fish_root = paths.config.join(FISH_DIR_NAME);
+        let legacy_root = paths.home.join(".config").join(FISH_DIR_NAME);
+        let target_root = if fish_root.is_dir() {
+            fish_root
+        } else if legacy_root.is_dir() {
+            legacy_root
+        } else {
             return Ok(None);
-        }
-        let path = home.join(FISH_CONF_DIR).join(FISH_CONF_FILE);
+        };
+        let path = target_root.join(FISH_CONF_FILE);
         let script = "command -q tayassu; and tayassu activate fish | source\n";
         if fs::read_to_string(&path).ok().as_deref() == Some(script) {
             return Ok(None);
@@ -551,16 +608,16 @@ impl Shell for Fish {
         fs::write(&path, script)?;
         Ok(Some(format!("fish: wrote {}", path.display())))
     }
-    fn uninstall(&self, home: &Path) -> io::Result<Option<String>> {
-        let path = home.join(FISH_CONF_DIR).join(FISH_CONF_FILE);
+    fn uninstall_in(&self, paths: &ShellPaths) -> io::Result<Option<String>> {
+        let path = Self::snippet_path(paths);
         if !path.exists() {
             return Ok(None);
         }
         fs::remove_file(&path)?;
         Ok(Some(format!("fish: removed {}", path.display())))
     }
-    fn installed_path(&self, home: &Path) -> io::Result<Option<PathBuf>> {
-        let path = home.join(FISH_CONF_DIR).join(FISH_CONF_FILE);
+    fn installed_path_in(&self, paths: &ShellPaths) -> io::Result<Option<PathBuf>> {
+        let path = Self::snippet_path(paths);
         Ok(path.exists().then_some(path))
     }
 }
@@ -570,9 +627,9 @@ impl Shell for Fish {
 pub enum ShellKind {
     /// GNU Bash (`~/.bashrc`).
     Bash,
-    /// Zsh (`~/.zshrc`).
+    /// Zsh (`~/.zshrc` or `$ZDOTDIR/.zshrc`).
     Zsh,
-    /// Fish (`~/.config/fish`).
+    /// Fish (`$XDG_CONFIG_HOME/fish/conf.d`).
     Fish,
 }
 
@@ -584,8 +641,8 @@ impl ShellKind {
     #[must_use]
     pub fn shell(self) -> &'static dyn Shell {
         match self {
-            Self::Bash => &Bash,
-            Self::Zsh => &Zsh,
+            Self::Bash => &BASH_SHELL,
+            Self::Zsh => &ZSH_SHELL,
             Self::Fish => &Fish,
         }
     }
@@ -613,11 +670,12 @@ mod tests {
     #[test]
     fn install_and_uninstall_are_idempotent() {
         let home = tempfile::tempdir().expect("tempdir");
+        let paths = ShellPaths::from_home(home.path());
         fs::write(home.path().join(".bashrc"), "export A=1").expect("write");
-        fs::create_dir_all(home.path().join(FISH_CONF_DIR)).expect("mkdir");
+        fs::create_dir_all(home.path().join(".config").join(FISH_DIR_NAME)).expect("mkdir");
 
         for kind in ShellKind::ALL {
-            kind.shell().install(home.path()).expect("install");
+            kind.shell().install_in(&paths).expect("install");
         }
         let bashrc = fs::read_to_string(home.path().join(".bashrc")).expect("read");
         assert!(bashrc.contains("tayassu activate bash"));
@@ -629,7 +687,7 @@ mod tests {
         );
 
         for kind in ShellKind::ALL {
-            kind.shell().uninstall(home.path()).expect("uninstall");
+            kind.shell().uninstall_in(&paths).expect("uninstall");
         }
         assert_eq!(
             fs::read_to_string(home.path().join(".bashrc")).expect("read"),

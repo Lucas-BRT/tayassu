@@ -92,8 +92,10 @@ impl Execute for Config {
             }
             ConfigAction::Get { key } => writeln!(out, "{}", key.get(&app.config))?,
             ConfigAction::Set { key, value } => {
-                key.set(&mut app.config, &value)?;
-                app.save_config()?;
+                app.with_current_config(|locked| {
+                    key.set(&mut locked.config, &value)?;
+                    locked.save_config()
+                })?;
                 writeln!(out, "{} = {}", key.key(), key.get(&app.config))?;
             }
         }

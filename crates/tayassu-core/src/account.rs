@@ -2,6 +2,7 @@ use crate::error::CoreError;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::str::FromStr;
+use tayassu_macros::SlugNewtype;
 
 /// Maximum length allowed for an [`AccountId`] slug.
 pub const MAX_ACCOUNT_ID_LEN: usize = 64;
@@ -15,66 +16,110 @@ pub const DEFAULT_MODEL_BUCKET: &str = "default";
 /// Default account selection priority (lower value = higher preference).
 pub const DEFAULT_ACCOUNT_PRIORITY: u8 = 50;
 
+/// Suffix marking free-tier model variants (e.g. `openrouter/meta:free`).
+const FREE_MODEL_SUFFIX: &str = ":free";
+
+/// Standalone name marking a free-tier model variant.
+const FREE_MODEL_NAME: &str = "free";
+
+/// Validation rules for normalized ASCII slug newtypes.
+pub trait SlugSpec: Sized {
+    /// Maximum allowed byte length.
+    const MAX_LEN: usize;
+    /// Human-readable description of permitted characters.
+    const ALLOWED_DESC: &'static str;
+
+    /// Returns `true` when `byte` is permitted in this slug.
+    fn is_valid_byte(byte: u8) -> bool;
+
+    /// Builds the typed [`CoreError`] when validation fails.
+    fn invalid_error(value: String, reason: String) -> CoreError;
+
+    /// Trims, validates, and ASCII-lowercases `raw`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Self::invalid_error`] if empty, too long, or containing disallowed bytes.
+    fn validate_and_normalize(raw: &str) -> Result<String, CoreError> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.len() > Self::MAX_LEN {
+            return Err(Self::invalid_error(
+                raw.to_owned(),
+                format!("length must be 1..={}", Self::MAX_LEN),
+            ));
+        }
+        if !trimmed.bytes().all(Self::is_valid_byte) {
+            return Err(Self::invalid_error(
+                raw.to_owned(),
+                Self::ALLOWED_DESC.to_owned(),
+            ));
+        }
+        Ok(trimmed.to_ascii_lowercase())
+    }
+}
+
 /// Validated, filesystem-safe identifier for a configured account.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, SlugNewtype,
+)]
 #[serde(try_from = "String", into = "String")]
 pub struct AccountId(String);
 
-impl AccountId {
-    /// Returns the underlying string slice.
+impl SlugSpec for AccountId {
+    const MAX_LEN: usize = MAX_ACCOUNT_ID_LEN;
+    const ALLOWED_DESC: &'static str = "only ASCII letters, digits, '-' and '_' are allowed";
+
+    fn is_valid_byte(byte: u8) -> bool {
+        byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_'
+    }
+
+    fn invalid_error(value: String, reason: String) -> CoreError {
+        CoreError::InvalidAccountId { value, reason }
+    }
+}
+
+/// Quota bucket inside an account (for example `default` or `claude` inside `agy`).
+#[derive(
+    Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, SlugNewtype,
+)]
+#[serde(try_from = "String", into = "String")]
+pub struct ModelBucket(String);
+
+impl SlugSpec for ModelBucket {
+    const MAX_LEN: usize = MAX_MODEL_BUCKET_LEN;
+    const ALLOWED_DESC: &'static str =
+        "only ASCII letters, digits, '-', '_', '.', '/', and ':' are allowed";
+
+    fn is_valid_byte(byte: u8) -> bool {
+        byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'/' | b':')
+    }
+
+    fn invalid_error(value: String, reason: String) -> CoreError {
+        CoreError::InvalidModelBucket { value, reason }
+    }
+}
+
+impl ModelBucket {
+    /// Returns the default model bucket.
     #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
+    pub fn default_bucket() -> Self {
+        Self(DEFAULT_MODEL_BUCKET.to_owned())
+    }
+
+    /// Returns `true` when this model identifier denotes a free-tier variant (`:free` or `free`).
+    #[must_use]
+    pub fn is_free_variant(&self) -> bool {
+        let model_part = self
+            .0
+            .split_once('/')
+            .map_or(self.0.as_str(), |(_, name)| name);
+        model_part == FREE_MODEL_NAME || model_part.ends_with(FREE_MODEL_SUFFIX)
     }
 }
 
-impl FromStr for AccountId {
-    type Err = CoreError;
-
-    fn from_str(raw: &str) -> Result<Self, Self::Err> {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() || trimmed.len() > MAX_ACCOUNT_ID_LEN {
-            return Err(CoreError::InvalidAccountId {
-                value: raw.to_owned(),
-                reason: format!("length must be 1..={MAX_ACCOUNT_ID_LEN}"),
-            });
-        }
-        let valid_chars = trimmed
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
-        if !valid_chars {
-            return Err(CoreError::InvalidAccountId {
-                value: raw.to_owned(),
-                reason: "only ASCII letters, digits, '-' and '_' are allowed".to_owned(),
-            });
-        }
-        Ok(Self(trimmed.to_ascii_lowercase()))
-    }
-}
-
-impl TryFrom<String> for AccountId {
-    type Error = CoreError;
-
-    fn try_from(value: String) -> Result<Self, Self::Error> {
-        value.parse()
-    }
-}
-
-impl From<AccountId> for String {
-    fn from(id: AccountId) -> Self {
-        id.0
-    }
-}
-
-impl AsRef<str> for AccountId {
-    fn as_ref(&self) -> &str {
-        self.as_str()
-    }
-}
-
-impl fmt::Display for AccountId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.pad(&self.0)
+impl Default for ModelBucket {
+    fn default() -> Self {
+        Self::default_bucket()
     }
 }
 
@@ -97,6 +142,25 @@ pub enum ProviderKind {
 }
 
 impl ProviderKind {
+    /// Built-in providers with fixed default binary names (excludes [`Self::Custom`]).
+    pub const BUILTIN: [Self; 5] = [
+        Self::Agy,
+        Self::Claude,
+        Self::Codex,
+        Self::Copilot,
+        Self::Opencode,
+    ];
+
+    /// Every supported provider variant, including [`Self::Custom`].
+    pub const ALL: [Self; 6] = [
+        Self::Agy,
+        Self::Claude,
+        Self::Codex,
+        Self::Copilot,
+        Self::Opencode,
+        Self::Custom,
+    ];
+
     /// Default executable name for this provider.
     #[must_use]
     pub const fn default_binary(self) -> &'static str {
@@ -148,76 +212,6 @@ impl fmt::Display for ProviderKind {
     }
 }
 
-/// Quota bucket inside an account (for example `default` or `claude` inside `agy`).
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-pub struct ModelBucket(String);
-
-impl ModelBucket {
-    /// Returns the default model bucket.
-    #[must_use]
-    pub fn default_bucket() -> Self {
-        Self(DEFAULT_MODEL_BUCKET.to_owned())
-    }
-
-    /// Returns the normalized bucket name.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl Default for ModelBucket {
-    fn default() -> Self {
-        Self::default_bucket()
-    }
-}
-
-impl FromStr for ModelBucket {
-    type Err = CoreError;
-
-    fn from_str(raw: &str) -> Result<Self, Self::Err> {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() || trimmed.len() > MAX_MODEL_BUCKET_LEN {
-            return Err(CoreError::InvalidModelBucket {
-                value: raw.to_owned(),
-                reason: format!("length must be 1..={MAX_MODEL_BUCKET_LEN}"),
-            });
-        }
-        let valid_chars = trimmed.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'/' | b':')
-        });
-        if !valid_chars {
-            return Err(CoreError::InvalidModelBucket {
-                value: raw.to_owned(),
-                reason: "only ASCII letters, digits, '-', '_', '.', '/', and ':' are allowed"
-                    .to_owned(),
-            });
-        }
-        Ok(Self(trimmed.to_ascii_lowercase()))
-    }
-}
-
-impl TryFrom<String> for ModelBucket {
-    type Error = CoreError;
-
-    fn try_from(value: String) -> Result<Self, Self::Error> {
-        value.parse()
-    }
-}
-
-impl From<ModelBucket> for String {
-    fn from(bucket: ModelBucket) -> Self {
-        bucket.0
-    }
-}
-
-impl fmt::Display for ModelBucket {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.pad(&self.0)
-    }
-}
-
 /// Declarative configuration for one subscription account.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountConfig {
@@ -239,10 +233,7 @@ pub struct AccountConfig {
     /// Whether this account participates in automatic routing.
     #[serde(default = "default_enabled")]
     pub enabled: bool,
-    /// Use a private Secret Service for this Antigravity profile.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub agy_private_keyring: bool,
-    /// Relative paths under `$HOME` to symlink into a fake-HOME profile.
+    /// Relative paths under `$HOME` to symlink into a fake-HOME profile (appended to provider defaults).
     #[serde(default)]
     pub shared_home_links: Vec<String>,
 }
@@ -267,15 +258,8 @@ impl AccountConfig {
             opencode_copilot_account: None,
             binary_override: None,
             enabled: true,
-            agy_private_keyring: false,
             shared_home_links: Vec::new(),
         }
-    }
-
-    /// Whether this account uses an isolated Antigravity keyring.
-    #[must_use]
-    pub fn uses_private_agy_keyring(&self) -> bool {
-        self.provider == ProviderKind::Agy && self.agy_private_keyring
     }
 
     /// Returns the executable name or path to invoke for this account.
@@ -284,5 +268,23 @@ impl AccountConfig {
         self.binary_override
             .as_deref()
             .unwrap_or_else(|| self.provider.default_binary())
+    }
+
+    /// Validates that this account belongs to `expected`, if specified.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CoreError::ProviderMismatch`] when `expected` differs from `self.provider`.
+    pub fn ensure_provider(&self, expected: Option<ProviderKind>) -> Result<(), CoreError> {
+        if let Some(expected) = expected
+            && self.provider != expected
+        {
+            return Err(CoreError::ProviderMismatch {
+                id: self.id.clone(),
+                actual: self.provider,
+                expected,
+            });
+        }
+        Ok(())
     }
 }

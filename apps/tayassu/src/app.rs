@@ -34,7 +34,7 @@ impl App {
         })
     }
 
-    /// Atomically persists `config.toml`.
+    /// Atomically persists `config.toml` (call inside [`Self::with_current_config`]).
     pub fn save_config(&self) -> Result<()> {
         self.config
             .save_atomic(&self.paths.config_file)
@@ -57,5 +57,23 @@ impl App {
             self.config = config;
             operation(self)
         })
+    }
+
+    /// Acquires `config.lock`, reloads `config.toml`, applies `mutate`, saves atomically,
+    /// and updates `self.config`.
+    pub fn update_config<T>(&mut self, mutate: impl FnOnce(&mut AppConfig) -> T) -> Result<T> {
+        let (updated, out) = AppConfig::update_locked(&self.paths.config_file, mutate)
+            .with_context(|| format!("failed to save {}", self.paths.config_file.display()))?;
+        self.config = updated;
+        Ok(out)
+    }
+
+    /// Acquires `state.lock`, reloads `state.json`, applies `mutate`, saves atomically,
+    /// and updates `self.state`.
+    pub fn update_state<T>(&mut self, mutate: impl FnOnce(&mut RuntimeState) -> T) -> Result<T> {
+        let (updated, out) = RuntimeState::update_locked(&self.paths.state_file, mutate)
+            .with_context(|| format!("failed to save {}", self.paths.state_file.display()))?;
+        self.state = updated;
+        Ok(out)
     }
 }

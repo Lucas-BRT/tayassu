@@ -34,6 +34,12 @@ pub fn asset_checksum_name(asset_name: &str) -> String {
 /// HTTP request timeout for release metadata and asset downloads.
 const HTTP_TIMEOUT_SECS: u64 = 10;
 
+/// Maximum bytes accepted from the GitHub Releases JSON metadata endpoint (4 MiB).
+const MAX_METADATA_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Maximum bytes accepted when downloading or extracting a release binary archive (128 MiB).
+const MAX_RELEASE_BYTES: u64 = 128 * 1024 * 1024;
+
 /// Metadata for a single release asset.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReleaseAsset {
@@ -198,12 +204,17 @@ impl ReleaseSource for GitHubReleases {
         let mut resp = request.call().context("failed to query GitHub releases")?;
         Self::check_metadata_status(resp.status(), resp.headers(), token.is_some())
             .context("failed to query GitHub releases")?;
-        let raw_json = resp
-            .body_mut()
-            .read_to_string()
+        let mut raw_bytes = Vec::new();
+        resp.body_mut()
+            .as_reader()
+            .take(MAX_METADATA_BYTES + 1)
+            .read_to_end(&mut raw_bytes)
             .context("failed to read GitHub releases body")?;
+        if raw_bytes.len() as u64 > MAX_METADATA_BYTES {
+            bail!("GitHub releases metadata exceeded size limit");
+        }
         let raw: Vec<GhRelease> =
-            serde_json::from_str(&raw_json).context("failed to parse GitHub releases JSON")?;
+            serde_json::from_slice(&raw_bytes).context("failed to parse GitHub releases JSON")?;
         let mut parsed = Vec::new();
         for item in raw {
             if item.draft {
@@ -241,8 +252,12 @@ impl ReleaseSource for GitHubReleases {
         let mut bytes = Vec::new();
         resp.body_mut()
             .as_reader()
+            .take(MAX_RELEASE_BYTES + 1)
             .read_to_end(&mut bytes)
             .with_context(|| format!("failed to read body from {url}"))?;
+        if bytes.len() as u64 > MAX_RELEASE_BYTES {
+            bail!("download from {url} exceeded size limit");
+        }
         Ok(bytes)
     }
 }
@@ -275,9 +290,15 @@ pub fn current_version() -> Result<Version> {
     Version::parse(env!("CARGO_PKG_VERSION")).context("invalid compiled package version")
 }
 
-/// Returns `true` when `exe` lives inside a Cargo bin directory (`~/.cargo/bin`).
+/// Returns `true` when `exe` lives inside Cargo's bin directory (`$CARGO_HOME/bin` or `~/.cargo/bin`).
 #[must_use]
 pub fn is_cargo_install(exe: &Path) -> bool {
+    if let Some(cargo_home) = env::var_os("CARGO_HOME").filter(|v| !v.is_empty()) {
+        let cargo_bin = std::path::PathBuf::from(cargo_home).join("bin");
+        if exe.starts_with(&cargo_bin) {
+            return true;
+        }
+    }
     exe.to_string_lossy().contains("/.cargo/bin/")
 }
 
@@ -320,42 +341,60 @@ pub fn extract_binary(archive_bytes: &[u8], bin_name: &str) -> Result<Vec<u8>> {
     let gz = GzDecoder::new(archive_bytes);
     let mut archive = Archive::new(gz);
     for entry in archive.entries().context("failed to read tar entries")? {
-        let mut entry = entry.context("corrupt tar entry")?;
-        let path = entry.path().context("invalid tar entry path")?;
-        if path.file_name().and_then(|n| n.to_str()) == Some(bin_name) {
+        let entry = entry.context("corrupt tar entry")?;
+        if !entry.header().entry_type().is_file() {
+            continue;
+        }
+        let matches_name = entry
+            .path()
+            .context("invalid tar entry path")?
+            .file_name()
+            .and_then(|n| n.to_str())
+            == Some(bin_name);
+        if matches_name {
             let mut buf = Vec::new();
             entry
+                .take(MAX_RELEASE_BYTES + 1)
                 .read_to_end(&mut buf)
                 .context("failed to extract binary from archive")?;
+            if buf.len() as u64 > MAX_RELEASE_BYTES {
+                bail!("extracted binary '{bin_name}' exceeded maximum allowed size");
+            }
             return Ok(buf);
         }
     }
     bail!("binary '{bin_name}' not found inside archive")
 }
 
-/// Atomically replaces `target` by writing a sibling temp file and renaming over it.
+/// Atomically replaces `target` by writing a unique sibling temp file, syncing it, and renaming.
 ///
 /// # Errors
 ///
 /// Returns an error if the directory is not writable or permissions/rename fail.
 pub fn replace_binary_atomically(target: &Path, new_bytes: &[u8]) -> Result<()> {
+    use std::io::Write as _;
     let parent = target
         .parent()
         .with_context(|| format!("cannot determine parent directory of {}", target.display()))?;
-    let tmp = parent.join(format!(".{BIN_NAME}.update.tmp.{}", std::process::id()));
-    fs::write(&tmp, new_bytes)
-        .with_context(|| format!("failed to write temporary binary at {}", tmp.display()))?;
+    let mut tmp = tempfile::Builder::new()
+        .prefix(&format!(".{BIN_NAME}.update."))
+        .tempfile_in(parent)
+        .with_context(|| format!("failed to create temporary binary in {}", parent.display()))?;
+    tmp.write_all(new_bytes)
+        .context("failed to write temporary binary")?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let perms = fs::Permissions::from_mode(0o755);
-        fs::set_permissions(&tmp, perms)
-            .with_context(|| format!("failed to set executable mode on {}", tmp.display()))?;
+        tmp.as_file()
+            .set_permissions(fs::Permissions::from_mode(0o755))
+            .context("failed to set executable mode on temporary binary")?;
     }
-    fs::rename(&tmp, target).with_context(|| {
-        let _ = fs::remove_file(&tmp);
-        format!("failed to replace {}", target.display())
-    })?;
+    tmp.as_file()
+        .sync_all()
+        .context("failed to sync temporary binary")?;
+    tmp.persist(target)
+        .map_err(|err| err.error)
+        .with_context(|| format!("failed to replace {}", target.display()))?;
     Ok(())
 }
 

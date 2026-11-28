@@ -1,5 +1,6 @@
+use crate::adapter::AdapterRegistry;
 use crate::error::ProviderError;
-use crate::isolation::{FAKE_HOME_SUBDIR, IsolationStrategy, ProfileEnvironment};
+use crate::isolation::{ProfileEnvironment, create_private_dir_all};
 use std::env;
 use std::ffi::OsStr;
 use std::fs;
@@ -11,15 +12,6 @@ const EXTRA_USER_BIN_DIRS: &[&str] = &[".local/bin", ".opencode/bin"];
 
 /// Suffix appended to provider names when generating default imported account ids.
 const IMPORTED_ACCOUNT_SUFFIX: &str = "host";
-
-/// Built-in providers scanned during host agent discovery.
-const DISCOVERABLE_PROVIDERS: &[ProviderKind] = &[
-    ProviderKind::Agy,
-    ProviderKind::Claude,
-    ProviderKind::Codex,
-    ProviderKind::Copilot,
-    ProviderKind::Opencode,
-];
 
 /// Controls whether host credential files are copied or moved into isolated profiles.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -93,11 +85,7 @@ impl DiscoveredAgent {
     ) -> Result<MigrationSummary, ProviderError> {
         profile_env.prepare(real_home)?;
 
-        let dest_root = match profile_env.strategy {
-            IsolationStrategy::NativeEnvVar { .. } => profile_env.profile_dir.clone(),
-            IsolationStrategy::FakeHome { .. } => profile_env.profile_dir.join(FAKE_HOME_SUBDIR),
-        };
-
+        let dest_root = profile_env.state_root();
         let mut copied_files = 0usize;
         let mut removed_source_files = 0usize;
         let mut sources_to_remove = Vec::new();
@@ -108,10 +96,7 @@ impl DiscoveredAgent {
             }
             let dest_path = dest_root.join(&file.dest_rel);
             if let Some(parent) = dest_path.parent() {
-                fs::create_dir_all(parent).map_err(|source| ProviderError::Io {
-                    path: parent.to_path_buf(),
-                    source,
-                })?;
+                create_private_dir_all(parent)?;
             }
             fs::copy(&file.source_path, &dest_path).map_err(|source| ProviderError::Io {
                 path: dest_path.clone(),
@@ -155,7 +140,6 @@ impl DiscoveredAgent {
 #[cfg(test)]
 mod migration_tests {
     use super::*;
-    use crate::AdapterRegistry;
     use tayassu_core::AccountConfig;
 
     #[test]
@@ -226,7 +210,7 @@ impl HostDiscovery {
     /// Scans `path_env` and standard user bin directories under `real_home` for known AI CLIs.
     #[must_use]
     pub fn discover_all(self, real_home: &Path, path_env: Option<&OsStr>) -> Vec<DiscoveredAgent> {
-        DISCOVERABLE_PROVIDERS
+        ProviderKind::BUILTIN
             .iter()
             .filter_map(|&provider| {
                 let binary_path =
@@ -277,14 +261,28 @@ fn build_discovered_agent(
     binary_path: PathBuf,
     real_home: &Path,
 ) -> DiscoveredAgent {
+    let adapter = AdapterRegistry.adapter_for(provider);
+    let spec = adapter.spec();
     let id_str = format!("{}-{IMPORTED_ACCOUNT_SUFFIX}", provider.as_str());
     let default_account_id: AccountId = id_str.parse().unwrap_or_else(|_| unreachable!());
-    let files = host_files_for(provider, real_home);
-    let requires_relogin = match provider {
-        ProviderKind::Agy | ProviderKind::Custom => true,
-        _ => !files
+    let files: Vec<MigrationFile> = spec
+        .migration_files
+        .iter()
+        .map(|entry| {
+            mig_file(
+                real_home,
+                entry.source_rel,
+                entry.dest_rel,
+                entry.removable_on_move,
+            )
+        })
+        .collect();
+    let requires_relogin = if spec.always_requires_relogin {
+        true
+    } else {
+        !files
             .iter()
-            .any(|file| file.removable_on_move && file.exists),
+            .any(|file| file.removable_on_move && file.exists)
     };
 
     DiscoveredAgent {
@@ -292,79 +290,8 @@ fn build_discovered_agent(
         binary_path,
         default_account_id,
         files,
-        update_safety_note: update_safety_note_for(provider),
+        update_safety_note: spec.update_safety_note,
         requires_relogin,
-    }
-}
-
-fn host_files_for(provider: ProviderKind, real_home: &Path) -> Vec<MigrationFile> {
-    match provider {
-        ProviderKind::Claude => vec![
-            mig_file(
-                real_home,
-                ".claude/.credentials.json",
-                ".credentials.json",
-                true,
-            ),
-            mig_file(real_home, ".claude/settings.json", "settings.json", false),
-            mig_file(real_home, ".claude.json", ".claude.json", true),
-        ],
-        ProviderKind::Codex => vec![
-            mig_file(real_home, ".codex/auth.json", "auth.json", true),
-            mig_file(real_home, ".codex/config.toml", "config.toml", false),
-        ],
-        ProviderKind::Copilot => vec![
-            mig_file(real_home, ".copilot/config.json", "config.json", true),
-            mig_file(real_home, ".copilot/hosts.json", "hosts.json", true),
-            mig_file(
-                real_home,
-                ".copilot/mcp-config.json",
-                "mcp-config.json",
-                false,
-            ),
-        ],
-        ProviderKind::Agy => vec![mig_file(
-            real_home,
-            ".gemini/antigravity-cli/settings.json",
-            ".gemini/antigravity-cli/settings.json",
-            false,
-        )],
-        ProviderKind::Opencode => vec![
-            mig_file(
-                real_home,
-                ".config/opencode/opencode.json",
-                ".config/opencode/opencode.json",
-                false,
-            ),
-            mig_file(
-                real_home,
-                ".local/share/opencode/auth.json",
-                ".local/share/opencode/auth.json",
-                true,
-            ),
-        ],
-        ProviderKind::Custom => Vec::new(),
-    }
-}
-
-const fn update_safety_note_for(provider: ProviderKind) -> &'static str {
-    match provider {
-        ProviderKind::Claude => {
-            "Uses CLAUDE_CONFIG_DIR; ~/.local/share/claude/versions and auto-updater stay untouched"
-        }
-        ProviderKind::Codex => {
-            "Uses CODEX_HOME; ~/.codex/packages/standalone binary and auto-updater stay untouched"
-        }
-        ProviderKind::Copilot => {
-            "Uses COPILOT_HOME; ~/.local/bin/copilot and auto-updater stay untouched"
-        }
-        ProviderKind::Agy => {
-            "Uses fake HOME with ~/.local/bin symlinked so agy update updates the shared host binary"
-        }
-        ProviderKind::Opencode => {
-            "Uses fake HOME with ~/.opencode/bin symlinked so opencode upgrade updates the shared host binary"
-        }
-        ProviderKind::Custom => "Custom provider; manage updates and credentials manually",
     }
 }
 

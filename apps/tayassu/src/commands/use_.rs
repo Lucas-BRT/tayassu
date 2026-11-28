@@ -35,8 +35,9 @@ impl Execute for Use {
                 bail!("`--global` only supports `--policy`");
             }
             if let Some(policy) = self.policy {
-                app.config.default_policy = policy;
-                app.save_config()?;
+                app.update_config(|cfg| {
+                    cfg.default_policy = policy;
+                })?;
                 writeln!(out, "Global default policy set to '{policy}'")?;
             }
             return Ok(());

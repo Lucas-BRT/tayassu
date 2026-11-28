@@ -1,7 +1,7 @@
 //! Managed artifacts shared between `setup` and `uninstall`.
 
 use crate::app::App;
-use crate::shell::ShellKind;
+use crate::shell::{FISH_DIR_NAME, ShellKind, ShellPaths, strip_marked_block};
 use crate::systemd::SystemdUnits;
 use anyhow::{Context, Result};
 use std::env;
@@ -41,7 +41,7 @@ pub trait ManagedArtifact {
     fn remove(&self, app: &App) -> Result<Vec<String>>;
 }
 
-/// Shell activation hooks in `~/.bashrc`, `~/.zshrc`, and `~/.config/fish/conf.d/tayassu.fish`.
+/// Shell activation hooks in `~/.bashrc`, `$ZDOTDIR/.zshrc`, and `$XDG_CONFIG_HOME/fish/conf.d/tayassu.fish`.
 pub struct ShellActivation;
 
 /// Shell completion hooks, independent of provider wrappers.
@@ -52,7 +52,7 @@ const FISH_COMPLETION_PATH: &str = "fish/conf.d/tayassu-completion.fish";
 
 impl ShellCompletion {
     fn entries(app: &App) -> Vec<(PathBuf, &'static str)> {
-        let home = &app.paths.home_dir;
+        let shell_paths = ShellPaths::from_xdg(&app.paths);
         let login_shell = env::var_os("SHELL").map(PathBuf::from);
         let uses = |shell: &str| {
             login_shell
@@ -60,27 +60,21 @@ impl ShellCompletion {
                 .and_then(Path::file_name)
                 .is_some_and(|name| name == shell)
         };
-        let zsh_dir = env::var_os("ZDOTDIR")
-            .filter(|dir| !dir.is_empty())
-            .map_or_else(|| home.clone(), PathBuf::from);
         let mut entries = Vec::new();
         for (path, shell) in [
-            (home.join(".bashrc"), "bash"),
-            (zsh_dir.join(".zshrc"), "zsh"),
+            (shell_paths.home.join(".bashrc"), "bash"),
+            (shell_paths.zsh.join(".zshrc"), "zsh"),
         ] {
             if path.is_file() || uses(shell) {
                 entries.push((path, shell));
             }
         }
-        let default_config = home.join(".config");
-        let config = env::var_os("XDG_CONFIG_HOME")
-            .filter(|dir| !dir.is_empty())
-            .map_or_else(|| default_config.clone(), PathBuf::from);
-        if config.join("fish").is_dir() || uses("fish") {
-            entries.push((config.join(FISH_COMPLETION_PATH), "fish"));
+        if shell_paths.config.join(FISH_DIR_NAME).is_dir() || uses("fish") {
+            entries.push((shell_paths.config.join(FISH_COMPLETION_PATH), "fish"));
         }
+        let default_config = shell_paths.home.join(".config");
         let legacy = default_config.join(FISH_COMPLETION_PATH);
-        if config != default_config && legacy.is_file() {
+        if shell_paths.config != default_config && legacy.is_file() {
             entries.push((legacy, "fish"));
         }
         entries
@@ -164,32 +158,13 @@ impl ManagedArtifact for ShellCompletion {
             if !existing.contains(COMPLETION_MARKER) {
                 continue;
             }
-            {
-                let mut lines = existing.lines();
-                let mut kept = Vec::new();
-                while let Some(line) = lines.next() {
-                    if line == COMPLETION_MARKER {
-                        if let Some(next) = lines.next() {
-                            if !next.contains("TAYASSU_COMPLETE=") {
-                                kept.push(line);
-                                kept.push(next);
-                            }
-                        } else {
-                            kept.push(line);
-                        }
-                    } else {
-                        kept.push(line);
-                    }
-                }
-                let mut updated = kept.join("\n");
-                if existing.ends_with('\n') && !updated.is_empty() {
-                    updated.push('\n');
-                }
-                if shell == "fish" && updated.is_empty() {
-                    fs::remove_file(&path)?;
-                } else {
-                    fs::write(&path, updated)?;
-                }
+            let updated = strip_marked_block(&existing, COMPLETION_MARKER, |next| {
+                next.contains("TAYASSU_COMPLETE=")
+            });
+            if shell == "fish" && updated.is_empty() {
+                fs::remove_file(&path)?;
+            } else {
+                fs::write(&path, updated)?;
             }
             removed.push(format!("removed completion from {}", path.display()));
         }
@@ -203,11 +178,12 @@ impl ManagedArtifact for ShellActivation {
     }
 
     fn install(&self, app: &App) -> Result<Vec<String>> {
+        let shell_paths = ShellPaths::from_xdg(&app.paths);
         let mut changes = Vec::new();
         for kind in ShellKind::ALL {
             let change = kind
                 .shell()
-                .install(&app.paths.home_dir)
+                .install_in(&shell_paths)
                 .with_context(|| format!("failed to set up {}", kind.shell().name()))?;
             changes.extend(change);
         }
@@ -215,11 +191,12 @@ impl ManagedArtifact for ShellActivation {
     }
 
     fn planned_removals(&self, app: &App) -> Result<Vec<String>> {
+        let shell_paths = ShellPaths::from_xdg(&app.paths);
         let mut items = Vec::new();
         for kind in ShellKind::ALL {
             if let Some(path) = kind
                 .shell()
-                .installed_path(&app.paths.home_dir)
+                .installed_path_in(&shell_paths)
                 .with_context(|| format!("failed to inspect {}", kind.shell().name()))?
             {
                 items.push(format!("{}: {}", kind.shell().name(), path.display()));
@@ -229,11 +206,12 @@ impl ManagedArtifact for ShellActivation {
     }
 
     fn remove(&self, app: &App) -> Result<Vec<String>> {
+        let shell_paths = ShellPaths::from_xdg(&app.paths);
         let mut removed = Vec::new();
         for kind in ShellKind::ALL {
             let change = kind
                 .shell()
-                .uninstall(&app.paths.home_dir)
+                .uninstall_in(&shell_paths)
                 .with_context(|| format!("failed to remove {}", kind.shell().name()))?;
             removed.extend(change);
         }
@@ -267,7 +245,12 @@ impl ManagedArtifact for SystemdTimer {
     fn install(&self, app: &App) -> Result<Vec<String>> {
         let exe = env::current_exe().context("failed to resolve current tayassu binary")?;
         let dir = Self::systemd_dir(app)?;
-        let (svc, tmr) = SystemdUnits::new(exe, self.interval_minutes).install_to(&dir)?;
+        let units = SystemdUnits::new(exe, self.interval_minutes);
+        if units.is_up_to_date_in(&dir) {
+            return Ok(Vec::new());
+        }
+        let (svc, tmr) = units.install_to(&dir)?;
+        SystemdUnits::reload_daemon_best_effort();
         Ok(vec![
             format!("installed {}", svc.display()),
             format!("installed {}", tmr.display()),

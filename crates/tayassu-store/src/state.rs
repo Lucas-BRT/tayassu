@@ -1,10 +1,10 @@
-use crate::atomic::{FileLock, write_atomic};
+use crate::atomic::{Persistable, StorageFormat};
 use crate::error::StoreError;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
-use tayassu_core::{AccountId, AccountStatus, ProviderKind};
+use tayassu_core::{AccountId, AccountStatus, ProviderKind, StatusLookup};
 
 /// Current schema version written to `state.json`.
 pub const STATE_SCHEMA_VERSION: u32 = 1;
@@ -40,6 +40,17 @@ impl Default for RuntimeState {
     }
 }
 
+impl Persistable for RuntimeState {
+    const FORMAT: StorageFormat = StorageFormat::Json;
+    const LOCK_FILE_NAME: &'static str = STATE_LOCK_FILE_NAME;
+}
+
+impl StatusLookup for RuntimeState {
+    fn status_for(&self, account_id: &AccountId) -> Option<&AccountStatus> {
+        self.statuses.status_for(account_id)
+    }
+}
+
 impl RuntimeState {
     /// Loads `state.json` from `path`, returning an empty state if the file does not exist.
     ///
@@ -47,17 +58,7 @@ impl RuntimeState {
     ///
     /// Returns [`StoreError::Io`] or [`StoreError::StateParse`] on read/parse failures.
     pub fn load(path: &Path) -> Result<Self, StoreError> {
-        if !path.exists() {
-            return Ok(Self::default());
-        }
-        let raw = fs::read_to_string(path).map_err(|source| StoreError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
-        serde_json::from_str(&raw).map_err(|source| StoreError::StateParse {
-            path: path.to_path_buf(),
-            source,
-        })
+        Self::load_file(path)
     }
 
     /// Atomically writes this runtime state to `path`.
@@ -66,8 +67,7 @@ impl RuntimeState {
     ///
     /// Returns [`StoreError::StateSerialize`] or [`StoreError::Io`].
     pub fn save_atomic(&self, path: &Path) -> Result<(), StoreError> {
-        let serialized = serde_json::to_vec_pretty(self)?;
-        write_atomic(path, &serialized)
+        self.save_file_atomic(path)
     }
 
     /// Acquires an exclusive OS file lock on `state.lock`, reloads `state.json`, applies `mutate`,
@@ -80,19 +80,13 @@ impl RuntimeState {
     where
         F: FnOnce(&mut Self) -> T,
     {
-        let _lock = FileLock::acquire(path.with_file_name(STATE_LOCK_FILE_NAME))?;
-        let mut state = Self::load(path)?;
-        let result = mutate(&mut state);
-        state.save_atomic(path)?;
-        Ok((state, result))
+        Self::update_file_locked(path, mutate)
     }
 
     /// Looks up the runtime status for `account_id`.
     #[must_use]
     pub fn status_for(&self, account_id: &AccountId) -> Option<&AccountStatus> {
-        self.statuses
-            .iter()
-            .find(|status| &status.account_id == account_id)
+        self.statuses.as_slice().status_for(account_id)
     }
 
     /// Returns a mutable reference to `account_id`'s status, creating an empty entry if absent.
@@ -109,6 +103,14 @@ impl RuntimeState {
         &mut self.statuses[last]
     }
 
+    /// Removes all runtime status and per-directory resume entries referencing `account_id`.
+    pub fn remove_account(&mut self, account_id: &AccountId) {
+        self.statuses
+            .retain(|status| &status.account_id != account_id);
+        self.last_account_by_cwd
+            .retain(|_, mapped_id| mapped_id != account_id);
+    }
+
     /// Records the last account used in `cwd` for `provider`.
     pub fn record_cwd_account(
         &mut self,
@@ -123,11 +125,19 @@ impl RuntimeState {
     /// Looks up the last account used in `cwd` for `provider`.
     #[must_use]
     pub fn last_cwd_account(&self, cwd: &Path, provider: ProviderKind) -> Option<&AccountId> {
-        let key = cwd_provider_key(cwd, provider);
-        self.last_account_by_cwd.get(&key)
+        let canonical = cwd_provider_key(cwd, provider);
+        self.last_account_by_cwd.get(&canonical).or_else(|| {
+            self.last_account_by_cwd
+                .get(&raw_cwd_provider_key(cwd, provider))
+        })
     }
 }
 
 fn cwd_provider_key(cwd: &Path, provider: ProviderKind) -> String {
+    let resolved = fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    raw_cwd_provider_key(&resolved, provider)
+}
+
+fn raw_cwd_provider_key(cwd: &Path, provider: ProviderKind) -> String {
     format!("{}::{}", cwd.display(), provider)
 }

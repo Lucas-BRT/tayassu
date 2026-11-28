@@ -608,6 +608,47 @@ impl Drop for TerminalGuard {
     }
 }
 
+fn sync_dashboard_state(
+    pending: &mut Option<std::sync::mpsc::Receiver<Result<String>>>,
+    runtime_state: &mut RuntimeState,
+    state_file: &std::path::Path,
+    last_seen_mtime: &mut Option<std::time::SystemTime>,
+    ui: &mut DashboardState,
+) {
+    if let Some(receiver) = pending.as_ref() {
+        match receiver.try_recv() {
+            Ok(result) => {
+                match RuntimeState::load(state_file) {
+                    Ok(updated) => {
+                        *runtime_state = updated;
+                        *last_seen_mtime = std::fs::metadata(state_file)
+                            .and_then(|m| m.modified())
+                            .ok();
+                        match result {
+                            Ok(summary) => ui.set_status(summary),
+                            Err(err) => ui.set_status(format!("Probe error: {err:#}")),
+                        }
+                    }
+                    Err(err) => ui.set_status(format!("State reload error: {err}")),
+                }
+                *pending = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                ui.set_status("Probe worker stopped unexpectedly");
+                *pending = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        }
+    } else if let Ok(mtime) = std::fs::metadata(state_file).and_then(|m| m.modified())
+        && *last_seen_mtime != Some(mtime)
+    {
+        if let Ok(updated) = RuntimeState::load(state_file) {
+            *runtime_state = updated;
+        }
+        *last_seen_mtime = Some(mtime);
+    }
+}
+
 /// Runs the interactive `tayassu dash` event loop.
 ///
 /// # Errors
@@ -631,32 +672,21 @@ where
     };
     let probe = std::sync::Arc::new(on_probe_all);
     let mut pending: Option<std::sync::mpsc::Receiver<Result<String>>> = None;
+    let mut last_seen_mtime = std::fs::metadata(state_file)
+        .and_then(|m| m.modified())
+        .ok();
 
     loop {
-        if let Some(receiver) = &pending {
-            match receiver.try_recv() {
-                Ok(result) => {
-                    match RuntimeState::load(state_file) {
-                        Ok(updated) => *runtime_state = updated,
-                        Err(err) => {
-                            ui.set_status(format!("State reload error: {err}"));
-                            pending = None;
-                            continue;
-                        }
-                    }
-                    match result {
-                        Ok(summary) => ui.set_status(summary),
-                        Err(err) => ui.set_status(format!("Probe error: {err:#}")),
-                    }
-                    pending = None;
-                }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    ui.set_status("Probe worker stopped unexpectedly");
-                    pending = None;
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => {}
-            }
+        if crate::session::RECEIVED_INT.load(std::sync::atomic::Ordering::SeqCst) {
+            break;
         }
+        sync_dashboard_state(
+            &mut pending,
+            runtime_state,
+            state_file,
+            &mut last_seen_mtime,
+            &mut ui,
+        );
         let now = Utc::now();
         if pending.is_some() {
             const SPINNER: &[char] = &['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
@@ -700,9 +730,16 @@ where
                     }
                 }
                 DashAction::ClearSelectedCooldowns => {
-                    if let Some(account) = ui.selected_visible_account(&visible) {
+                    if pending.is_some() {
+                        ui.set_status("Wait for probe to finish before clearing cooldowns");
+                    } else if let Some(account) = ui.selected_visible_account(&visible) {
                         match on_clear_cooldowns(runtime_state, &account.id) {
-                            Ok(summary) => ui.set_status(summary),
+                            Ok(summary) => {
+                                last_seen_mtime = std::fs::metadata(state_file)
+                                    .and_then(|m| m.modified())
+                                    .ok();
+                                ui.set_status(summary);
+                            }
                             Err(err) => ui.set_status(format!("Clear error: {err}")),
                         }
                     }
@@ -816,37 +853,16 @@ fn account_state(
     bucket: &ModelBucket,
     now: DateTime<Utc>,
 ) -> AccountState {
-    if !account.enabled {
-        return AccountState::Disabled;
+    match tayassu_core::AccountStatus::classify(account, status, bucket, now) {
+        tayassu_core::AccountHealth::Disabled => AccountState::Disabled,
+        tayassu_core::AccountHealth::AuthRequired => AccountState::AuthRequired,
+        tayassu_core::AccountHealth::ProbeError => AccountState::ProbeError,
+        tayassu_core::AccountHealth::Cooling(rem) => AccountState::Cooling(rem),
+        tayassu_core::AccountHealth::Exhausted => AccountState::Exhausted,
+        tayassu_core::AccountHealth::Partial => AccountState::Partial,
+        tayassu_core::AccountHealth::Unknown => AccountState::Unknown,
+        tayassu_core::AccountHealth::Ready => AccountState::Ready,
     }
-    if let Some(failure) = status.and_then(|st| st.last_probe_error.as_ref()) {
-        return if failure.is_authentication() {
-            AccountState::AuthRequired
-        } else {
-            AccountState::ProbeError
-        };
-    }
-    if let Some(cd) = status.and_then(|st| st.active_cooldown(bucket, now)) {
-        return AccountState::Cooling(cd.remaining(now));
-    }
-    if status.is_some_and(|st| !st.is_available(bucket, now)) {
-        return AccountState::Exhausted;
-    }
-    let has_sub_cooldown = status.is_some_and(|st| {
-        st.cooldowns.iter().any(|cd| cd.is_active(now))
-            || st.windows.iter().any(|window| window.is_exhausted_at(now))
-    });
-    if has_sub_cooldown {
-        return AccountState::Partial;
-    }
-    if status.is_none_or(|st| {
-        st.windows.iter().all(|window| {
-            window.remaining.is_none() || window.resets_at.is_some_and(|reset| reset <= now)
-        })
-    }) {
-        return AccountState::Unknown;
-    }
-    AccountState::Ready
 }
 
 fn account_state_cell(
@@ -855,35 +871,23 @@ fn account_state_cell(
     bucket: &ModelBucket,
     now: DateTime<Utc>,
 ) -> (String, Color) {
-    match account_state(account, status, bucket, now) {
-        AccountState::Disabled => ("DISABLED".to_owned(), Color::DarkGray),
-        AccountState::AuthRequired => ("AUTH".to_owned(), Color::Yellow),
-        AccountState::ProbeError => ("ERROR".to_owned(), Color::Red),
-        AccountState::Cooling(remaining) => (
-            format!(
-                "COOLDOWN ({})",
-                remaining.map_or_else(|| "0m".to_owned(), format_countdown)
-            ),
-            Color::Red,
-        ),
-        AccountState::Exhausted => ("EXHAUSTED".to_owned(), Color::Red),
-        AccountState::Partial => ("PARTIAL".to_owned(), Color::Yellow),
-        AccountState::Unknown => ("UNKNOWN".to_owned(), Color::Gray),
-        AccountState::Ready => ("READY".to_owned(), Color::Green),
-    }
+    let health = tayassu_core::AccountStatus::classify(account, status, bucket, now);
+    let color = match health {
+        tayassu_core::AccountHealth::Disabled => Color::DarkGray,
+        tayassu_core::AccountHealth::AuthRequired | tayassu_core::AccountHealth::Partial => {
+            Color::Yellow
+        }
+        tayassu_core::AccountHealth::ProbeError
+        | tayassu_core::AccountHealth::Cooling(_)
+        | tayassu_core::AccountHealth::Exhausted => Color::Red,
+        tayassu_core::AccountHealth::Unknown => Color::Gray,
+        tayassu_core::AccountHealth::Ready => Color::Green,
+    };
+    (health.dashboard_badge(), color)
 }
 
 fn model_visible(status: &AccountStatus, model: &ModelBucket) -> bool {
-    model
-        .as_str()
-        .split_once('/')
-        .is_none_or(|(provider, name)| {
-            name.ends_with(":free")
-                || name == "free"
-                || status.windows.iter().any(|window| {
-                    window.window_name == "auth" && window.bucket.as_str() == provider
-                })
-        })
+    status.is_model_visible(model)
 }
 
 fn model_scopes(status: &AccountStatus) -> Vec<ModelBucket> {

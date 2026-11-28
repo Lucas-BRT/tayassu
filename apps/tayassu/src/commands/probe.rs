@@ -31,22 +31,28 @@ impl Execute for Probe {
                         .config
                         .accounts
                         .iter()
-                        .filter(|account| account.provider == provider)
+                        .filter(|account| account.provider == provider && account.enabled)
                         .cloned()
                         .collect();
                     if matching.is_empty() {
-                        bail!("no accounts configured for provider '{provider}'");
+                        bail!("no enabled accounts configured for provider '{provider}'");
                     }
                     matching
                 } else {
                     bail!("account or provider '{raw}' not found");
                 }
             }
-            None => app.config.accounts.clone(),
+            None => app
+                .config
+                .accounts
+                .iter()
+                .filter(|account| account.enabled)
+                .cloned()
+                .collect(),
         };
 
         if targets.is_empty() {
-            writeln!(out, "No accounts configured to probe.")?;
+            writeln!(out, "No enabled accounts configured to probe.")?;
             return Ok(());
         }
 
