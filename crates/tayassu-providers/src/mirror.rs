@@ -65,6 +65,28 @@ pub fn skip_roots(profile_dir: &Path, real_home: &Path) -> Vec<PathBuf> {
     skip
 }
 
+/// Directories (relative to a profile's state root) scanned for mirror backups.
+const BACKUP_SCAN_DIRS: &[&str] = &["", ".config", ".local/share"];
+
+/// Lists entries moved aside as `*.tayassu-backup` inside a profile's state root.
+#[must_use]
+pub fn find_backups(state_root: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for dir in BACKUP_SCAN_DIRS {
+        let Ok(entries) = fs::read_dir(state_root.join(dir)) else {
+            continue;
+        };
+        found.extend(
+            entries
+                .flatten()
+                .filter(|entry| entry.file_name().to_string_lossy().ends_with(BACKUP_SUFFIX))
+                .map(|entry| entry.path()),
+        );
+    }
+    found.sort();
+    found
+}
+
 fn walk(real_home: &Path, rel: &Path, skip: &[PathBuf], out: &mut Vec<SharedLink>) {
     let Ok(entries) = fs::read_dir(real_home.join(rel)) else {
         return;
@@ -182,6 +204,7 @@ mod tests {
         assert_eq!(fs::read_to_string(link.join("token")).expect("token"), "t");
         let backup = root.join(format!(".local/share/ai-memory{BACKUP_SUFFIX}/logs/x"));
         assert_eq!(fs::read_to_string(backup).expect("backup"), "log");
+        assert_eq!(find_backups(&root).len(), 1);
         assert!(
             root.join(".gemini").symlink_metadata().is_err(),
             "owned root linked"

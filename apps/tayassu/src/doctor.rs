@@ -120,6 +120,17 @@ impl DoctorReport {
                 continue;
             }
 
+            for backup in tayassu_providers::mirror::find_backups(&state_root) {
+                report.push(
+                    CheckLevel::Warn,
+                    &subject,
+                    format!(
+                        "mirror moved an existing entry aside: {}; merge or delete it",
+                        backup.display()
+                    ),
+                );
+            }
+
             check_credential_permissions(&state_root, &subject, &mut report);
         }
 
