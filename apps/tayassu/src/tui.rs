@@ -177,6 +177,8 @@ pub enum DashAction {
     None,
     /// Probe all configured accounts and refresh runtime state.
     ProbeAll,
+    /// Cycle the provider filter.
+    NextProvider,
     /// Clear active cooldowns on the currently selected account.
     ClearSelectedCooldowns,
     /// Exit the dashboard cleanly.
@@ -190,6 +192,7 @@ pub struct DashboardState {
     status_message: String,
     sort_mode: SortMode,
     filter_mode: FilterMode,
+    provider_filter: Option<tayassu_core::ProviderKind>,
     detail_scroll: u16,
     show_models: bool,
     scope_index: usize,
@@ -203,6 +206,7 @@ impl Default for DashboardState {
             status_message: "Ready".to_owned(),
             sort_mode: SortMode::Configured,
             filter_mode: FilterMode::All,
+            provider_filter: None,
             detail_scroll: 0,
             show_models: false,
             scope_index: 0,
@@ -228,6 +232,10 @@ impl DashboardState {
         let default_bucket = ModelBucket::default_bucket();
         let mut visible: Vec<&AccountConfig> = accounts
             .iter()
+            .filter(|account| {
+                self.provider_filter
+                    .is_none_or(|kind| account.provider == kind)
+            })
             .filter(|account| {
                 let status = statuses.iter().find(|st| st.account_id == account.id);
                 self.filter_mode
@@ -353,6 +361,7 @@ impl DashboardState {
                 self.detail_scroll = 0;
                 DashAction::None
             }
+            KeyCode::Char('p') => DashAction::NextProvider,
             KeyCode::Char('r') => DashAction::ProbeAll,
             KeyCode::Char('c') => DashAction::ClearSelectedCooldowns,
             KeyCode::Char('s') => {
@@ -486,7 +495,8 @@ impl DashboardState {
         ];
 
         let title = format!(
-            " Accounts [sort: {} | filter: {}] ",
+            " Accounts [provider: {} | sort: {} | filter: {}] ",
+            self.provider_filter.map_or("all", |kind| kind.as_str()),
             self.sort_mode.label(),
             self.filter_mode.label()
         );
@@ -515,7 +525,7 @@ impl DashboardState {
                     .fg(Color::Cyan)
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::raw("account  "),
+            Span::raw("account  p provider  "),
             Span::styled(
                 "PgUp/PgDn ",
                 Style::default()
@@ -714,6 +724,20 @@ where
         {
             match ui.handle_key(key.code, key.modifiers, visible.len()) {
                 DashAction::None => {}
+                DashAction::NextProvider => {
+                    let mut providers: Vec<_> =
+                        accounts.iter().map(|account| account.provider).collect();
+                    providers.sort_unstable_by_key(|kind| kind.as_str());
+                    providers.dedup();
+                    let next = providers
+                        .iter()
+                        .position(|kind| Some(*kind) == ui.provider_filter)
+                        .map_or(0, |index| index + 1);
+                    ui.provider_filter = providers.get(next).copied();
+                    ui.selected = 0;
+                    ui.detail_scroll = 0;
+                    ui.scope_index = 0;
+                }
                 DashAction::Quit => break,
                 DashAction::ProbeAll => {
                     if pending.is_some() {
