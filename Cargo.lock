@@ -1900,8 +1900,13 @@ dependencies = [
  "chrono",
  "proptest",
  "serde",
+ "tayassu-macros",
  "thiserror 2.0.21",
 ]
+
+[[package]]
+name = "tayassu-macros"
+version = "0.4.0"
 
 [[package]]
 name = "tayassu-providers"

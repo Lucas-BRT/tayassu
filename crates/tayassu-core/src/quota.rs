@@ -1,7 +1,8 @@
-use crate::account::{AccountId, DEFAULT_MODEL_BUCKET, ModelBucket};
+use crate::account::{AccountConfig, AccountId, DEFAULT_MODEL_BUCKET, ModelBucket};
 use crate::error::CoreError;
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fmt;
 
 /// Minimum remaining quota percentage.
@@ -12,6 +13,25 @@ pub const MAX_REMAINING_PERCENT: u8 = 100;
 
 /// Default fallback cooldown duration (5 hours) when a CLI omits an explicit reset timestamp.
 pub const DEFAULT_FALLBACK_COOLDOWN_SECS: i64 = 5 * 60 * 60;
+
+/// Seconds per minute used for human-readable countdown formatting.
+const SECS_PER_MINUTE: i64 = 60;
+
+/// Minutes per hour used for human-readable countdown formatting.
+const MINUTES_PER_HOUR: i64 = 60;
+
+/// Formats a positive duration into a compact `XhYYm` or `Ym` countdown.
+#[must_use]
+pub fn format_countdown(delta: TimeDelta) -> String {
+    let total_minutes = (delta.num_seconds() + SECS_PER_MINUTE - 1) / SECS_PER_MINUTE;
+    let hours = total_minutes / MINUTES_PER_HOUR;
+    let minutes = total_minutes % MINUTES_PER_HOUR;
+    if hours > 0 {
+        format!("{hours}h{minutes:02}m")
+    } else {
+        format!("{minutes}m")
+    }
+}
 
 /// Percentage of quota remaining in a window (`0..=100`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -85,6 +105,61 @@ impl WindowState {
             Self::Stale => "stale",
             Self::Reset => "reset",
             Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// Derived overall availability and health classification for one account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccountHealth {
+    /// Account is paused from automatic routing.
+    Disabled,
+    /// Last probe reported missing or expired authentication.
+    AuthRequired,
+    /// Private keyring is locked or uninitialized.
+    Locked,
+    /// Last probe failed for a non-authentication reason.
+    ProbeError,
+    /// Requested model bucket is currently under an active cooldown.
+    Cooling(Option<TimeDelta>),
+    /// Requested model bucket has an exhausted quota window.
+    Exhausted,
+    /// Default bucket is available, but another sub-model bucket is cooling/exhausted.
+    Partial,
+    /// No measured quota window is currently active.
+    Unknown,
+    /// Account is probed, healthy, and has measured quota remaining.
+    Ready,
+}
+
+impl AccountHealth {
+    /// Compact uppercase badge used in CLI tables (`tayassu ls`).
+    ///
+    /// `Unknown` and `Partial` render as `READY` in the CLI table because login verification
+    /// and per-bucket quota breakdowns have dedicated columns.
+    #[must_use]
+    pub fn table_badge(self) -> String {
+        match self {
+            Self::Disabled => "DISABLED".to_owned(),
+            Self::AuthRequired => "AUTH".to_owned(),
+            Self::Locked => "LOCKED".to_owned(),
+            Self::ProbeError => "ERROR".to_owned(),
+            Self::Cooling(remaining) => {
+                let rem = remaining.map_or_else(|| "0m".to_owned(), format_countdown);
+                format!("COOLDOWN ({rem})")
+            }
+            Self::Exhausted => "EXHAUSTED".to_owned(),
+            Self::Partial | Self::Unknown | Self::Ready => "READY".to_owned(),
+        }
+    }
+
+    /// Detailed uppercase badge used in the TUI dashboard (`tayassu dash`).
+    #[must_use]
+    pub fn dashboard_badge(self) -> String {
+        match self {
+            Self::Partial => "PARTIAL".to_owned(),
+            Self::Unknown => "UNKNOWN".to_owned(),
+            other => other.table_badge(),
         }
     }
 }
@@ -243,6 +318,24 @@ pub struct KeyBudget {
     pub reset_interval: Option<String>,
 }
 
+/// Lookup abstraction over account runtime statuses.
+pub trait StatusLookup {
+    /// Looks up the runtime status for `account_id`, if recorded.
+    fn status_for(&self, account_id: &AccountId) -> Option<&AccountStatus>;
+}
+
+impl StatusLookup for [AccountStatus] {
+    fn status_for(&self, account_id: &AccountId) -> Option<&AccountStatus> {
+        self.iter().find(|status| &status.account_id == account_id)
+    }
+}
+
+impl StatusLookup for Vec<AccountStatus> {
+    fn status_for(&self, account_id: &AccountId) -> Option<&AccountStatus> {
+        self.as_slice().status_for(account_id)
+    }
+}
+
 /// Mutable runtime state tracked locally for one account.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountStatus {
@@ -254,8 +347,8 @@ pub struct AccountStatus {
     #[serde(default)]
     pub windows: Vec<QuotaWindow>,
     /// Discovered model IDs and the integration quota bucket that applies to each.
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub model_buckets: std::collections::BTreeMap<ModelBucket, ModelBucket>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub model_buckets: BTreeMap<ModelBucket, ModelBucket>,
     /// `OpenRouter` key budget, when provided by the current probe.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_budget: Option<KeyBudget>,
@@ -272,6 +365,19 @@ pub struct AccountStatus {
     /// whose `tayassu` process was killed without running its destructors.
     #[serde(default)]
     pub session_pids: Vec<u32>,
+    /// Optional OS process start-time tokens keyed by PID to detect PID recycling.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub session_tokens: BTreeMap<u32, u64>,
+}
+
+fn bucket_covers(
+    model_buckets: &BTreeMap<ModelBucket, ModelBucket>,
+    scope: &ModelBucket,
+    target: &ModelBucket,
+) -> bool {
+    scope == target
+        || scope.as_str() == DEFAULT_MODEL_BUCKET
+        || model_buckets.get(target) == Some(scope)
 }
 
 impl AccountStatus {
@@ -282,19 +388,102 @@ impl AccountStatus {
             account_id,
             last_probed_at: None,
             windows: Vec::new(),
-            model_buckets: std::collections::BTreeMap::new(),
+            model_buckets: BTreeMap::new(),
             key_budget: None,
             cooldowns: Vec::new(),
             last_probe_error: None,
             active_sessions: 0,
             session_pids: Vec::new(),
+            session_tokens: BTreeMap::new(),
         }
+    }
+
+    /// Classifies overall account health for `bucket` at `now`.
+    #[must_use]
+    pub fn classify(
+        account: &AccountConfig,
+        status: Option<&Self>,
+        bucket: &ModelBucket,
+        now: DateTime<Utc>,
+    ) -> AccountHealth {
+        if !account.enabled {
+            return AccountHealth::Disabled;
+        }
+        if let Some(failure) = status.and_then(|st| st.last_probe_error.as_ref()) {
+            return if failure.is_authentication() {
+                AccountHealth::AuthRequired
+            } else if failure.is_locked() {
+                AccountHealth::Locked
+            } else {
+                AccountHealth::ProbeError
+            };
+        }
+        if let Some(cd) = status.and_then(|st| st.active_cooldown(bucket, now)) {
+            return AccountHealth::Cooling(cd.remaining(now));
+        }
+        if status.is_some_and(|st| !st.is_available(bucket, now)) {
+            return AccountHealth::Exhausted;
+        }
+        let has_sub_cooldown = status.is_some_and(|st| {
+            st.cooldowns.iter().any(|cd| cd.is_active(now))
+                || st.windows.iter().any(|window| window.is_exhausted_at(now))
+        });
+        if has_sub_cooldown {
+            return AccountHealth::Partial;
+        }
+        if status.is_none_or(|st| {
+            st.windows.iter().all(|window| {
+                window.remaining.is_none() || window.resets_at.is_some_and(|reset| reset <= now)
+            })
+        }) {
+            return AccountHealth::Unknown;
+        }
+        AccountHealth::Ready
+    }
+
+    /// Returns the compact login verification label (`required`, `locked`, `ok`, `unverified`).
+    #[must_use]
+    pub fn login_label(status: Option<&Self>) -> &'static str {
+        match status {
+            Some(st) if st.needs_login() => "required",
+            Some(st)
+                if st
+                    .last_probe_error
+                    .as_ref()
+                    .is_some_and(ProbeFailure::is_locked) =>
+            {
+                "locked"
+            }
+            Some(st) if st.last_probe_error.is_none() && st.last_probed_at.is_some() => "ok",
+            _ => "unverified",
+        }
+    }
+
+    /// Returns whether `model` belongs to an authenticated integration or is a free-tier model.
+    #[must_use]
+    pub fn is_model_visible(&self, model: &ModelBucket) -> bool {
+        if model.is_free_variant() {
+            return true;
+        }
+        model.as_str().split_once('/').is_none_or(|(provider, _)| {
+            self.windows
+                .iter()
+                .any(|window| window.window_name == "auth" && window.bucket.as_str() == provider)
+        })
     }
 
     /// Registers a live session owned by process `pid`.
     pub fn add_session(&mut self, pid: u32) {
+        self.add_session_with_token(pid, None);
+    }
+
+    /// Registers a live session owned by process `pid` with an optional start-time `token`.
+    pub fn add_session_with_token(&mut self, pid: u32, token: Option<u64>) {
         if !self.session_pids.contains(&pid) {
             self.session_pids.push(pid);
+        }
+        if let Some(token) = token {
+            self.session_tokens.insert(pid, token);
         }
         self.sync_session_count();
     }
@@ -302,6 +491,7 @@ impl AccountStatus {
     /// Unregisters the session owned by process `pid`.
     pub fn remove_session(&mut self, pid: u32) {
         self.session_pids.retain(|&owner| owner != pid);
+        self.session_tokens.remove(&pid);
         self.sync_session_count();
     }
 
@@ -319,7 +509,42 @@ impl AccountStatus {
     /// Drops sessions whose owning process is gone and resyncs the counter.
     pub fn prune_sessions(&mut self, is_alive: impl Fn(u32) -> bool) {
         self.session_pids.retain(|&pid| is_alive(pid));
+        self.session_tokens
+            .retain(|pid, _| self.session_pids.contains(pid));
         self.sync_session_count();
+    }
+
+    /// Checks whether any recorded session is dead or had its PID recycled.
+    #[must_use]
+    pub fn sessions_stale_with(&self, process_token: impl Fn(u32) -> Option<u64>) -> bool {
+        let live = self
+            .session_pids
+            .iter()
+            .filter(|&&pid| self.pid_matches_token(pid, &process_token))
+            .count();
+        u32::try_from(live) != Ok(self.active_sessions)
+    }
+
+    /// Drops sessions whose owning process exited or whose PID was recycled.
+    pub fn prune_sessions_with(&mut self, process_token: impl Fn(u32) -> Option<u64>) {
+        let tokens = &self.session_tokens;
+        self.session_pids.retain(|&pid| match process_token(pid) {
+            None => false,
+            Some(actual) => tokens.get(&pid).is_none_or(|&expected| actual == expected),
+        });
+        self.session_tokens
+            .retain(|pid, _| self.session_pids.contains(pid));
+        self.sync_session_count();
+    }
+
+    fn pid_matches_token(&self, pid: u32, process_token: &impl Fn(u32) -> Option<u64>) -> bool {
+        match process_token(pid) {
+            None => false,
+            Some(actual) => self
+                .session_tokens
+                .get(&pid)
+                .is_none_or(|&expected| actual == expected),
+        }
     }
 
     fn sync_session_count(&mut self) {
@@ -351,9 +576,7 @@ impl AccountStatus {
     }
 
     fn covers(&self, scope: &ModelBucket, target: &ModelBucket) -> bool {
-        scope == target
-            || scope.as_str() == DEFAULT_MODEL_BUCKET
-            || self.model_buckets.get(target) == Some(scope)
+        bucket_covers(&self.model_buckets, scope, target)
     }
 
     /// Returns the active cooldown blocking `bucket` (or the default bucket) at `now`.
@@ -511,15 +734,15 @@ impl AccountStatus {
 
     /// Removes passively detected cooldowns contradicted by fresh windows that still show quota.
     pub fn clear_contradicted_passive_cooldowns(&mut self) {
-        let default_bucket = ModelBucket::default_bucket();
         let windows = &self.windows;
+        let model_buckets = &self.model_buckets;
         self.cooldowns.retain(|entry| {
             if !entry.reason.starts_with(PASSIVE_COOLDOWN_REASON_PREFIX) {
                 return true;
             }
             let covering = windows
                 .iter()
-                .filter(|window| window.bucket == entry.bucket || window.bucket == default_bucket)
+                .filter(|window| bucket_covers(model_buckets, &window.bucket, &entry.bucket))
                 .filter_map(|window| window.remaining);
             // Keep the cooldown unless every covering window reports quota left.
             let mut seen = false;

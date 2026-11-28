@@ -1,11 +1,14 @@
 use crate::account::{AccountConfig, ModelBucket, ProviderKind};
 use crate::error::CoreError;
-use crate::quota::AccountStatus;
+use crate::quota::{AccountStatus, StatusLookup};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
 use std::fmt;
 use std::str::FromStr;
+
+/// Claude Code model families eligible for explicit `--model` selection under `--require-quota`.
+const CLAUDE_MODEL_FAMILIES: &[&str] = &["sonnet", "opus", "haiku"];
 
 /// Strategy used by [`AccountRouter`] to rank available accounts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -193,13 +196,41 @@ impl AccountRouter {
             && provider == ProviderKind::Claude
             && requested == &ModelBucket::default_bucket()
             && let Some(status) = status
-            && status
+        {
+            let family_windows: Vec<_> = status
                 .windows
                 .iter()
-                .any(|window| window.remaining.is_some() && window.bucket != *requested)
-        {
-            // A family-specific limit requires an explicit model to avoid running the wrong family.
-            return None;
+                .filter(|window| window.remaining.is_some() && window.bucket != *requested)
+                .collect();
+            if !family_windows.is_empty() {
+                let all_families_available = family_windows
+                    .iter()
+                    .all(|window| status.is_available(&window.bucket, now));
+                if all_families_available && self.accepts(Some(status), requested, now) {
+                    return Some(requested.clone());
+                }
+                return CLAUDE_MODEL_FAMILIES
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(rank, name)| {
+                        let candidate = name.parse::<ModelBucket>().ok()?;
+                        let has_family_measurement = status.windows.iter().any(|window| {
+                            window.remaining.is_some()
+                                && window.bucket == candidate
+                                && window.resets_at.is_none_or(|reset| reset > now)
+                        });
+                        (has_family_measurement && self.accepts(Some(status), &candidate, now))
+                            .then(|| {
+                                (
+                                    status.lowest_remaining_percent(&candidate, now),
+                                    Reverse(rank),
+                                    candidate,
+                                )
+                            })
+                    })
+                    .max_by_key(|(pct, rank, _)| (*pct, *rank))
+                    .map(|(_, _, candidate)| candidate);
+            }
         }
         self.accepts(status, requested, now)
             .then(|| requested.clone())
@@ -223,9 +254,7 @@ impl AccountRouter {
             .iter()
             .filter(|account| account.enabled && account.provider == provider)
             .filter_map(|account| {
-                let status = statuses
-                    .iter()
-                    .find(|status| status.account_id == account.id);
+                let status = statuses.status_for(&account.id);
                 let resolved = self.resolve_bucket(provider, status, bucket, now)?;
                 Some((account, status, resolved))
             })
@@ -293,9 +322,7 @@ impl AccountRouter {
                 self.select(accounts, statuses, target.provider, &target.bucket, now)
                 && let Some(bucket) = self.resolve_bucket(
                     target.provider,
-                    statuses
-                        .iter()
-                        .find(|status| status.account_id == account.id),
+                    statuses.status_for(&account.id),
                     &target.bucket,
                     now,
                 )

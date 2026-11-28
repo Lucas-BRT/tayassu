@@ -67,6 +67,17 @@ pub enum CoreError {
         id: AccountId,
     },
 
+    /// Explicit account belongs to a different provider than the one requested.
+    #[error("account '{id}' belongs to {actual}, not {expected}")]
+    ProviderMismatch {
+        /// Selected account identifier.
+        id: AccountId,
+        /// Provider configured on the account.
+        actual: ProviderKind,
+        /// Provider requested by the caller.
+        expected: ProviderKind,
+    },
+
     /// Fallback target string failed parsing (`<provider>` or `<provider>:<bucket>`).
     #[error("invalid fallback target '{value}': {reason}")]
     InvalidFallbackTarget {

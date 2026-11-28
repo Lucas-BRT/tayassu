@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 chrono.workspace = true
 serde.workspace = true
+tayassu-macros.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
