@@ -1184,7 +1184,7 @@ mod tests {
     }
 
     #[test]
-    fn dashboard_keeps_full_quota_text_and_counts_partial_accounts() {
+    fn dashboard_keeps_full_quota_text_for_exhausted_agy_accounts() {
         let now = Utc::now();
         let account =
             AccountConfig::new("agy-host".parse().expect("id"), ProviderKind::Agy, "Host");
@@ -1227,8 +1227,9 @@ mod tests {
         assert!(rendered.contains("claude:50%(1h30m)"), "{rendered}");
         assert!(rendered.contains("gemini:31%(1h30m)"), "{rendered}");
         assert!(rendered.contains("0 ready"));
-        assert!(rendered.contains("1 partial"));
-        assert!(rendered.contains("0 unavailable"));
+        assert!(rendered.contains("0 partial"));
+        assert!(rendered.contains("1 unavailable"));
+        assert!(rendered.contains("EXHAUSTED"));
         assert!(!rendered.contains("Press 'r' to probe accounts"));
 
         let backend = TestBackend::new(NARROW_TEST_TERM_WIDTH, TEST_TERM_HEIGHT);

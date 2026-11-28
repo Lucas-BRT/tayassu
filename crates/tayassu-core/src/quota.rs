@@ -400,7 +400,16 @@ impl AccountStatus {
         if let Some(cd) = status.and_then(|st| st.active_cooldown(bucket, now)) {
             return AccountHealth::Cooling(cd.remaining(now));
         }
-        if status.is_some_and(|st| !st.is_available(bucket, now)) {
+        if status.is_some_and(|st| {
+            !st.is_available(bucket, now)
+                || (account.provider == crate::ProviderKind::Agy
+                    && bucket == &ModelBucket::default_bucket()
+                    && ["claude", "gemini"].into_iter().all(|family| {
+                        family
+                            .parse::<ModelBucket>()
+                            .is_ok_and(|family| !st.is_available(&family, now))
+                    }))
+        }) {
             return AccountHealth::Exhausted;
         }
         let has_sub_cooldown = status.is_some_and(|st| {
