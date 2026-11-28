@@ -137,6 +137,9 @@ impl App {
 
             let adapter = AdapterRegistry.adapter_for(account.provider);
             let env_profile = self.prepare_profile_for_run(&account)?;
+            if !failed_accounts.is_empty() {
+                let _ = writeln!(io::stderr(), "tayassu: failing over to '{}'", account.id);
+            }
 
             let provider = account.provider;
             let id_for_cwd = account.id.clone();
@@ -175,13 +178,12 @@ impl App {
             if let Some(cooldown) = rate_limit_hit {
                 self.record_rate_limit(&account.id, cooldown)?;
 
-                if req.failover && attempt < max_attempts && reason != SelectionReason::Resume {
+                if req.failover
+                    && attempt < max_attempts
+                    && !matches!(reason, SelectionReason::Forced | SelectionReason::Resume)
+                {
                     drop(session_guard);
                     failed_accounts.push((account.id.clone(), exit_code));
-                    let _ = writeln!(
-                        io::stderr(),
-                        "tayassu: failing over to next available account..."
-                    );
                     continue;
                 }
             }
