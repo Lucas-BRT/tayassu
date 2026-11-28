@@ -798,7 +798,9 @@ impl ProviderAdapter for AgyAdapter {
             let resets_at = columns
                 .get(3)
                 .map(|raw_ts| Self::parse_reset_timestamp(raw_ts))
-                .transpose()?;
+                .transpose()?
+                // Agy uses the Unix epoch when the quota window has not started.
+                .filter(|reset| *reset > DateTime::<Utc>::UNIX_EPOCH);
 
             if remaining.is_exhausted()
                 && let Some(reset_instant) = resets_at
