@@ -84,11 +84,48 @@ impl std::fmt::Display for SelectionReason {
 }
 
 impl App {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Keep the launch and retry lifecycle together"
+    )]
     pub(crate) fn run_agent(&mut self, req: &RunRequest, out: &mut impl Write) -> Result<()> {
         let cwd = env::current_dir().context("failed to resolve current directory")?;
         let project_cfg = ProjectConfig::discover(&cwd)
             .context("failed to load .tayassu.toml")?
             .map(|(_, cfg)| cfg);
+
+        let provider = ProviderKind::Opencode;
+        if req.provider == Some(provider)
+            && req.account.is_none()
+            && req.chain.is_none()
+            && !req.require_quota
+            && !self
+                .config
+                .accounts
+                .iter()
+                .any(|account| account.provider == provider)
+        {
+            let executable = tayassu_providers::HostDiscovery
+                .resolve_executable(
+                    provider.default_binary(),
+                    &self.paths.home_dir,
+                    env::var_os("PATH").as_deref(),
+                )
+                .context("OpenCode executable not found")?;
+            if req.dry_run {
+                writeln!(out, "selection: native OpenCode configuration")?;
+                writeln!(out, "executable: {}", executable.display())?;
+                return Ok(());
+            }
+            let status = process::Command::new(executable)
+                .args(&req.args)
+                .status()
+                .context("failed to launch OpenCode")?;
+            if !status.success() {
+                process::exit(status.code().unwrap_or(SIGNAL_FALLBACK_EXIT_CODE));
+            }
+            return Ok(());
+        }
 
         let effective_policy = req
             .policy
