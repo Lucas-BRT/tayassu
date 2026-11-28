@@ -236,6 +236,9 @@ pub struct AccountConfig {
     /// Relative paths under `$HOME` to symlink into a fake-HOME profile (appended to provider defaults).
     #[serde(default)]
     pub shared_home_links: Vec<String>,
+    /// Mirror the real `$HOME` into a fake-HOME profile (except harness-owned roots).
+    #[serde(default = "default_enabled")]
+    pub mirror_home: bool,
 }
 
 const fn default_priority() -> u8 {
@@ -259,6 +262,7 @@ impl AccountConfig {
             binary_override: None,
             enabled: true,
             shared_home_links: Vec::new(),
+            mirror_home: true,
         }
     }
 
