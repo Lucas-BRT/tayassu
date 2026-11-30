@@ -1,0 +1,24 @@
+╭ toly > Session ended ────────────────────────────────────────────────────────╮
+│                                                                              │
+│    claude stopped at a usage limit                           ▄▟█▄█▟▄         │
+│    42m 10s                                                  ▟██▜█████        │
+│                                                             █▀▄██████        │
+│                                                             ▝▀▀█▀█▀▀▘        │
+│                                                                              │
+│    ACCOUNTS USED   claude-work                                               │
+│    QUOTA NOW       claude-work  checking...                                  │
+│    COOLDOWN        claude-work  resets in 4h59m                              │
+│                                                                              │
+│    No other account could take over.                                         │
+│    Nothing else was started.                                                 │
+│    claude-home (claude:default): cooling down for 1h02m; claude-lab          │
+│    (claude:default): authentication required; inspect with `toly ls          │
+│    claude` and `toly doctor`                                                 │
+│                                                                              │
+│    > Back to home                                                            │
+│      Run claude again                                                        │
+│      View cooldown                                                           │
+│                                                                              │
+│──────────────────────────────────────────────────────────────────────────────│
+│ up/down choose  enter confirm  esc home                                      │
+╰──────────────────────────────────────────────────────────────────────────────╯

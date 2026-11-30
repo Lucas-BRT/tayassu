@@ -8,7 +8,7 @@ use crossterm::terminal::{
 };
 use crossterm::{execute, queue};
 use ratatui::Terminal;
-use ratatui::backend::CrosstermBackend;
+use ratatui::backend::{Backend, CrosstermBackend};
 use std::io::{self, Stdout, Write};
 use std::panic;
 use std::sync::Once;
@@ -92,37 +92,47 @@ impl Device for Tty {
 }
 
 /// Holds a device and gives it back on drop, which also covers errors and panics.
-struct Held<D: Device>(D);
+struct Held<D: Device> {
+    device: D,
+    taken: bool,
+}
 
 impl<D: Device> Held<D> {
     fn new(device: D) -> Result<Self> {
         device.take()?;
-        Ok(Self(device))
+        Ok(Self {
+            device,
+            taken: true,
+        })
     }
 
-    /// Gives the device back while `task` runs.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "used by delivery 6 of the plan")
-    )]
-    fn lend<T>(&self, task: impl FnOnce() -> T) -> Result<T> {
-        self.0.give();
-        let output = task();
-        self.0.take()?;
-        Ok(output)
+    /// Gives the device back until [`Self::reclaim`], if it is held.
+    fn release(&mut self) {
+        if std::mem::take(&mut self.taken) {
+            self.device.give();
+        }
+    }
+
+    /// Takes a released device again; whether it had been released.
+    fn reclaim(&mut self) -> Result<bool> {
+        if self.taken {
+            return Ok(false);
+        }
+        self.device.take()?;
+        self.taken = true;
+        Ok(true)
     }
 }
 
 impl<D: Device> Drop for Held<D> {
     fn drop(&mut self) {
-        self.0.give();
+        self.release();
     }
 }
 
 /// The interface's hold on the terminal.
 pub(super) struct TerminalGuard {
     pub(super) terminal: Terminal<CrosstermBackend<Stdout>>,
-    #[expect(dead_code, reason = "dropping it restores the terminal")]
     held: Held<Tty>,
 }
 
@@ -135,15 +145,23 @@ impl TerminalGuard {
         Ok(Self { terminal, held })
     }
 
-    /// Hands the terminal to `task`, for example an agent, then takes it back and redraws
-    /// from scratch.
-    #[expect(dead_code, reason = "used by delivery 6 of the plan")]
-    pub(super) fn suspend<T>(&mut self, task: impl FnOnce() -> T) -> Result<T> {
-        let output = self.held.lend(task)?;
-        self.terminal
-            .clear()
-            .context("failed to redraw the terminal")?;
-        Ok(output)
+    /// Hands the terminal back to the shell screen, for example for an agent.
+    pub(super) fn release(&mut self) {
+        self.held.release();
+    }
+
+    /// Takes a released terminal again and redraws it from scratch.
+    pub(super) fn reclaim(&mut self) -> Result<()> {
+        if self.held.reclaim()? {
+            // `Terminal::clear` asks the terminal where its cursor is and fails when no
+            // answer comes. Clearing the screen and forgetting the last frame is enough.
+            self.terminal
+                .backend_mut()
+                .clear()
+                .context("failed to redraw the terminal")?;
+            self.terminal.swap_buffers();
+        }
+        Ok(())
     }
 }
 
@@ -203,12 +221,24 @@ mod tests {
     }
 
     #[test]
-    fn lending_gives_the_terminal_back_and_takes_it_again() {
+    fn a_released_terminal_is_given_back_once_and_can_be_taken_again() {
         let recorder = Recorder::default();
-        let held = Held::new(&recorder).expect("take");
-        let during = held.lend(|| recorder.0.borrow().clone()).expect("lend");
-        assert_eq!(during, ["take", "give"]);
-        assert_eq!(*recorder.0.borrow(), ["take", "give", "take"]);
+        {
+            let mut held = Held::new(&recorder).expect("take");
+            held.release();
+            held.release();
+            assert_eq!(*recorder.0.borrow(), ["take", "give"]);
+            assert!(held.reclaim().expect("reclaim"));
+            assert!(!held.reclaim().expect("already held"));
+        }
+        assert_eq!(*recorder.0.borrow(), ["take", "give", "take", "give"]);
+    }
+
+    #[test]
+    fn dropping_a_released_terminal_does_not_give_it_back_again() {
+        let recorder = Recorder::default();
+        Held::new(&recorder).expect("take").release();
+        assert_eq!(*recorder.0.borrow(), ["take", "give"]);
     }
 
     #[test]

@@ -58,6 +58,11 @@ impl AgentExit {
         Self { code }
     }
 
+    /// The exit code.
+    pub const fn code(self) -> i32 {
+        self.code
+    }
+
     /// Ends the CLI with the agent's status if it failed; destructors do not run.
     pub fn exit_process_if_failed(self) {
         if self != Self::SUCCESS {

@@ -27,6 +27,7 @@ const MAX_FAILOVER_ATTEMPTS: usize = 2;
 /// CLI flags indicating the user is resuming an existing conversation in the current directory.
 const RESUME_FLAGS: &[&str] = &["-c", "--continue", "-r", "--resume", "--conversation"];
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct RunRequest {
     pub(super) account: Option<AccountId>,
     pub(super) provider: Option<ProviderKind>,

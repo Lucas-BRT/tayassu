@@ -2,6 +2,7 @@
 
 mod accounts;
 mod home;
+mod launch;
 mod probe;
 mod quota;
 mod run;
@@ -13,7 +14,7 @@ mod tests;
 mod theme;
 mod view;
 
-pub(crate) use home::Departure;
+pub(crate) use probe::ProbeJob;
 pub(crate) use run::{Host, Surroundings, UiOptions, run};
 
 /// Poll interval in milliseconds for live cooldown countdown ticks in the TUI.

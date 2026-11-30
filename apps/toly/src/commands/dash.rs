@@ -2,9 +2,11 @@ use crate::agents::AgentRoute;
 use crate::app::{App, Execute};
 use crate::commands::account_ops;
 use crate::commands::login::Login;
-use crate::observer::Unattended;
+use crate::observer::RunObserver;
 use crate::probing::probe_accounts;
-use crate::tui::{self, Departure};
+use crate::routing::RunRequest;
+use crate::spawn::AgentExit;
+use crate::tui;
 use crate::update_notifier::UpdateNotifier;
 use anyhow::{Context, Result};
 use std::env;
@@ -67,11 +69,51 @@ impl tui::Host for DashHost<'_> {
         account_ops::set_enabled(self.app, account, enabled, &mut io::sink())
     }
 
+    fn run_agent(
+        &mut self,
+        request: &RunRequest,
+        observer: &mut dyn RunObserver,
+    ) -> Result<AgentExit> {
+        // The interface may have probed since the state was loaded.
+        self.reload_state()?;
+        self.app.run_agent(request, observer, &mut io::stdout())
+    }
+
+    fn login(&mut self, account: &AccountId) -> Result<()> {
+        self.reload_state()?;
+        let account = self.app.account(account)?.clone();
+        Login::run(self.app, &account, &mut io::stdout())
+    }
+
+    fn probe_job(&self, only: Option<&AccountId>) -> tui::ProbeJob {
+        let configured = self.app.config.accounts.clone();
+        let targets: Vec<AccountConfig> = configured
+            .iter()
+            .filter(|account| only.is_none_or(|id| &account.id == id))
+            .cloned()
+            .collect();
+        let paths = self.app.paths.clone();
+        Box::new(move |state, on_result| {
+            let (ok_count, err_count) =
+                probe_accounts(&targets, &configured, &paths, state, false, None, on_result)?;
+            Ok(format!("Probe complete: {ok_count} ok, {err_count} failed"))
+        })
+    }
+
     fn profile_of(&self, account: &AccountConfig) -> String {
         let environment = AdapterRegistry
             .adapter_for(account.provider)
             .build_environment(account, &self.app.paths.profiles_dir);
         from_home(self.app, &environment.profile_dir)
+    }
+}
+
+impl DashHost<'_> {
+    fn reload_state(&mut self) -> Result<()> {
+        let file = &self.app.paths.state_file;
+        self.app.state = RuntimeState::load(file)
+            .with_context(|| format!("failed to load {}", file.display()))?;
+        Ok(())
     }
 }
 
@@ -94,10 +136,8 @@ fn project_line(app: &App, cwd: &Path, project: Option<&ProjectConfig>) -> Strin
 pub struct Dash;
 
 impl Execute for Dash {
-    fn execute(self, app: &mut App, mut out: &mut dyn Write) -> Result<()> {
+    fn execute(self, app: &mut App, _out: &mut dyn Write) -> Result<()> {
         let paths = app.paths.clone();
-        let probe_accounts_list = app.config.accounts.clone();
-        let probe_paths = paths.clone();
         let cwd = env::current_dir().context("failed to resolve current directory")?;
         let project = ProjectConfig::discover(&cwd)
             .context("failed to load .toly.toml")?
@@ -117,39 +157,6 @@ impl Execute for Dash {
         };
         let mut host = DashHost { app, project, cwd };
 
-        let departure = tui::run(
-            &mut host,
-            &surroundings,
-            &mut runtime_state,
-            options,
-            move |state, on_result| {
-                let (ok_count, err_count) = probe_accounts(
-                    &probe_accounts_list,
-                    &probe_accounts_list,
-                    &probe_paths,
-                    state,
-                    false,
-                    None,
-                    on_result,
-                )?;
-                Ok(format!("Probe complete: {ok_count} ok, {err_count} failed"))
-            },
-        )?;
-
-        // The interface may have probed since the state was first loaded.
-        app.state = RuntimeState::load(&app.paths.state_file)
-            .with_context(|| format!("failed to load {}", app.paths.state_file.display()))?;
-        match departure {
-            None => Ok(()),
-            Some(Departure::Run(target)) => {
-                app.run_agent(&target.request(false), &mut Unattended, &mut out)?
-                    .exit_process_if_failed();
-                Ok(())
-            }
-            Some(Departure::Login(id)) => {
-                let account = app.account(&id)?.clone();
-                Login::run(app, &account, out)
-            }
-        }
+        tui::run(&mut host, &surroundings, &mut runtime_state, options)
     }
 }

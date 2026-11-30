@@ -3,6 +3,7 @@
 use crate::agents::{AgentRoute, AgentTarget};
 use crate::decision::Selection;
 use crate::tui::QUOTA_LOW_PERCENT;
+use crate::tui::quota::windows_left;
 use chrono::{DateTime, TimeDelta, Utc};
 use std::collections::HashSet;
 use toly_core::{
@@ -14,8 +15,6 @@ use toly_mascot::{Coat, Posture};
 pub(super) const MAX_SUGGESTIONS: usize = 4;
 /// For how long after being connected an account rolls in.
 const JUST_CONNECTED: TimeDelta = TimeDelta::minutes(10);
-/// Most quota windows named next to a run suggestion.
-const MAX_NAMED_WINDOWS: usize = 2;
 /// Prefix that opens the command palette.
 pub(super) const PALETTE_PREFIX: char = '/';
 
@@ -183,32 +182,11 @@ impl<'a> HomeData<'a> {
         }
     }
 
-    /// The windows that explain why `selection` was recommended.
     fn quota_of(&self, selection: &Selection) -> String {
-        let Some(status) = self.statuses.status_for(&selection.account.id) else {
-            return "quota unmeasured".to_owned();
-        };
-        let default_bucket = ModelBucket::default_bucket();
-        let named: Vec<String> = status
-            .windows
-            .iter()
-            .filter(|window| window.bucket == selection.bucket || window.bucket == default_bucket)
-            .filter(|window| window.resets_at.is_none_or(|reset| reset > self.now))
-            .filter_map(|window| {
-                let remaining = window.remaining?;
-                let name = match window.period() {
-                    Some(period) => period.label(),
-                    None => &window.window_name,
-                };
-                Some(format!("{name} {remaining} left"))
-            })
-            .take(MAX_NAMED_WINDOWS)
-            .collect();
-        if named.is_empty() {
-            "quota unmeasured".to_owned()
-        } else {
-            named.join(", ")
-        }
+        self.statuses
+            .status_for(&selection.account.id)
+            .and_then(|status| windows_left(status, &selection.bucket, self.now))
+            .unwrap_or_else(|| "quota unmeasured".to_owned())
     }
 
     fn run_entry(&self, route: &AgentRoute) -> Entry {

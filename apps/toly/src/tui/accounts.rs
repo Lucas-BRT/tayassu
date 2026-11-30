@@ -130,6 +130,7 @@ impl FilterMode {
 /// A line of the detail's menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum DetailAction {
+    Run,
     Login,
     Toggle,
     Edit,
@@ -137,10 +138,17 @@ pub(super) enum DetailAction {
 }
 
 impl DetailAction {
-    const ALL: [Self; 4] = [Self::Login, Self::Toggle, Self::Edit, Self::Remove];
+    const ALL: [Self; 5] = [
+        Self::Run,
+        Self::Login,
+        Self::Toggle,
+        Self::Edit,
+        Self::Remove,
+    ];
 
     const fn label(self, enabled: bool) -> &'static str {
         match self {
+            Self::Run => "Run on this account",
             Self::Login => "Log in again",
             Self::Toggle if enabled => "Disable",
             Self::Toggle => "Enable",
@@ -158,7 +166,9 @@ pub(super) enum AccountsEffect {
     Back,
     Quit,
     Probe,
-    /// Leave the interface and sign the account in.
+    /// Run the agent of the account on it.
+    Run(AccountId),
+    /// Sign the account in.
     Login(AccountId),
     SetEnabled(AccountId, bool),
 }
@@ -323,6 +333,13 @@ impl AccountsState {
 
     fn activate(&mut self, account: &AccountConfig) -> AccountsEffect {
         let command = match DetailAction::ALL.get(self.action) {
+            Some(DetailAction::Run) if account.enabled => {
+                return AccountsEffect::Run(account.id.clone());
+            }
+            Some(DetailAction::Run) => {
+                self.notice = Some("Enable the account before running on it.".to_owned());
+                return AccountsEffect::None;
+            }
             Some(DetailAction::Login) => return AccountsEffect::Login(account.id.clone()),
             Some(DetailAction::Toggle) => return Self::toggle(account),
             Some(DetailAction::Edit) => {
