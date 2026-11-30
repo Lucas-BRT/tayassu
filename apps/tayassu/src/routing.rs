@@ -182,6 +182,9 @@ impl App {
                 (result, _) => result?,
             };
 
+            // Recorded before the profile is touched, so `rm` cannot delete it from under us.
+            let session_guard = SessionGuard::acquire(&self.paths, &account)?;
+
             let adapter = AdapterRegistry.adapter_for(account.provider);
             let env_profile = self.prepare_profile_for_run(&account)?;
             if !failed_accounts.is_empty() {
@@ -193,9 +196,6 @@ impl App {
             self.update_state(|state| {
                 state.record_cwd_account(&cwd, provider, id_for_cwd);
             })?;
-
-            let session_guard =
-                SessionGuard::acquire(self.paths.state_file.clone(), account.id.clone())?;
 
             let executable = account_executable(&account, &self.paths.home_dir);
             info!(account = %account.id, executable = %executable.display(), "launching agent CLI");

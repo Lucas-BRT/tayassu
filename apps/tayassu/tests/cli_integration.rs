@@ -2036,3 +2036,145 @@ fn interrupting_probe_keeps_confirmed_results_and_records_no_false_failure() {
         )
     );
 }
+
+/// Poll step and bound while waiting for another process in the session tests.
+#[cfg(unix)]
+const SESSION_POLL_INTERVAL: Duration = Duration::from_millis(10);
+#[cfg(unix)]
+const SESSION_POLL_ATTEMPTS: u32 = 800;
+
+/// Waits until `ready` holds, failing the test after the bounded number of polls.
+#[cfg(unix)]
+fn wait_until(what: &str, ready: impl Fn() -> bool) {
+    for _ in 0..SESSION_POLL_ATTEMPTS {
+        if ready() {
+            return;
+        }
+        std::thread::sleep(SESSION_POLL_INTERVAL);
+    }
+    panic!("timed out waiting for {what}");
+}
+
+#[cfg(unix)]
+#[test]
+fn rm_is_refused_while_an_agent_session_is_running() {
+    let env = TestEnv::new();
+    let started = env.dir.path().join("started");
+    let release = env.dir.path().join("release");
+    // The loop is bounded so a failing test cannot leave the agent running forever.
+    let agent = env.write_mock_script(
+        "agent.sh",
+        &format!(
+            "#!/bin/sh\n: > '{}'\ni=0\nwhile [ ! -e '{}' ] && [ $i -lt 1500 ]; do sleep 0.01; i=$((i+1)); done\n",
+            started.display(),
+            release.display()
+        ),
+    );
+    env.run_ok(&["add", "codex", "work", "--no-login", "--binary", &agent]);
+    let profile = env.dir.path().join("data/tayassu/profiles/codex/work");
+
+    let mut run = env
+        .command()
+        .args(["run", "--account", "work"])
+        .spawn()
+        .expect("spawn run");
+    wait_until("the agent to start", || started.exists());
+
+    for args in [&["rm", "work"][..], &["rm", "work", "--purge"]] {
+        let output = env.run_cli(args);
+        assert!(!output.status.success(), "{args:?}: {output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(&format!(
+                "account 'work' has 1 active session(s) (tayassu PID {})",
+                run.id()
+            )),
+            "{stderr}"
+        );
+        assert!(profile.is_dir());
+        assert!(env.run_ok(&["ls"]).contains("work"));
+    }
+
+    fs::write(&release, "").expect("release agent");
+    assert!(run.wait().expect("wait for run").success());
+    env.run_ok(&["rm", "work", "--purge"]);
+    assert!(!profile.exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn rm_ignores_dead_and_pid_recycled_sessions() {
+    /// A PID above the Linux `PID_MAX_LIMIT`, so never alive.
+    const DEAD_PID: u32 = 4_999_999;
+    /// A start time that cannot match the live test process.
+    const OTHER_START_TICKS: u64 = 1;
+    let env = TestEnv::new();
+    env.run_ok(&["add", "codex", "work", "--no-login"]);
+    let recycled = std::process::id();
+    let state = serde_json::json!({
+        "statuses": [{
+            "account_id": "work",
+            "last_probed_at": null,
+            "active_sessions": 2,
+            "session_pids": [DEAD_PID, recycled],
+            "session_start_ticks": { recycled.to_string(): OTHER_START_TICKS },
+        }]
+    });
+    let state_path = env.dir.path().join("state/tayassu/state.json");
+    fs::create_dir_all(state_path.parent().expect("state dir")).expect("create state dir");
+    fs::write(&state_path, state.to_string()).expect("write state");
+
+    env.run_ok(&["rm", "work", "--purge"]);
+
+    assert!(
+        !fs::read_to_string(state_path)
+            .expect("state")
+            .contains("work")
+    );
+}
+
+/// A `run` that selected an account before `rm` finished must not recreate or use it.
+#[cfg(target_os = "linux")]
+#[test]
+fn run_racing_a_removal_does_not_launch_or_recreate_the_profile() {
+    let env = TestEnv::new();
+    let launched = env.dir.path().join("launched");
+    let agent = env.write_mock_script(
+        "agent.sh",
+        &format!("#!/bin/sh\n: > '{}'\n", launched.display()),
+    );
+    env.run_ok(&["add", "codex", "work", "--no-login", "--binary", &agent]);
+    let profile = env.dir.path().join("data/tayassu/profiles/codex/work");
+    let state_dir = env.dir.path().join("state/tayassu");
+    fs::create_dir_all(&state_dir).expect("create state dir");
+
+    // Stand in for `rm`: hold the state lock while `run` starts with the old configuration.
+    let lock = fs::File::create(state_dir.join("state.lock")).expect("create lock");
+    lock.lock().expect("lock state");
+    let run = env
+        .command()
+        .args(["run", "--account", "work"])
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn run");
+    let waiter = format!(" {} ", run.id());
+    wait_until("run to block on the state lock", || {
+        fs::read_to_string("/proc/locks")
+            .expect("read /proc/locks")
+            .lines()
+            .any(|line| line.contains("->") && line.contains(&waiter))
+    });
+    fs::write(env.dir.path().join("config/tayassu/config.toml"), "").expect("remove account");
+    fs::remove_dir_all(&profile).expect("purge profile");
+    lock.unlock().expect("unlock state");
+
+    let output = run.wait_with_output().expect("wait for run");
+    assert!(!output.status.success(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("was removed before the session started"),
+        "{stderr}"
+    );
+    assert!(!launched.exists());
+    assert!(!profile.exists());
+}

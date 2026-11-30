@@ -1,10 +1,10 @@
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use std::fs;
 use std::path::PathBuf;
 use std::process;
 use std::sync::atomic::{AtomicBool, Ordering};
-use tayassu_core::AccountId;
-use tayassu_store::RuntimeState;
+use tayassu_core::{AccountConfig, AccountId};
+use tayassu_store::{AppConfig, RuntimeState, XdgPaths};
 
 /// Atomic flag set when SIGINT (Ctrl-C) is received, to trigger explicit session cleanup.
 pub static RECEIVED_INT: AtomicBool = AtomicBool::new(false);
@@ -67,16 +67,32 @@ pub struct SessionGuard {
 }
 
 impl SessionGuard {
-    pub fn acquire(state_file: PathBuf, account_id: AccountId) -> Result<Self> {
-        let id = account_id.clone();
+    /// Records a session for `account`, failing if it is no longer configured.
+    ///
+    /// `rm` removes an account while holding the state lock, so checking `config.toml` under
+    /// that lock means a session is either visible to `rm` or refused here.
+    pub fn acquire(paths: &XdgPaths, account: &AccountConfig) -> Result<Self> {
+        let account_id = account.id.clone();
         let pid = process::id();
         let token = process_token(pid);
-        RuntimeState::update_locked(&state_file, |state| {
-            state.status_for_mut(&id).add_session_with_token(pid, token);
+        let (_, recorded) = RuntimeState::update_locked(&paths.state_file, |state| {
+            // Writes are atomic, so reading needs no `config.lock` (`rm` holds it here).
+            let configured = AppConfig::load(&paths.config_file)?
+                .find_account(&account_id)
+                .is_some_and(|current| current.provider == account.provider);
+            ensure!(
+                configured,
+                "account '{account_id}' was removed before the session started"
+            );
+            state
+                .status_for_mut(&account_id)
+                .add_session_with_token(pid, token);
+            Ok(())
         })
         .with_context(|| format!("failed to record active session for '{account_id}'"))?;
+        recorded?;
         Ok(Self {
-            state_file,
+            state_file: paths.state_file.clone(),
             account_id,
         })
     }
