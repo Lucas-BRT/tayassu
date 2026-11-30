@@ -18,7 +18,9 @@ pub use quota::{
     StatusLookup, WindowPeriod, WindowState, format_countdown,
 };
 pub use router::{AccountRouter, FallbackTarget, SelectionPolicy, Unavailability};
-pub use usage::{Metric, MetricPeriod, MetricReading, MetricRole, MetricScope, Money};
+pub use usage::{
+    Metric, MetricPeriod, MetricReading, MetricRole, MetricScope, Money, PaidUsageOffer,
+};
 
 #[cfg(test)]
 mod tests {

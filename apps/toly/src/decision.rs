@@ -16,6 +16,8 @@ pub(crate) enum SelectionReason {
     Resume,
     ProjectPreference,
     Policy,
+    /// No account had included quota left; the user is asked before this one runs.
+    PaidUsage,
 }
 
 impl fmt::Display for SelectionReason {
@@ -26,6 +28,7 @@ impl fmt::Display for SelectionReason {
             Self::Resume => "previous account for this conversation",
             Self::ProjectPreference => "preferred account from .toly.toml",
             Self::Policy => "highest-ranked available account",
+            Self::PaidUsage => "paid usage, no account having included quota left",
         })
     }
 }
@@ -115,6 +118,8 @@ pub(crate) struct RunPlan {
     pub(crate) environment: Vec<(String, String)>,
     /// What the agent would be given.
     pub(crate) arguments: Vec<String>,
+    /// Whether the user would be asked before the account runs on paid usage.
+    pub(crate) asks_for_paid_usage: bool,
 }
 
 impl RunPlan {
@@ -129,6 +134,12 @@ impl RunPlan {
             account, bucket, ..
         } = &self.decision.selection;
         writeln!(out, "target: {}:{bucket}", account.provider)?;
+        if self.asks_for_paid_usage {
+            writeln!(
+                out,
+                "paid usage: the plan limit is used up; toly asks before launching"
+            )?;
+        }
         writeln!(out, "executable: {}", self.executable.display())?;
         for (key, value) in &self.environment {
             writeln!(out, "env: {key}={value}")?;

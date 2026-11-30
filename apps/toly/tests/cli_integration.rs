@@ -573,6 +573,36 @@ printf '%s' '{"email":"someone@example.com","quota":{"gemini-5h":{"remaining_fra
 
 #[cfg(unix)]
 #[test]
+fn without_a_terminal_paid_usage_is_never_used() {
+    let env = TestEnv::new();
+    let agent = env.write_mock_script("mock-claude.sh", "#!/bin/sh\ntouch \"$HOME/../ran\"\n");
+    env.run_ok(&["add", "claude", "work", "--no-login", "--binary", &agent]);
+    let state = env.dir.path().join("state/toly");
+    fs::create_dir_all(&state).expect("state dir");
+    fs::write(
+        state.join("state.json"),
+        r#"{"statuses":[{"account_id":"work","last_probed_at":null,
+        "windows":[{"window_name":"current session","remaining":0,"resets_at":"2099-01-01T00:00:00Z"}],
+        "metrics":[{"scope":"account","period":"month",
+        "reading":{"spend":{"used":{"minor":250,"currency":"USD","exponent":2},"limit":null}},
+        "role":{"reserve":{"usable":true}}}]}]}"#,
+    )
+    .expect("state");
+
+    for arguments in [["run", "claude"], ["run", "work"]] {
+        let output = env.run_cli(&arguments);
+
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{output:?}");
+        assert!(error.contains("paid usage"), "{error}");
+        assert!(!env.dir.path().join("ran").exists());
+    }
+    let plan = env.run_ok(&["run", "work", "--dry-run"]);
+    assert!(plan.contains("toly asks before launching"), "{plan}");
+}
+
+#[cfg(unix)]
+#[test]
 fn probe_supports_claude_codex_copilot_and_opencode_in_parallel() {
     let env = TestEnv::new();
 

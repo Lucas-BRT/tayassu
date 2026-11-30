@@ -360,6 +360,26 @@ toly where claude                              # the same explanation
 an error, `toly run` exits with the same status (unless
 [failover](advanced.md#failover-after-a-rate-limit) starts another account).
 
+### Paid usage
+
+**Unreleased:** some plans can go on past their limit at your cost. When a probe
+finds that an account's included limit is used up and paid usage could cover it,
+toly asks before running it. Spending takes typing `y` and pressing Enter; `Esc`,
+`Ctrl-C` or just Enter mean no, and the answer is not remembered.
+
+- When toly chooses the account, it asks only if no other account has included
+  quota left. The first such account by priority is offered.
+- It also asks for an account you name or whose conversation you resume.
+- Without a terminal, such as in a script, the account is not run.
+- `--require-quota` never offers paid usage, and neither does a cooldown you set
+  with `toly cooldown`.
+- Only Claude accounts report paid usage to toly so far.
+
+toly decides from the last probe. It does not ask when it has no such reading, for
+example after the usage screen fallback, or when a session reaches its limit while
+it runs. It cannot cap what a session spends: set a spend limit with the
+provider.
+
 ## Pause, edit or remove an account
 
 ```bash

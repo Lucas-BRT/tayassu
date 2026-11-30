@@ -11,6 +11,7 @@ mod legacy_integrations;
 mod notice;
 mod observer;
 mod opencode_usage;
+mod paid_usage;
 mod probing;
 mod quota_rpc;
 mod release;

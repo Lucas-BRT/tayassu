@@ -263,6 +263,23 @@ impl<'a> HomeData<'a> {
         }
     }
 
+    /// What a run entry says about the account it would use.
+    fn run_detail(&self, selection: &Selection) -> String {
+        let asks = self
+            .statuses
+            .status_for(&selection.account.id)
+            .is_some_and(|status| {
+                status
+                    .paid_usage_offer(&selection.bucket, self.now)
+                    .is_some()
+            });
+        if asks {
+            "paid usage, asks first".to_owned()
+        } else {
+            self.quota_of(selection)
+        }
+    }
+
     fn quota_of(&self, selection: &Selection) -> String {
         self.statuses
             .status_for(&selection.account.id)
@@ -281,7 +298,7 @@ impl<'a> HomeData<'a> {
                 };
                 Entry::new(
                     label,
-                    self.quota_of(selection),
+                    self.run_detail(selection),
                     Action::Run(route.target.clone()),
                 )
             }
