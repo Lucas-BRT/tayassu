@@ -82,8 +82,14 @@ pub(super) fn sharing_lines(account: &AccountConfig) -> Vec<String> {
     if custom && !account.login_paths.is_empty() {
         lines.extend(listed("logins", &account.login_paths));
     }
-    // See "What is not separated" in docs/safety.md.
-    let limit = match account.provider {
+    lines.extend(provider_limit(account.provider).map(|limit| format!("limit    {limit}")));
+    lines
+}
+
+/// What stays shared between accounts of `provider` against expectation, if anything.
+/// See "What is not separated" in docs/safety.md.
+pub(super) const fn provider_limit(provider: ProviderKind) -> Option<&'static str> {
+    match provider {
         ProviderKind::Copilot => Some("may start signed in through the shared gh login or keyring"),
         ProviderKind::Agy => Some("uses the keyring unless it honours the file store setting"),
         ProviderKind::Opencode => {
@@ -91,9 +97,7 @@ pub(super) fn sharing_lines(account: &AccountConfig) -> Vec<String> {
         }
         ProviderKind::Custom => Some("only the declared login paths are separated"),
         ProviderKind::Claude | ProviderKind::Codex => None,
-    };
-    lines.extend(limit.map(|limit| format!("limit    {limit}")));
-    lines
+    }
 }
 
 impl AccountsFrame<'_> {

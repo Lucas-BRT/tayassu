@@ -23,6 +23,8 @@ pub(super) enum HomeEffect {
     Quit,
     Probe,
     Accounts(Option<AccountId>),
+    /// Open the form that adds an account.
+    Add,
     /// Open the run options.
     Options(OptionsStart),
     /// Run an agent, which takes the terminal.
@@ -175,6 +177,7 @@ impl HomeState {
             Action::Quit => HomeEffect::Quit,
             Action::Probe => HomeEffect::Probe,
             Action::Accounts(id) => HomeEffect::Accounts(id),
+            Action::Add => HomeEffect::Add,
             Action::Run(target) => HomeEffect::Run(target),
             Action::RunOn(id) => HomeEffect::RunOn(id),
             Action::Options(id) => HomeEffect::Options(OptionsStart::Account(id)),

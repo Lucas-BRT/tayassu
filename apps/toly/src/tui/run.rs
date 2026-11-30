@@ -2,7 +2,8 @@
 
 use super::EVENT_POLL_MS;
 use super::accounts::{
-    AccountChange, AccountsData, AccountsEffect, AccountsFrame, AccountsState, FolderSize, Removal,
+    AccountChange, AccountsData, AccountsEffect, AccountsFrame, AccountsState, AddPreview,
+    Addition, FolderSize, Removal,
 };
 use super::home::{HomeData, HomeEffect, HomeFrame, HomeModel, HomeState, OptionsStart};
 use super::launch::flow::{Handoff, Look, run_session, take_back};
@@ -16,6 +17,7 @@ use super::terminal::TerminalGuard;
 use super::theme::Theme;
 use super::view::{fits_minimum, render_backdrop};
 use crate::agents::{AgentRoute, AgentTarget};
+use crate::commands::add::NewAccount;
 use crate::decision::RunPlan;
 use crate::observer::RunObserver;
 use crate::routing::RunRequest;
@@ -30,7 +32,7 @@ use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
-use toly_core::{AccountConfig, AccountId, AccountStatus, StatusLookup};
+use toly_core::{AccountConfig, AccountId, AccountStatus, ProviderKind, StatusLookup};
 use toly_mascot::{Mascot, Motion};
 use toly_store::RuntimeState;
 use toly_store::{AnimationSetting, AppConfig, RefreshSettings};
@@ -104,6 +106,16 @@ pub(crate) trait Host {
     ///
     /// Returns an error if it cannot be removed, such as while a session of it runs.
     fn remove_account(&mut self, account: &AccountId, purge: bool) -> Result<()>;
+
+    /// What adding an account of `provider`, named `id` if it is given, would meet.
+    fn add_preview(&self, provider: ProviderKind, id: Option<&AccountId>) -> AddPreview;
+
+    /// Adds an account, without logging it in.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the account cannot be added.
+    fn add_account(&mut self, new: NewAccount) -> Result<AccountId>;
 
     /// Where the profile of `account` is.
     fn profile_of(&self, account: &AccountConfig) -> String;
@@ -286,6 +298,8 @@ enum Step {
     Edit(AccountChange),
     MeasureProfile(AccountId),
     Remove(Removal),
+    PreviewAdd(ProviderKind, Option<AccountId>),
+    Add(Box<Addition>),
     Quit,
     /// Run an agent: what it is called and what is asked.
     Launch(Box<(String, RunRequest)>),
@@ -600,6 +614,30 @@ impl Interface {
         }
     }
 
+    /// What the event loop is asked for by the accounts screens.
+    fn on_accounts_effect(&mut self, effect: AccountsEffect, accounts: &[AccountConfig]) -> Step {
+        match effect {
+            AccountsEffect::None => Step::Stay,
+            AccountsEffect::Back => {
+                self.screen = Screen::Home;
+                Step::Stay
+            }
+            AccountsEffect::Quit => Step::Quit,
+            AccountsEffect::Probe => {
+                self.accounts.show_progress();
+                Step::Probe
+            }
+            AccountsEffect::Login(account) => Step::Login(account),
+            AccountsEffect::Run(id) => run_on(id, accounts),
+            AccountsEffect::SetEnabled(account, enabled) => Step::SetEnabled(account, enabled),
+            AccountsEffect::Edit(change) => Step::Edit(change),
+            AccountsEffect::MeasureProfile(account) => Step::MeasureProfile(account),
+            AccountsEffect::Remove(removal) => Step::Remove(removal),
+            AccountsEffect::PreviewAdd(provider, id) => Step::PreviewAdd(provider, id),
+            AccountsEffect::Add(addition) => Step::Add(Box::new(addition)),
+        }
+    }
+
     fn on_key(
         &mut self,
         code: KeyCode,
@@ -617,6 +655,12 @@ impl Interface {
                     HomeEffect::None => Step::Stay,
                     HomeEffect::Quit => Step::Quit,
                     HomeEffect::Probe => Step::Probe,
+                    HomeEffect::Add => {
+                        self.screen = Screen::Accounts;
+                        self.accounts.open(None);
+                        let effect = self.accounts.start_add();
+                        self.on_accounts_effect(effect, shown.data.accounts)
+                    }
                     HomeEffect::Accounts(account) => {
                         self.accounts.open(account);
                         self.screen = Screen::Accounts;
@@ -631,24 +675,10 @@ impl Interface {
                     HomeEffect::Login(account) => Step::Login(account),
                 }
             }
-            Screen::Accounts => match self.accounts.handle_key(code, modifiers, shown.data) {
-                AccountsEffect::None => Step::Stay,
-                AccountsEffect::Back => {
-                    self.screen = Screen::Home;
-                    Step::Stay
-                }
-                AccountsEffect::Quit => Step::Quit,
-                AccountsEffect::Probe => {
-                    self.accounts.show_progress();
-                    Step::Probe
-                }
-                AccountsEffect::Login(account) => Step::Login(account),
-                AccountsEffect::Run(id) => run_on(id, shown.data.accounts),
-                AccountsEffect::SetEnabled(account, enabled) => Step::SetEnabled(account, enabled),
-                AccountsEffect::Edit(change) => Step::Edit(change),
-                AccountsEffect::MeasureProfile(account) => Step::MeasureProfile(account),
-                AccountsEffect::Remove(removal) => Step::Remove(removal),
-            },
+            Screen::Accounts => {
+                let effect = self.accounts.handle_key(code, modifiers, shown.data);
+                self.on_accounts_effect(effect, shown.data.accounts)
+            }
             Screen::Options | Screen::DryRun => self.on_options_key(code, modifiers, shown),
             Screen::Summary => self.on_summary_key(code, modifiers),
         }
@@ -704,6 +734,32 @@ impl Interface {
         take_back(guard)?;
         feed.reload(state);
         self.after_login(account, &result);
+        Ok(())
+    }
+
+    /// Adds an account and, if asked, signs it in right away.
+    fn add(
+        &mut self,
+        guard: &mut TerminalGuard,
+        host: &mut impl Host,
+        feed: &mut Feed<'_>,
+        state: &mut RuntimeState,
+        addition: Addition,
+    ) -> Result<()> {
+        let log_in = addition.log_in;
+        match host.add_account(addition.account) {
+            Ok(account) => {
+                self.accounts.added(account.clone());
+                if log_in {
+                    return self.sign_in(guard, host, feed, state, &account);
+                }
+                self.accounts
+                    .set_notice(format!("Added '{account}'. Press l to log in."));
+            }
+            Err(error) => self
+                .accounts
+                .set_notice(format!("Could not add: {error:#}")),
+        }
         Ok(())
     }
 
@@ -842,21 +898,7 @@ pub(crate) fn run(
             Step::Quit => break,
             Step::Launch(launch) => {
                 let (asked, request) = *launch;
-                // A run that measures quota first may choose another account than planned.
-                let planned = Some(&request)
-                    .filter(|request| !request.require_quota)
-                    .and_then(|request| {
-                        let asked = RunRequest {
-                            dry_run: true,
-                            ..request.clone()
-                        };
-                        host.plan(&asked, runtime_state).ok()
-                    });
-                let handoff = Handoff {
-                    asked,
-                    account: planned.map(|plan| plan.decision.selection.account.id),
-                    request,
-                };
+                let handoff = Handoff::planned(host, runtime_state, asked, request);
                 interface.launch(&mut guard, host, &mut feed, runtime_state, handoff)?;
             }
             Step::Login(account) => {
@@ -871,6 +913,13 @@ pub(crate) fn run(
             Step::Edit(change) => interface.edit(host, change),
             Step::MeasureProfile(account) => interface.measure_profile(host, &account),
             Step::Remove(removal) => interface.remove(host, &removal),
+            Step::PreviewAdd(provider, id) => {
+                let preview = host.add_preview(provider, id.as_ref());
+                interface.accounts.set_add_preview(preview);
+            }
+            Step::Add(addition) => {
+                interface.add(&mut guard, host, &mut feed, runtime_state, *addition)?;
+            }
         }
     }
 
@@ -881,7 +930,7 @@ pub(crate) fn run(
 mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
-    use toly_core::{ProbeFailure, ProviderKind};
+    use toly_core::ProbeFailure;
 
     /// A host whose probes save a reading, failing for the account `down`.
     struct Probing {
@@ -926,6 +975,12 @@ mod tests {
             unimplemented!()
         }
         fn remove_account(&mut self, _: &AccountId, _: bool) -> Result<()> {
+            unimplemented!()
+        }
+        fn add_preview(&self, _: ProviderKind, _: Option<&AccountId>) -> AddPreview {
+            unimplemented!()
+        }
+        fn add_account(&mut self, _: NewAccount) -> Result<AccountId> {
             unimplemented!()
         }
         fn profile_of(&self, _: &AccountConfig) -> String {

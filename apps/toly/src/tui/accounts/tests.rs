@@ -1,5 +1,6 @@
 use super::detail::sharing_lines;
 use super::*;
+use crate::commands::add::NewAccount;
 use crate::tui::quota::{quota_view_lines, summarize_buckets};
 use crate::tui::theme::Theme;
 use chrono::TimeDelta;
@@ -383,14 +384,6 @@ fn manual_cooldown_clearing_is_gone_and_later_actions_name_their_command() {
         world.press(&mut state, KeyCode::Char('c')),
         AccountsEffect::None
     );
-    world.press(&mut state, KeyCode::Char('a'));
-    assert!(
-        state
-            .notice
-            .as_deref()
-            .expect("notice")
-            .contains("toly add")
-    );
 }
 
 #[test]
@@ -668,4 +661,156 @@ fn escape_leaves_the_name_for_the_choices_and_then_the_question() {
     );
     world.press(&mut state, KeyCode::Esc);
     assert!(state.removal.is_none() && state.detail.is_some());
+}
+
+fn press_all(world: &World, state: &mut AccountsState, codes: &[KeyCode]) {
+    for code in codes {
+        world.press(state, *code);
+    }
+}
+
+fn added(effect: AccountsEffect) -> Addition {
+    match effect {
+        AccountsEffect::Add(addition) => addition,
+        other => panic!("nothing added: {other:?}"),
+    }
+}
+
+#[test]
+fn choosing_a_provider_and_enter_is_enough_to_add_an_account() {
+    let world = ready_and_logged_out();
+    let mut state = AccountsState::default();
+    assert_eq!(
+        world.press(&mut state, KeyCode::Char('a')),
+        AccountsEffect::PreviewAdd(ProviderKind::Claude, None)
+    );
+    assert_eq!(
+        world.press(&mut state, KeyCode::Right),
+        AccountsEffect::PreviewAdd(ProviderKind::Codex, None)
+    );
+
+    let addition = added(world.press(&mut state, KeyCode::Enter));
+
+    assert_eq!(
+        addition,
+        Addition {
+            account: NewAccount {
+                provider: ProviderKind::Codex,
+                id: None,
+                label: String::new(),
+                priority: toly_core::DEFAULT_ACCOUNT_PRIORITY,
+                binary: None,
+                share: Vec::new(),
+                isolate_tools: false,
+                login_paths: Vec::new(),
+            },
+            log_in: true,
+        }
+    );
+    // A refused addition leaves the form as it was filled in.
+    assert!(state.add.is_some());
+    state.added("zeta".parse().expect("id"));
+    assert!(state.add.is_none() && state.detail.is_some());
+}
+
+#[test]
+fn the_form_shows_the_default_name_the_limit_and_a_leftover_profile() {
+    let world = ready_and_logged_out();
+    let mut state = AccountsState::default();
+    world.press(&mut state, KeyCode::Char('a'));
+    // From claude back to custom, then to opencode.
+    press_all(&world, &mut state, &[KeyCode::Left, KeyCode::Left]);
+    state.set_add_preview(AddPreview {
+        default_id: "opencode-2".parse().expect("id"),
+        leftover_profile: true,
+    });
+
+    let screen = world.screen(&state, None);
+
+    assert!(screen.contains("< opencode >"), "{screen}");
+    assert!(screen.contains("opencode-2"), "{screen}");
+    assert!(screen.contains("limit: its keyring use"), "{screen}");
+    assert!(screen.contains("Adding clears the login"), "{screen}");
+}
+
+#[test]
+fn a_custom_account_asks_for_its_login_paths_and_advanced_values_are_typed() {
+    let world = ready_and_logged_out();
+    let mut state = AccountsState::default();
+    world.press(&mut state, KeyCode::Char('a'));
+    world.press(&mut state, KeyCode::Left);
+    // name
+    world.press(&mut state, KeyCode::Down);
+    assert_eq!(
+        world.press(&mut state, KeyCode::Char('m')),
+        AccountsEffect::PreviewAdd(ProviderKind::Custom, Some("m".parse().expect("id")))
+    );
+    world.press(&mut state, KeyCode::Down);
+    typed(&world, &mut state, ".mine/token, .mine/key");
+    world.press(&mut state, KeyCode::Down);
+    typed(&world, &mut state, "mycli");
+    // log in, tools, advanced
+    press_all(
+        &world,
+        &mut state,
+        &[
+            KeyCode::Down,
+            KeyCode::Char(' '),
+            KeyCode::Down,
+            KeyCode::Char(' '),
+            KeyCode::Down,
+            KeyCode::Char(' '),
+            KeyCode::Down,
+        ],
+    );
+    typed(&world, &mut state, "Mine");
+    press_all(
+        &world,
+        &mut state,
+        &[KeyCode::Down, KeyCode::Backspace, KeyCode::Backspace],
+    );
+    typed(&world, &mut state, "7");
+    world.press(&mut state, KeyCode::Down);
+    typed(&world, &mut state, "notes");
+
+    let addition = added(world.press(&mut state, KeyCode::Enter));
+
+    assert!(!addition.log_in);
+    assert_eq!(addition.account.login_paths, [".mine/token", ".mine/key"]);
+    assert_eq!(addition.account.binary.as_deref(), Some("mycli"));
+    assert_eq!(addition.account.label, "Mine");
+    assert_eq!(addition.account.priority, 7);
+    assert_eq!(addition.account.share, ["notes"]);
+    assert!(addition.account.isolate_tools);
+}
+
+#[test]
+fn a_name_that_cannot_be_used_is_refused_and_escape_closes_the_form() {
+    let world = ready_and_logged_out();
+    let mut state = AccountsState::default();
+    world.press(&mut state, KeyCode::Char('a'));
+    world.press(&mut state, KeyCode::Down);
+    typed_into_form(&world, &mut state, "no way/");
+
+    assert_eq!(
+        world.press(&mut state, KeyCode::Enter),
+        AccountsEffect::None
+    );
+
+    assert!(
+        state
+            .notice
+            .as_deref()
+            .expect("why")
+            .contains("name cannot be used")
+    );
+    assert_eq!(world.press(&mut state, KeyCode::Esc), AccountsEffect::None);
+    assert!(state.add.is_none() && state.detail.is_none());
+}
+
+/// Types where every letter may change the preview.
+fn typed_into_form(world: &World, state: &mut AccountsState, text: &str) {
+    for letter in text.chars() {
+        world.press(state, KeyCode::Char(letter));
+    }
 }
