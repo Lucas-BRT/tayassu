@@ -6,6 +6,7 @@ mod cli;
 mod commands;
 mod decision;
 mod doctor;
+mod folder_size;
 mod legacy;
 mod legacy_integrations;
 mod notice;

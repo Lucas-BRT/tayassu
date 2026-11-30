@@ -410,7 +410,7 @@ toly rm claude-work             # forget the account, keep the profile files
 toly rm claude-work --purge     # or: forget it and delete the profile directory
 ```
 
-Run only one of these two. There is no confirmation prompt. If you already
+Run only one of these two. `toly rm` asks for no confirmation. If you already
 removed an account without `--purge`, `toly doctor` lists the leftover profile
 as orphaned.
 
@@ -424,6 +424,11 @@ account, close these yourself: `toly login` (including the login started by
 `add`), probes, a provider CLI started directly against the profile directory,
 background processes an agent left behind, and an agent that outlived a killed
 `toly` process.
+
+**Unreleased:** in the dashboard, open an account and choose "Remove..." in its
+detail. It starts on "Cancel". You can keep the profile folder, or delete it after
+typing the account's name; its path and size are shown. Both do what `toly rm`
+does, with and without `--purge`.
 
 ## Update
 

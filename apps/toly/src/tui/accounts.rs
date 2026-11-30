@@ -4,6 +4,7 @@ mod detail;
 mod edit;
 mod list;
 mod progress;
+mod remove;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -15,6 +16,8 @@ use std::cell::Cell;
 use toly_core::{AccountConfig, AccountId, AccountStatus, ModelBucket, ProviderKind, StatusLookup};
 
 pub(super) use edit::AccountChange;
+pub(crate) use remove::FolderSize;
+pub(super) use remove::Removal;
 pub(super) use view::AccountsFrame;
 
 /// Most quota or model lines shown at once in the detail of an account.
@@ -174,6 +177,9 @@ pub(super) enum AccountsEffect {
     Login(AccountId),
     SetEnabled(AccountId, bool),
     Edit(AccountChange),
+    /// Measure the profile folder, to show it with the removal question.
+    MeasureProfile(AccountId),
+    Remove(Removal),
 }
 
 /// The accounts and what is known about them at one instant.
@@ -220,6 +226,8 @@ pub(super) struct AccountsState {
     help: bool,
     /// The open edit of the account in detail.
     edit: Option<edit::EditForm>,
+    /// The open question about removing the account in detail.
+    removal: Option<remove::RemoveForm>,
     /// Answer to the last choice.
     notice: Option<String>,
 }
@@ -230,6 +238,7 @@ impl AccountsState {
         self.progress = false;
         self.help = false;
         self.edit = None;
+        self.removal = None;
         self.notice = None;
         if let Some(account) = account {
             self.open_detail(account);
@@ -338,25 +347,25 @@ impl AccountsState {
     }
 
     fn activate(&mut self, account: &AccountConfig) -> AccountsEffect {
-        let command = match DetailAction::ALL.get(self.action) {
-            Some(DetailAction::Run) if account.enabled => {
-                return AccountsEffect::Run(account.id.clone());
-            }
+        match DetailAction::ALL.get(self.action) {
+            Some(DetailAction::Run) if account.enabled => AccountsEffect::Run(account.id.clone()),
             Some(DetailAction::Run) => {
                 self.notice = Some("Enable the account before running on it.".to_owned());
-                return AccountsEffect::None;
+                AccountsEffect::None
             }
-            Some(DetailAction::Login) => return AccountsEffect::Login(account.id.clone()),
-            Some(DetailAction::Toggle) => return Self::toggle(account),
+            Some(DetailAction::Login) => AccountsEffect::Login(account.id.clone()),
+            Some(DetailAction::Toggle) => Self::toggle(account),
             Some(DetailAction::Edit) => {
                 self.start_edit(account);
-                return AccountsEffect::None;
+                AccountsEffect::None
             }
-            Some(DetailAction::Remove) => format!("toly rm {}", account.id),
-            None => return AccountsEffect::None,
-        };
-        self.notice = Some(format!("Not in the interface yet. Run: {command}"));
-        AccountsEffect::None
+            Some(DetailAction::Remove) => {
+                self.notice = None;
+                self.removal = Some(remove::RemoveForm::new(account.id.clone()));
+                AccountsEffect::MeasureProfile(account.id.clone())
+            }
+            None => AccountsEffect::None,
+        }
     }
 
     fn start_edit(&mut self, account: &AccountConfig) {
@@ -381,6 +390,43 @@ impl AccountsState {
         self.edit = None;
         self.notice = None;
         effect
+    }
+
+    /// A key given to the open removal question, which every key is while it is open.
+    fn handle_removal_key(&mut self, code: KeyCode) -> AccountsEffect {
+        let Some(form) = &mut self.removal else {
+            return AccountsEffect::None;
+        };
+        let effect = match form.handle_key(code) {
+            remove::Answered::Open => {
+                self.notice = None;
+                return AccountsEffect::None;
+            }
+            remove::Answered::Refused(why) => {
+                self.notice = Some(why.to_owned());
+                return AccountsEffect::None;
+            }
+            remove::Answered::Cancelled => AccountsEffect::None,
+            remove::Answered::Remove(removal) => AccountsEffect::Remove(removal),
+        };
+        self.removal = None;
+        self.notice = None;
+        effect
+    }
+
+    /// Adds the size of the profile folder to the open removal question.
+    pub(super) fn set_profile_size(&mut self, account: &AccountId, size: FolderSize) {
+        if let Some(form) = &mut self.removal
+            && form.account == *account
+        {
+            form.size = Some(size);
+        }
+    }
+
+    /// Leaves the detail of an account that is gone.
+    pub(super) fn removed(&mut self) {
+        self.detail = None;
+        self.selected = None;
     }
 
     /// Shows the progress of a probe over the current screen.
@@ -410,6 +456,9 @@ impl AccountsState {
         }
         if self.edit.is_some() {
             return self.handle_edit_key(code);
+        }
+        if self.removal.is_some() {
+            return self.handle_removal_key(code);
         }
         let closes = matches!(code, KeyCode::Char('q') | KeyCode::Esc);
         if self.help {
