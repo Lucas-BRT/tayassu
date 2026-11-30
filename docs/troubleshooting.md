@@ -15,11 +15,12 @@ To see why a given account is or is not chosen, use
 
 - **`toly: command not found`:** add `~/.local/bin`, or your
   `TOLY_INSTALL_DIR`, to `PATH`.
-- **The script installed an old version:** if it cannot look up the latest
-  release (offline, or GitHub's request limit), it falls back to **v0.4.0**. Set
-  `TOLY_VERSION` to the [release](https://github.com/Lucas-BRT/toly/releases)
-  you want and run it again, as shown in
-  [install](getting-started.md#install).
+- **`could not look up the latest release`:** you are offline or hit GitHub's
+  request limit. Set `TOLY_VERSION` to the
+  [release](https://github.com/Lucas-BRT/toly/releases) you want and run the
+  script again, as shown in [install](getting-started.md#install).
+- **`found data from tayassu`:** [migrate](getting-started.md#coming-from-tayassu)
+  first.
 - **`could not verify, unpack, or install the release asset`:** the script stops
   instead of building from source. Retry, and check that the destination
   directory is writable.

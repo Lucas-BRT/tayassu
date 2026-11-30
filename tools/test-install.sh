@@ -5,10 +5,13 @@ repo_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 scratch="$(mktemp -d)"
 trap 'rm -rf -- "$scratch"' EXIT
 export TEST_FIXTURES="$scratch"
+# The installer looks into the home, so the test must not see the developer's.
+export HOME="$scratch/home"
+unset XDG_CONFIG_HOME
 export TOLY_VERSION=v9.8.7
 export TOLY_INSTALL_DIR="$scratch/install"
 export PATH="$scratch/bin:$PATH"
-mkdir -p "$scratch/bin" "$scratch/assets"
+mkdir -p "$scratch/bin" "$scratch/assets" "$scratch/home"
 
 cat > "$scratch/toly" <<'MOCK'
 #!/usr/bin/env bash
@@ -61,3 +64,10 @@ bash "$repo_dir/install.sh"
 [[ -e "$scratch/source-used" ]]
 [[ "$("$TOLY_INSTALL_DIR/toly" --version)" == "toly 9.8.7" ]]
 [[ -e "$TOLY_INSTALL_DIR/completion-configured" ]]
+
+# With data of the former name, the installer asks for a migration and configures nothing.
+mkdir -p "$HOME/.config/tayassu"
+export TOLY_INSTALL_DIR="$scratch/legacy"
+bash "$repo_dir/install.sh" 2> "$scratch/legacy.log"
+grep -q 'toly migrate' "$scratch/legacy.log"
+[[ ! -e "$TOLY_INSTALL_DIR/completion-configured" ]]

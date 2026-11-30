@@ -37,12 +37,12 @@ side of the pipe:
 
 | Variable | Meaning |
 | --- | --- |
-| `TOLY_VERSION` | Release tag to install, for example `v0.6.1`. |
+| `TOLY_VERSION` | Release tag to install, for example `vX.Y.Z`. |
 | `TOLY_INSTALL_DIR` | Destination directory. Default `$HOME/.local/bin`. |
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Lucas-BRT/toly/main/install.sh |
-  TOLY_VERSION=v0.6.1 bash
+  TOLY_VERSION=vX.Y.Z bash
 ```
 
 ### Build from source
@@ -58,6 +58,30 @@ cargo install --locked --path apps/toly
 
 This builds the branch you have checked out, and `toly update` will not
 replace a binary installed by Cargo.
+
+## Coming from tayassu
+
+**Unreleased:** Toly is the new name of tayassu. `tayassu update` cannot upgrade
+to it, so install `toly` as described above. Then close every tayassu session and
+run this from a normal shell, **outside any account session**:
+
+```bash
+toly migrate --dry-run   # preview: changes nothing
+toly migrate
+```
+
+- The `tayassu` configuration, state and data directories are **moved** to
+  `toly`, and a link stays at each old path. Nothing is copied, so there is still
+  one copy of each login, and paths that the provider CLIs saved keep working.
+- It changes nothing while a session started by `tayassu run` is open, when a
+  `toly` directory already has content, or when it is run from inside a profile.
+  It cannot see CLIs started in a profile without `run`: close those too.
+- The probe timer is replaced, keeping the interval, and the new one is enabled
+  if the old one was. Shell hooks are renamed in place.
+- Until you migrate, every other `toly` command stops and says so.
+- Variables are now `TOLY_*`. Update any that you set yourself.
+- Delete the old `tayassu` binary afterwards. Running it against the migrated
+  data can drop settings that it does not know.
 
 ## Bring in your existing logins
 

@@ -5,6 +5,9 @@ use std::path::{Path, PathBuf};
 /// Application directory name used under XDG base directories.
 pub const APP_DIR_NAME: &str = "toly";
 
+/// Directory name used while the application was called `tayassu`.
+pub const LEGACY_APP_DIR_NAME: &str = "tayassu";
+
 /// Configuration filename stored under `$XDG_CONFIG_HOME/toly/`.
 pub const CONFIG_FILE_NAME: &str = "config.toml";
 

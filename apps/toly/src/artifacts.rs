@@ -1,6 +1,7 @@
 //! Managed artifacts shared between `setup` and `uninstall`.
 
 use crate::app::App;
+use crate::legacy::LegacyData;
 use crate::shell::{FISH_DIR_NAME, ShellKind, ShellPaths, strip_marked_block};
 use crate::systemd::{Systemctl, SystemdUnits};
 use anyhow::{Context, Result};
@@ -358,6 +359,12 @@ impl ManagedArtifact for UserData {
     fn planned_removals(&self, app: &App) -> Result<Vec<String>> {
         Ok(Self::data_dirs(app)
             .into_iter()
+            .chain(
+                LegacyData::of(&app.paths)
+                    .links()
+                    .into_iter()
+                    .map(|link| link.from),
+            )
             .map(|dir| dir.display().to_string())
             .collect())
     }
@@ -372,11 +379,18 @@ impl ManagedArtifact for UserData {
             return Err(error)
                 .with_context(|| format!("failed to remove {}", config_file.display()));
         }
+        let links = LegacyData::of(&app.paths).links();
         let mut removed = Vec::new();
         for dir in Self::data_dirs(app).into_iter().rev() {
             fs::remove_dir_all(&dir)
                 .with_context(|| format!("failed to remove {}", dir.display()))?;
             removed.push(format!("removed {}", dir.display()));
+        }
+        // They would point nowhere now.
+        for link in links {
+            fs::remove_file(&link.from)
+                .with_context(|| format!("failed to remove {}", link.from.display()))?;
+            removed.push(format!("removed {}", link.from.display()));
         }
         Ok(removed)
     }

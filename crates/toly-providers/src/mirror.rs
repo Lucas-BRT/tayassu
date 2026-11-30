@@ -24,13 +24,38 @@ pub const OWNED_ROOTS: &[&str] = &[
 pub const OTHER_LOGIN_ROOTS: &[&str] = &[".config/anthropic"];
 
 /// Roots kept private per profile so per-account data never leaks between accounts.
-pub const PRIVATE_ROOTS: &[&str] = &[".cache", ".local/state", ".config/toly"];
+pub const PRIVATE_ROOTS: &[&str] = &[".cache", ".local/state", ".config/toly", ".config/tayassu"];
 
 /// Directory name of the `toly` data root; everything below it (all profiles) is never mirrored.
 const TOLY_DIR: &str = "toly";
 
+/// Data root name used while the application was called `tayassu`. A migration leaves a
+/// link there, so it leads to the same profiles.
+const LEGACY_DATA_DIR: &str = "tayassu";
+
 /// Suffix appended to a pre-existing profile entry moved aside when a mirror link replaces it.
 pub const BACKUP_SUFFIX: &str = ".toly-backup";
+
+/// Suffix of backups made while the application was called `tayassu`.
+const LEGACY_BACKUP_SUFFIX: &str = ".tayassu-backup";
+
+/// Whether `name` is an entry that mirroring moved aside.
+fn is_backup(name: &str) -> bool {
+    name.ends_with(BACKUP_SUFFIX) || name.ends_with(LEGACY_BACKUP_SUFFIX)
+}
+
+/// Every relative path under `real_home` that leads to the data root holding `profile_dir`.
+#[must_use]
+pub fn data_roots_rel(profile_dir: &Path, real_home: &Path) -> Vec<PathBuf> {
+    let Some(root) = data_root_rel(profile_dir, real_home) else {
+        return Vec::new();
+    };
+    let legacy = root
+        .file_name()
+        .is_some_and(|name| name == TOLY_DIR)
+        .then(|| root.with_file_name(LEGACY_DATA_DIR));
+    std::iter::once(root).chain(legacy).collect()
+}
 
 /// Returns the relative path under `real_home` holding the whole `toly` data root, if
 /// `profile_dir` lives under `real_home`.
@@ -66,7 +91,7 @@ pub fn skip_roots(profile_dir: &Path, real_home: &Path) -> Vec<PathBuf> {
         .chain(PRIVATE_ROOTS)
         .map(PathBuf::from)
         .collect();
-    skip.extend(data_root_rel(profile_dir, real_home));
+    skip.extend(data_roots_rel(profile_dir, real_home));
     skip
 }
 
@@ -84,7 +109,7 @@ pub fn find_backups(state_root: &Path) -> Vec<PathBuf> {
         found.extend(
             entries
                 .flatten()
-                .filter(|entry| entry.file_name().to_string_lossy().ends_with(BACKUP_SUFFIX))
+                .filter(|entry| is_backup(&entry.file_name().to_string_lossy()))
                 .map(|entry| entry.path()),
         );
     }
@@ -100,7 +125,7 @@ fn walk(real_home: &Path, rel: &Path, skip: &[PathBuf], out: &mut Vec<SharedLink
     names.sort();
     for name in names {
         let child = rel.join(&name);
-        if skip.contains(&child) || name.to_string_lossy().ends_with(BACKUP_SUFFIX) {
+        if skip.contains(&child) || is_backup(&name.to_string_lossy()) {
             continue;
         }
         let source = real_home.join(&child);

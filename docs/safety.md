@@ -163,10 +163,10 @@ written through a link stays there.
 
 | Command | What is deleted | Confirmation | Checks running sessions |
 | --- | --- | --- | --- |
-| `toly rm <id> --purge` | That account's profile directory. | No | **Unreleased:** `run` sessions only. 0.6.1: no. |
+| `toly rm <id> --purge` | That account's profile directory. | No | **Unreleased:** `run` sessions only. tayassu 0.6.1: no. |
 | `toly add <provider> <id>` | Login files left in a profile with the same provider and id. | No | No |
 | `toly import --move-auth` | Certain files in your real home. | No | No |
-| `toly uninstall --purge` | `~/.config/toly`, `~/.local/state/toly` and `~/.local/share/toly`, including every profile and credential. | Yes, unless `--yes` | **Unreleased:** `run` sessions only. 0.6.1: no. |
+| `toly uninstall --purge` | `~/.config/toly`, `~/.local/state/toly` and `~/.local/share/toly`, including every profile and credential. | Yes, unless `--yes` | **Unreleased:** `run` sessions only. tayassu 0.6.1: no. |
 
 `import` and `uninstall` have `--dry-run`; use it first. Close all agents before
 removing accounts or purging.

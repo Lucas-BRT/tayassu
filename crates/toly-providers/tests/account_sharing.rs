@@ -578,3 +578,35 @@ fn recreating_a_legacy_profile_drops_its_links_to_the_host() {
         );
     }
 }
+
+#[test]
+fn the_link_a_migration_leaves_never_exposes_the_profiles() {
+    let fixture = Fixture::new();
+    let data = fixture.path().join(".local/share/toly");
+    fs::create_dir_all(data.join("profiles")).expect("data root");
+    let legacy = fixture.path().join(".local/share/tayassu");
+    std::os::unix::fs::symlink(&data, &legacy).expect("legacy link");
+    write(fixture.path(), ".config/tayassu/config.toml", SHARED);
+    let place = |account: &AccountConfig| {
+        AdapterRegistry
+            .adapter_for(account.provider)
+            .build_environment(account, &data.join("profiles"))
+    };
+
+    let shared = place(&account("new", ProviderKind::Agy));
+    shared.prepare(fixture.path()).expect("prepare");
+    for rel in [
+        ".local/share/tayassu",
+        ".local/share/toly",
+        ".config/tayassu",
+    ] {
+        assert!(!shared.state_root().join(rel).exists(), "{rel} is shared");
+    }
+
+    let mut declared = account("declared", ProviderKind::Custom);
+    declared.shared_home_links = vec![".local/share/tayassu".to_owned()];
+    assert!(matches!(
+        place(&declared).prepare(fixture.path()),
+        Err(ProviderError::SharedLinkExposesLogin { .. })
+    ));
+}

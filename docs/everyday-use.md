@@ -186,7 +186,7 @@ as orphaned.
 **Unreleased:** `rm`, with or without `--purge`, is refused while a
 `toly run` session (including the shell wrappers) is using the account. Close
 the agent first; there is no override flag. Records left by processes that have
-exited do not block. In 0.6.1, `rm` does not check for sessions.
+exited do not block. In tayassu 0.6.1, `rm` does not check for sessions.
 
 Even with that check, only `run` sessions are tracked. Before removing an
 account, close these yourself: `toly login` (including the login started by
@@ -231,7 +231,7 @@ removed. `--yes` only skips the confirmation, and there is no override flag.
 Records left by processes that have exited do not block. The check is repeated
 after the confirmation, and a `run` started during the deletion does not launch
 an agent. `uninstall` without `--purge` keeps your profiles and does not check.
-In 0.6.1, `--purge` does not check for sessions.
+In tayassu 0.6.1, `--purge` does not check for sessions.
 
 The check has the same limits as the one in
 [removing an account](#removing-an-account): close everything listed there

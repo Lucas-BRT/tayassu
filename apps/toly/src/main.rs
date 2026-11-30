@@ -5,6 +5,8 @@ mod cli;
 mod commands;
 mod decision;
 mod doctor;
+mod legacy;
+mod legacy_integrations;
 mod opencode_usage;
 mod probing;
 mod quota_rpc;
@@ -18,7 +20,7 @@ mod systemd;
 mod tui;
 mod update_notifier;
 
-use anyhow::Result;
+use anyhow::{Context, Result, bail};
 use app::{App, Execute};
 use artifacts::SystemdTimer;
 use chrono::Utc;
@@ -26,6 +28,7 @@ use clap::{CommandFactory, Parser};
 use clap_complete::CompleteEnv;
 use cli::Cli;
 use commands::Command;
+use legacy::LegacyData;
 use session::{INTERRUPTS, install_ctrlc_handler, prune_all_sessions};
 use shell::COMPLETION_ENV;
 use spawn::SIGINT_EXIT_CODE;
@@ -33,7 +36,7 @@ use std::env;
 use std::io::{self, IsTerminal};
 use std::process;
 use systemd::{Systemctl, SystemdUnits};
-use toly_store::RuntimeState;
+use toly_store::{RuntimeState, XdgPaths};
 use tracing_subscriber::EnvFilter;
 use update_notifier::UpdateNotifier;
 
@@ -47,6 +50,9 @@ fn main() -> Result<()> {
         .var(COMPLETION_ENV)
         .complete();
     let cli = Cli::parse();
+    // Before anything is loaded or written, so that no empty setup is created next to the
+    // old one.
+    require_migrated_data(cli.command.as_ref())?;
     let mut app = App::load()?;
     let mut stdout = io::stdout();
 
@@ -73,6 +79,21 @@ fn main() -> Result<()> {
     result
 }
 
+/// Stops every command but `migrate` while data of the former name is still in place.
+fn require_migrated_data(command: Option<&Command>) -> Result<()> {
+    if matches!(command, Some(Command::Migrate(_))) {
+        return Ok(());
+    }
+    let paths = XdgPaths::from_env().context("failed to resolve XDG directories")?;
+    if let Some(step) = LegacyData::of(&paths).pending().first() {
+        bail!(
+            "found data from tayassu, the former name of toly, in {}; run `toly migrate` (add --dry-run to preview)",
+            step.from.display()
+        );
+    }
+    Ok(())
+}
+
 /// Repairs units broken by an `update` that an older binary executed.
 ///
 /// That update never runs the new binary, and the dead timer cannot run it either, so the
@@ -82,7 +103,8 @@ fn repair_probe_units(command: Option<&Command>, app: &App) {
     if matches!(
         command,
         Some(
-            Command::Activate(_)
+            Command::Migrate(_)
+                | Command::Activate(_)
                 | Command::HasAccount { .. }
                 | Command::CheckUpdate
                 | Command::Update(_)

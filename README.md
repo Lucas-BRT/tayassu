@@ -1,4 +1,4 @@
-# toly
+# Toly
 
 [![CI](https://github.com/Lucas-BRT/toly/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Lucas-BRT/toly/actions/workflows/ci.yml?query=branch%3Amain)
 [![Latest release](https://img.shields.io/github/v/release/Lucas-BRT/toly)](https://github.com/Lucas-BRT/toly/releases/latest)
@@ -13,9 +13,9 @@ available. It supports `agy` (Antigravity), `claude` (Claude Code), `codex`,
 It is for people who legitimately hold more than one account, each with its own
 usage limits, and do not want to log out and back in to switch.
 
-![Pixel-art animation titled Toly, the planned new name of toly: a large tan armadillo and three smaller teal, blue and purple ones walk through a dark forest](docs/assets/armadillos.gif)
+![Pixel-art animation titled Toly: a large tan armadillo and three smaller teal, blue and purple ones walk through a dark forest](docs/assets/armadillos.gif)
 
-<sub>Toly is the planned new name and interface. This is a preview of its mascot: the current CLI is still toly and does not look like this.</sub>
+<sub>The Toly mascot, a Brazilian three-banded armadillo. The interface that shows it is still being built. Toly was formerly called tayassu: see <a href="docs/getting-started.md#coming-from-tayassu">migrating</a>.</sub>
 
 ## What it does
 
@@ -29,6 +29,9 @@ How much quota information is available
 [depends on the provider](docs/configuration.md#quota-sources).
 
 ## Install
+
+There is no release under the Toly name yet. Until there is,
+[build from source](docs/getting-started.md#build-from-source).
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Lucas-BRT/toly/main/install.sh | bash
@@ -85,13 +88,13 @@ The pages follow `develop` and mark **Unreleased** behaviour.
   user, and [some of your settings and tooling are
   shared](docs/safety.md#what-is-shared) with each profile. **Unreleased:** new
   accounts share only a per-provider list;
-  [older accounts](docs/safety.md#older-accounts), and 0.6.x, can share logins
+  [older accounts](docs/safety.md#older-accounts), and tayassu 0.6.x, can share logins
   with your home.
 - `toly rm <id> --purge` deletes that account's profile, without
   confirmation.
 - `toly uninstall --purge` deletes **all** profiles and credentials.
-  **Unreleased:** it is refused while a `toly run` session is live; 0.6.1
-  does not check. [Not every process is
+  **Unreleased:** it is refused while a `toly run` session is live; tayassu 0.6.1
+  did not check. [Not every process is
   tracked](docs/everyday-use.md#uninstall).
 - `toly import --move-auth` deletes
   [files from your real home](docs/safety.md#import---move-auth).

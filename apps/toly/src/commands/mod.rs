@@ -9,6 +9,7 @@ mod doctor;
 mod import;
 pub(crate) mod login;
 mod ls;
+mod migrate;
 mod probe;
 mod providers;
 mod rm;
@@ -70,6 +71,8 @@ pub enum Command {
     Providers(providers::Providers),
     /// Remove toly hooks, timer, and binary.
     Uninstall(uninstall::Uninstall),
+    /// Bring over the data of tayassu, the former name of toly.
+    Migrate(migrate::Migrate),
     /// Manage cooldowns by hand.
     #[command(hide = true)]
     Cooldown(cooldown::Cooldown),
@@ -111,6 +114,7 @@ impl Execute for Command {
             Self::Update(c) => c.execute(app, out),
             Self::Providers(c) => c.execute(app, out),
             Self::Uninstall(c) => c.execute(app, out),
+            Self::Migrate(c) => c.execute(app, out),
             Self::Cooldown(c) => c.execute(app, out),
             Self::CheckUpdate => crate::update_notifier::UpdateNotifier::refresh_cache(
                 &crate::release::GitHubReleases::new(),

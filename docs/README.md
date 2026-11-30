@@ -15,11 +15,11 @@ Pick the page that matches what you need.
 
 ## Versions
 
-These pages describe the `develop` branch. The latest release is **0.6.1**, which
-is what the install script and `toly update` give you by default. Behaviour
-that is not in that release is marked **Unreleased**. Run `toly --version` to
-see what you have; `toly <command> --help` describes the commands and flags of
-the installed binary.
+These pages describe the `develop` branch. Toly was called **tayassu** up to
+release **0.6.1**, and no release carries the new name yet, so
+[build from source](getting-started.md#build-from-source). Behaviour that
+tayassu 0.6.1 did not have is marked **Unreleased**. Coming from tayassu? See
+[migrating](getting-started.md#coming-from-tayassu).
 
-A source build of `develop` also reports 0.6.1, because the version number has
+A source build of `develop` still reports 0.6.1, because the version number has
 not been changed yet.

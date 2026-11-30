@@ -1,5 +1,5 @@
 use crate::error::ProviderError;
-use crate::mirror::{BACKUP_SUFFIX, OTHER_LOGIN_ROOTS, data_root_rel, mirror_plan, skip_roots};
+use crate::mirror::{BACKUP_SUFFIX, OTHER_LOGIN_ROOTS, data_roots_rel, mirror_plan, skip_roots};
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -27,6 +27,9 @@ const PROFILE_LOCK_FILE: &str = ".toly-profile.lock";
 
 /// Manifest tracking symlinks created by `toly` so removed config entries are cleaned up.
 const MANAGED_LINKS_MANIFEST: &str = ".toly-links.json";
+
+/// The same manifest as written while the application was called `tayassu`.
+const LEGACY_LINKS_MANIFEST: &str = ".tayassu-links.json";
 
 /// Restrictive Unix directory mode (`rwx------`) applied to newly created profile directories.
 #[cfg(unix)]
@@ -327,14 +330,14 @@ impl ProfileEnvironment {
         if self.login_paths.is_empty() {
             return Ok(());
         }
-        let data_root = data_root_rel(&self.profile_dir, real_home);
+        let data_roots = data_roots_rel(&self.profile_dir, real_home);
         for link in shared_links {
             let path = validate_relative_link(link)?;
             let exposes_login = self
                 .login_paths
                 .iter()
                 .map(Path::new)
-                .chain(data_root.as_deref())
+                .chain(data_roots.iter().map(PathBuf::as_path))
                 .any(|login| path.starts_with(login) || login.starts_with(path));
             if exposes_login {
                 return Err(ProviderError::SharedLinkExposesLogin { path: link.clone() });
@@ -498,7 +501,9 @@ fn reconcile_symlinks(
     mirrored: &BTreeSet<String>,
 ) -> Result<(), ProviderError> {
     let manifest_path = profile_dir.join(MANAGED_LINKS_MANIFEST);
+    let legacy_manifest = profile_dir.join(LEGACY_LINKS_MANIFEST);
     let previous: BTreeSet<String> = fs::read_to_string(&manifest_path)
+        .or_else(|_| fs::read_to_string(&legacy_manifest))
         .ok()
         .and_then(|raw| serde_json::from_str(&raw).ok())
         .unwrap_or_default();

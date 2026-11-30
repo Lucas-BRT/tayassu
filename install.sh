@@ -44,7 +44,7 @@ resolve_tag() {
     printf '%s' "$latest"
     return
   fi
-  printf 'v0.4.0'
+  die "could not look up the latest release; set TOLY_VERSION to the release tag to install"
 }
 
 get_installed_version() {
@@ -131,6 +131,12 @@ case ":${PATH}:" in
 esac
 
 # Configure shell activation and completion (non-fatal).
+# Data of tayassu, the former name, has to be moved before any other command works.
+if [ -d "${XDG_CONFIG_HOME:-${HOME}/.config}/tayassu" ] &&
+  [ ! -L "${XDG_CONFIG_HOME:-${HOME}/.config}/tayassu" ]; then
+  log "Found data from tayassu. Close its sessions, then run: ${BIN_NAME} migrate"
+  exit 0
+fi
 "${INSTALL_DIR}/${BIN_NAME}" setup completion || log "Warning: could not configure shell completion; run 'toly setup completion' to retry."
 log "Optional: run 'toly setup shell' to enable provider wrappers."
 

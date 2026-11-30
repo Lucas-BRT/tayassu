@@ -181,8 +181,8 @@ has a percentage above zero, or an unlimited plan. If none qualifies, the comman
 fails and explains why.
 
 **Unreleased:** quota is fetched before the first launch and again before every
-failover launch, because the previous agent may have run for hours. (0.6.1
-fetches once, before the first launch.) With this:
+failover launch, because the previous agent may have run for hours. (tayassu 0.6.1
+fetched once, before the first launch.) With this:
 
 - Each fetch reloads the account list from `config.toml` and probes the accounts
   routing could still pick, leaving out those that already failed in this run.
@@ -265,7 +265,7 @@ The first run happens 2 minutes after the timer starts, then once per interval.
 `toly probe` by hand or from your own scheduler.
 
 **Unreleased:** when `setup` rewrites the units, it also restarts the timer if it
-is active, so a new interval applies at once. In 0.6.1, after changing the
+is active, so a new interval applies at once. In tayassu 0.6.1, after changing the
 interval, run `systemctl --user restart toly-probe.timer`.
 
 With `--notify`, `notify-send` reports a cooldown that has cleared.
@@ -278,25 +278,8 @@ and reports them (the exception is an executable path broken by an earlier
 update, which it corrects), and applies changes with `daemon-reload` and
 `try-restart`, so a stopped timer stays stopped.
 
-An update is performed by the binary being replaced, so updating **from** an
-older version still has the old behaviour:
-
-- Updating from 0.6.1 or earlier leaves the service pointing at
-  `toly (deleted)` and resets the interval to 15 minutes, so background probes
-  stop working.
-- If the new release contains the fix, the next toly command you run (for
-  example `toly ls`) repairs the path and restarts an active timer.
-- The lost interval cannot be recovered automatically.
-- 0.6.1 does not contain the fix.
-
-In both cases, after such an update, set your interval again and restart the
-timer (replace `30` with your own number of minutes):
-
-```bash
-toly setup --interval-minutes 30
-systemctl --user daemon-reload
-systemctl --user restart toly-probe.timer
-```
+An update is performed by the binary being replaced. tayassu 0.6.1 cannot update
+to Toly: [migrate](getting-started.md#coming-from-tayassu) instead.
 
 ## Shell integration
 
@@ -384,7 +367,7 @@ fixed path outside `HOME` or in an environment variable is
 [`--isolate-tools`](safety.md#isolating-tooling) and declare what the tool needs
 with `--share`.
 
-> **Warning:** in 0.6.0 and 0.6.1, and in accounts created with them, your real
+> **Warning:** in tayassu 0.6.0 and 0.6.1, and in accounts created with them, your real
 > home is linked into the profile, so **custom accounts can share one login**.
 > See [older accounts](safety.md#older-accounts).
 

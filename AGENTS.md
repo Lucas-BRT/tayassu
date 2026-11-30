@@ -48,3 +48,7 @@ cargo run --locked --release -p toly-mascot-preview
 - Make atomic commits: one cohesive logical change per commit, never mixing unrelated edits.
 - `commit-msg` enforces Conventional Commits (`feat|fix|chore|docs|refactor|test|ci|build|perf|style|revert`).
 - `pre-push` runs `cargo fmt --check` and `cargo clippy --locked --workspace --all-targets -- -D warnings`.
+
+## Former name
+
+The application was `tayassu`. The old name may appear only where existing installations are handled: `apps/toly/src/legacy*.rs`, the profile manifest, backup and data root names in `toly-providers`, `LEGACY_APP_DIR_NAME`, the installer notice and its test, the migration tests and documentation about migrating or about tayassu releases.

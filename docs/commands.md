@@ -2,7 +2,7 @@
 
 `toly [COMMAND]`. Without a command it runs `ls`. Every command accepts
 `-h`/`--help`; `-V`/`--version` prints the version. **Unreleased** marks
-behaviour that is not in 0.6.1.
+behaviour that tayassu 0.6.1 did not have.
 
 Providers are `agy`, `claude`, `codex`, `copilot`, `opencode` and `custom`
 (`antigravity`, `claude-code` and `github-copilot` are accepted aliases). Account
@@ -20,7 +20,7 @@ lower case.
 | [`setup`](#setup), [`activate`](#activate) | Probe timer, completion and wrappers. |
 | [`config`](#config), [`cooldown`](#cooldown) | Settings and manual cooldowns. |
 | [`doctor`](#doctor) | Diagnose problems. |
-| [`update`](#update), [`providers update`](#providers-update), [`uninstall`](#uninstall) | Maintenance. |
+| [`update`](#update), [`providers update`](#providers-update), [`migrate`](#migrate), [`uninstall`](#uninstall) | Maintenance. |
 
 ## ls
 
@@ -235,6 +235,14 @@ update`, `claude update`, `copilot update` and `opencode upgrade`, including the
 executables set as `binary_override`. toly has no updater command for Codex or
 custom CLIs; update them the way you installed them.
 
+## migrate
+
+`toly migrate [--dry-run] [-y|--yes]`
+
+**Unreleased.** Moves the data of tayassu, the former name, and replaces its
+probe timer and shell hooks. See
+[coming from tayassu](getting-started.md#coming-from-tayassu).
+
 ## uninstall
 
 `toly uninstall [--dry-run] [-y|--yes] [--purge]`
@@ -244,5 +252,5 @@ deletes all configuration, state and profiles. It asks for confirmation unless
 `--yes` is given.
 
 **Unreleased:** `--purge` is refused while any account has a live `toly run`
-session, even with `--yes`. In 0.6.1 it does not check. See
+session, even with `--yes`. In tayassu 0.6.1 it does not check. See
 [uninstall](everyday-use.md#uninstall) for what is not tracked.

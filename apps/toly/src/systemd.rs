@@ -55,7 +55,7 @@ impl Systemctl {
     }
 
     /// Runs `systemctl --user <args>` quietly, returning whether it succeeded.
-    fn user(&self, args: &[&str]) -> bool {
+    pub fn user(&self, args: &[&str]) -> bool {
         Command::new(&self.program)
             .arg("--user")
             .args(args)
@@ -63,6 +63,20 @@ impl Systemctl {
             .stderr(Stdio::null())
             .status()
             .is_ok_and(|status| status.success())
+    }
+
+    /// Enables and starts the probe timer, returning whether it succeeded.
+    #[must_use]
+    pub fn enable_probe_timer(&self) -> bool {
+        self.user(&["enable", "--now", SYSTEMD_TIMER_NAME])
+    }
+
+    /// How to enable the probe timer by hand.
+    #[must_use]
+    pub fn enable_instructions() -> String {
+        format!(
+            "enable it with: systemctl --user daemon-reload && systemctl --user enable --now {SYSTEMD_TIMER_NAME}"
+        )
     }
 
     /// Best-effort reload followed by a restart of the probe timer if it is active.
@@ -249,6 +263,16 @@ impl SystemdUnits {
                     .0
                     == unit
             })
+    }
+
+    /// Reads the interval of a timer, whoever wrote it, when it is a number of minutes.
+    #[must_use]
+    pub fn timer_interval(unit: &str) -> Option<u64> {
+        unit.lines()
+            .find_map(|line| line.trim().strip_prefix(INTERVAL_DIRECTIVE))
+            .and_then(|value| value.strip_suffix('m'))
+            .and_then(|minutes| minutes.parse().ok())
+            .filter(|minutes| *minutes > 0)
     }
 
     /// Returns the interval of a timer rendered by this or an earlier release.
