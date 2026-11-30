@@ -16,6 +16,13 @@ Operational conventions for `toly`.
 - `tools/`: development utilities (never `xtask/`).
 - `tools/mascot-preview`: developer preview of `toly-mascot`. It has `publish = false` and is never packaged or installed for end users: release packaging and `install.sh` take only the `toly` binary.
 
+## Recipes
+
+The `justfile` holds the recurring commands; `just` lists them. `just check` runs what
+CI checks, and `just hooks` enables the Git hooks. Its `install` and `uninstall` recipes
+are for people installing from source: never run them against a real installation to try
+a change; use a temporary `HOME` and `CARGO_INSTALL_ROOT`.
+
 ## Mascot preview
 
 Run it in a real terminal of at least 80x24 (`q` quits, `r` replays the roll-in):
