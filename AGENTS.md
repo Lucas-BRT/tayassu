@@ -11,7 +11,7 @@ Operational conventions for `tayassu`.
 - `apps/tayassu`: CLI binary (`anyhow`, `clap`, `tracing`, `tracing-subscriber`).
 - `crates/tayassu-core`: domain types, quota/cooldown state machine, account selection policy (`thiserror`).
 - `crates/tayassu-mascot`: quadrant armadillo sprites, coats, postures, animation schedule, and ratatui widget; the binary only reads its shade counts and does not draw it yet. Motion and color fallback behaviour is documented in the crate docs. A fingerprint test pins every cell of every frame to the approved prototype; change it only together with an approved art change.
-- `crates/tayassu-providers`: `ProviderAdapter` trait, Linux profile isolation (native env var or symlinked fake `HOME`), and provider implementations (`agy`, `claude`, `codex`, `custom`).
+- `crates/tayassu-providers`: `ProviderAdapter` trait on top of the small `Provider` base, whose optional capabilities (`AuthFlow`, `LaunchRules`) hold where a provider departs from running its CLI in a profile; Linux profile isolation (native env var or symlinked fake `HOME`); and provider implementations (`agy`, `claude`, `codex`, `copilot`, `opencode`, `custom`). Put a new provider-specific behaviour in a capability, not in a `ProviderKind` check in the application, and never make one provider refer to another.
 - `crates/tayassu-store`: XDG config (`config.toml`) and atomic state persistence (`state.json`).
 - `tools/`: development utilities (never `xtask/`).
 - `tools/mascot-preview`: developer preview of `tayassu-mascot`. It has `publish = false` and is never packaged or installed for end users: release packaging and `install.sh` take only the `tayassu` binary.

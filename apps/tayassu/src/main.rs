@@ -2,8 +2,6 @@ mod app;
 mod artifacts;
 mod claude_usage;
 mod cli;
-#[cfg(target_os = "linux")]
-mod codex_daemon;
 mod commands;
 mod decision;
 mod doctor;

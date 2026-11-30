@@ -1,6 +1,6 @@
 use crate::app::{App, Execute};
 use crate::shell::provider_candidates;
-use crate::spawn::transfer_opencode_auth;
+use crate::spawn::transfer_credentials;
 use anyhow::{Context, Result};
 use chrono::Utc;
 use clap::Args;
@@ -10,7 +10,7 @@ use std::io::Write;
 use tayassu_core::{AccountConfig, DEFAULT_ACCOUNT_PRIORITY, ProviderKind};
 use tayassu_mascot::Coat;
 use tayassu_providers::{
-    AdapterRegistry, DiscoveredAgent, FAKE_HOME_SUBDIR, HostDiscovery, IsolationStrategy,
+    AdapterRegistry, AuthFlow, DiscoveredAgent, FAKE_HOME_SUBDIR, HostDiscovery, IsolationStrategy,
     MigrationMode, ProfileEnvironment,
 };
 use tracing::warn;
@@ -129,21 +129,19 @@ impl Import {
                 summary.removed_source_files
             )?;
             writeln!(out, "  update-safety: {}", agent.update_safety_note)?;
-            let credentials_transferred = agent.provider == ProviderKind::Opencode
-                && match transfer_opencode_auth(
-                    &agent.binary_path,
-                    &profile_env,
-                    &app.paths.home_dir,
-                ) {
-                    Ok(()) => {
-                        writeln!(out, "  credentials: exported from host and imported")?;
-                        true
-                    }
-                    Err(err) => {
-                        warn!(error = %err, "opencode credential transfer failed");
-                        false
-                    }
-                };
+            let transferred = adapter
+                .auth_flow()
+                .and_then(AuthFlow::credential_transfer)
+                .map(|transfer| {
+                    transfer_credentials(
+                        agent.provider,
+                        transfer,
+                        &agent.binary_path,
+                        &profile_env,
+                        &app.paths.home_dir,
+                    )
+                });
+            let credentials_transferred = report_transfer(agent.provider, transferred, out)?;
             if summary.requires_relogin && !credentials_transferred {
                 writeln!(
                     out,
@@ -153,6 +151,26 @@ impl Import {
             }
         }
         Ok(())
+    }
+}
+
+/// Reports a credential transfer, if the provider has one, and whether it succeeded. A
+/// failure only warns: the user can still sign in.
+fn report_transfer(
+    provider: ProviderKind,
+    transferred: Option<Result<()>>,
+    out: &mut dyn Write,
+) -> Result<bool> {
+    match transferred {
+        Some(Ok(())) => {
+            writeln!(out, "  credentials: exported from host and imported")?;
+            Ok(true)
+        }
+        Some(Err(err)) => {
+            warn!(error = %err, "{provider} credential transfer failed");
+            Ok(false)
+        }
+        None => Ok(false),
     }
 }
 

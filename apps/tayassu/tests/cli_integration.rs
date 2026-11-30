@@ -3232,8 +3232,14 @@ fn import_pipes_opencode_credentials_into_the_new_profile() {
     assert!(failed.status.success(), "{failed:?}");
     assert!(!String::from_utf8_lossy(&failed.stdout).contains("credentials: exported"));
     let stderr = String::from_utf8_lossy(&failed.stderr);
-    assert!(stderr.contains("opencode credential transfer failed"), "{stderr}");
-    assert!(stderr.contains("`opencode auth export` exited with"), "{stderr}");
+    assert!(
+        stderr.contains("opencode credential transfer failed"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("`opencode auth export` exited with"),
+        "{stderr}"
+    );
 }
 
 #[cfg(unix)]
@@ -3264,8 +3270,7 @@ fn required_quota_passes_agy_the_model_of_the_measured_family() {
         let conflict = env.run_cli(&["run", "agy", "--require-quota", "--", "-m", "other"]);
         assert!(!conflict.status.success(), "{conflict:?}");
         assert!(
-            String::from_utf8_lossy(&conflict.stderr)
-                .contains("an explicit agent model conflicts"),
+            String::from_utf8_lossy(&conflict.stderr).contains("an explicit agent model conflicts"),
             "{conflict:?}"
         );
     }
