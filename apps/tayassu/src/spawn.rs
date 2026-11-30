@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::env;
 use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command as ProcessCommand, ExitStatus, Output, Stdio};
+use std::process::{self, Command as ProcessCommand, ExitStatus, Output, Stdio};
 use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -47,6 +47,37 @@ const OPENCODE_AUTH_TRANSFER_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Maximum credential payload accepted from `opencode auth export`.
 const OPENCODE_AUTH_MAX_BYTES: u64 = 1024 * 1024;
+
+/// The status a run ended with: the agent's own, so wrappers and scripts can see it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
+pub struct AgentExit {
+    code: i32,
+}
+
+impl AgentExit {
+    /// A run with nothing to report: the agent succeeded, or none was launched.
+    pub const SUCCESS: Self = Self { code: 0 };
+
+    /// The exit code of a failed or successful run.
+    pub const fn from_code(code: i32) -> Self {
+        Self { code }
+    }
+
+    /// Ends the CLI with the agent's status if it failed; destructors do not run.
+    pub fn exit_process_if_failed(self) {
+        if self != Self::SUCCESS {
+            process::exit(self.code);
+        }
+    }
+}
+
+impl From<ExitStatus> for AgentExit {
+    /// A process ended by a signal has no code and counts as a plain failure.
+    fn from(status: ExitStatus) -> Self {
+        Self::from_code(status.code().unwrap_or(SIGNAL_FALLBACK_EXIT_CODE))
+    }
+}
 
 pub struct RunOutcome {
     pub status: ExitStatus,

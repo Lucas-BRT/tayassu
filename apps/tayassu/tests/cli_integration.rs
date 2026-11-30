@@ -2884,3 +2884,28 @@ fn routing_failure_lists_every_reason_and_the_next_release() {
     );
     assert!(stderr.contains(&expected), "{stderr}");
 }
+
+#[cfg(unix)]
+#[test]
+fn run_exits_with_the_status_of_the_agent() {
+    /// Exit status of a fake agent that fails.
+    const AGENT_FAILURE_CODE: i32 = 7;
+    /// Status of `tayassu` when a signal ends the agent, which then has no code.
+    const KILLED_AGENT_CODE: i32 = 1;
+    let env = TestEnv::new();
+    let agent = env.write_mock_script("agent.sh", "#!/bin/sh\nexit 0\n");
+    env.run_ok(&["add", "codex", "work", "--no-login", "--binary", &agent]);
+
+    for (body, expected) in [
+        ("exit 0".to_owned(), 0),
+        (format!("exit {AGENT_FAILURE_CODE}"), AGENT_FAILURE_CODE),
+        ("kill -KILL $$".to_owned(), KILLED_AGENT_CODE),
+    ] {
+        env.write_mock_script("agent.sh", &format!("#!/bin/sh\n{body}\n"));
+        // `auto run` is covered by `auto_run_refreshes_once_and_does_not_fail_over`.
+        for args in [&["run", "codex"][..], &["run", "--account", "work"]] {
+            let output = env.run_cli(args);
+            assert_eq!(output.status.code(), Some(expected), "{body} {output:?}");
+        }
+    }
+}

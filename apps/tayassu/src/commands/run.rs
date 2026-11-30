@@ -107,7 +107,9 @@ impl Execute for Run {
                 args: self.args,
             },
             &mut out,
-        )
+        )?
+        .exit_process_if_failed();
+        Ok(())
     }
 }
 
@@ -137,6 +139,8 @@ impl Execute for Where {
                 args: Vec::new(),
             },
             &mut out,
-        )
+        )?
+        .exit_process_if_failed();
+        Ok(())
     }
 }

@@ -3,7 +3,7 @@ use crate::commands::login::Login;
 use crate::decision::{RoutingDecision, Selection, SelectionReason, SkipCause, SkippedAccount};
 use crate::probing::probe_accounts;
 use crate::session::{RECEIVED_INT, SessionGuard, any_sessions_stale, prune_all_sessions};
-use crate::spawn::{SIGNAL_FALLBACK_EXIT_CODE, account_executable, spawn_capturing_stderr};
+use crate::spawn::{AgentExit, account_executable, spawn_capturing_stderr};
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use std::env;
@@ -79,7 +79,15 @@ impl App {
         clippy::too_many_lines,
         reason = "Keep the launch and retry lifecycle together"
     )]
-    pub(crate) fn run_agent(&mut self, req: &RunRequest, out: &mut impl Write) -> Result<()> {
+    /// Routes `req` and runs the agent, failing over on a rate limit when allowed.
+    ///
+    /// Returns the status of the last agent that ran without ending this process, so that
+    /// a host that outlives the agent can report it.
+    pub(crate) fn run_agent(
+        &mut self,
+        req: &RunRequest,
+        out: &mut impl Write,
+    ) -> Result<AgentExit> {
         let cwd = env::current_dir().context("failed to resolve current directory")?;
         let project_cfg = ProjectConfig::discover(&cwd)
             .context("failed to load .tayassu.toml")?
@@ -106,16 +114,13 @@ impl App {
             if req.dry_run {
                 writeln!(out, "selection: native OpenCode configuration")?;
                 writeln!(out, "executable: {}", executable.display())?;
-                return Ok(());
+                return Ok(AgentExit::SUCCESS);
             }
             let status = process::Command::new(executable)
                 .args(&req.args)
                 .status()
                 .context("failed to launch OpenCode")?;
-            if !status.success() {
-                process::exit(status.code().unwrap_or(SIGNAL_FALLBACK_EXIT_CODE));
-            }
-            return Ok(());
+            return Ok(status.into());
         }
 
         let effective_policy = req
@@ -130,11 +135,12 @@ impl App {
         };
 
         if req.dry_run {
-            return self.preview_run(req, project_cfg.as_ref(), &cwd, out, effective_policy);
+            self.preview_run(req, project_cfg.as_ref(), &cwd, out, effective_policy)?;
+            return Ok(AgentExit::SUCCESS);
         }
         self.prune_stale_sessions()?;
 
-        let mut failed_accounts: Vec<(AccountId, i32)> = Vec::new();
+        let mut failed_accounts: Vec<(AccountId, AgentExit)> = Vec::new();
         for attempt in 1..=max_attempts {
             let selected =
                 self.select_for_attempt(req, project_cfg.as_ref(), &cwd, router, &failed_accounts);
@@ -148,9 +154,9 @@ impl App {
                 bucket,
                 reason,
             } = match (selected, failed_accounts.last()) {
-                (Err(error), Some((_, code))) => {
+                (Err(error), Some((_, exit))) => {
                     let _ = writeln!(io::stderr(), "tayassu: no fallback account: {error:#}");
-                    process::exit(*code);
+                    return Ok(*exit);
                 }
                 (result, _) => result?,
             };
@@ -187,7 +193,7 @@ impl App {
                 &arguments,
             )?;
 
-            let exit_code = outcome.status.code().unwrap_or(SIGNAL_FALLBACK_EXIT_CODE);
+            let exit = AgentExit::from(outcome.status);
             // A clean exit never signals a limit; stderr noise must not cool the account down.
             let rate_limit_hit = if outcome.status.success() {
                 None
@@ -203,21 +209,15 @@ impl App {
                     && !matches!(reason, SelectionReason::Forced | SelectionReason::Resume)
                 {
                     drop(session_guard);
-                    failed_accounts.push((account.id.clone(), exit_code));
+                    failed_accounts.push((account.id.clone(), exit));
                     continue;
                 }
             }
 
-            if !outcome.status.success() {
-                // Release the session counter first: `exit` skips destructors.
-                drop(session_guard);
-                // Propagate the agent's own status so shell wrappers and scripts see it.
-                process::exit(exit_code);
-            }
-            return Ok(());
+            return Ok(exit);
         }
 
-        Ok(())
+        Ok(AgentExit::SUCCESS)
     }
 
     fn prepare_profile_for_run(
@@ -256,7 +256,7 @@ impl App {
         project_cfg: Option<&ProjectConfig>,
         cwd: &Path,
         router: AccountRouter,
-        failed_accounts: &[(AccountId, i32)],
+        failed_accounts: &[(AccountId, AgentExit)],
     ) -> Result<Selection> {
         if req.require_quota {
             // The previous agent may have run for hours: probing an account removed
@@ -668,4 +668,88 @@ fn is_resume_invocation(args: &[String]) -> bool {
             .iter()
             .any(|flag| arg == flag || arg.starts_with(&format!("{flag}=")))
     })
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use tayassu_store::XdgPaths;
+    use tempfile::TempDir;
+
+    /// Executable file mode of the fake agent.
+    const SCRIPT_MODE: u32 = 0o755;
+    /// Exit status of a fake agent that fails.
+    const AGENT_FAILURE_CODE: i32 = 7;
+
+    /// An application over temporary directories with one account whose agent is a script.
+    struct Host {
+        dir: TempDir,
+        app: App,
+    }
+
+    impl Host {
+        fn new(agent: &str) -> Self {
+            let dir = TempDir::new().expect("temp dir");
+            let paths = XdgPaths::under(dir.path());
+            fs::create_dir_all(&paths.home_dir).expect("create fake home");
+            let script = dir.path().join("agent.sh");
+            fs::write(&script, format!("#!/bin/sh\n{agent}\n")).expect("write agent");
+            fs::set_permissions(&script, fs::Permissions::from_mode(SCRIPT_MODE))
+                .expect("make executable");
+            let mut account =
+                AccountConfig::new("work".parse().expect("id"), ProviderKind::Codex, "Codex");
+            account.binary_override = Some(script.display().to_string());
+            let mut config = AppConfig::default();
+            config.upsert_account(account);
+            config.save_atomic(&paths.config_file).expect("save config");
+            Self {
+                dir,
+                app: App {
+                    paths,
+                    config,
+                    state: RuntimeState::default(),
+                },
+            }
+        }
+
+        fn run(&mut self) -> AgentExit {
+            let request = RunRequest {
+                account: Some("work".parse().expect("id")),
+                provider: None,
+                chain: None,
+                model: None,
+                policy: None,
+                dry_run: false,
+                require_quota: false,
+                failover: false,
+                args: Vec::new(),
+            };
+            self.app
+                .run_agent(&request, &mut Vec::new())
+                .expect("run agent")
+        }
+
+        fn recorded_sessions(&self) -> u32 {
+            RuntimeState::load(&self.app.paths.state_file)
+                .expect("load state")
+                .status_for(&"work".parse().expect("id"))
+                .map_or(0, |status| status.active_sessions)
+        }
+    }
+
+    /// A host that outlives the agent, such as the TUI, must get the status back.
+    #[test]
+    fn run_agent_returns_a_failed_status_to_its_caller_and_releases_the_session() {
+        let mut host = Host::new(&format!(
+            "touch \"$CODEX_HOME/ran\"\nexit {AGENT_FAILURE_CODE}"
+        ));
+
+        for _ in 0..2 {
+            assert_eq!(host.run(), AgentExit::from_code(AGENT_FAILURE_CODE));
+            assert_eq!(host.recorded_sessions(), 0);
+        }
+        assert!(host.dir.path().join("profiles/codex/work/ran").exists());
+    }
 }
