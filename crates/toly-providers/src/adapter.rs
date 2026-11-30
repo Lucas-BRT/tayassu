@@ -6,6 +6,7 @@ use crate::provider::{
     AuthFlow, CredentialTransfer, HostToken, LaunchRules, Provider, QuotaServer, QuotaSource,
     StructuredReading,
 };
+use crate::translation::ArgDialect;
 use chrono::{DateTime, Local, NaiveDateTime, TimeDelta, Utc};
 use serde::Deserialize;
 use std::collections::BTreeSet;
@@ -1041,6 +1042,10 @@ impl AgyAdapter {
 }
 
 impl Provider for AgyAdapter {
+    fn arg_dialect(&self) -> Option<&'static dyn ArgDialect> {
+        Some(&crate::translation::AGY)
+    }
+
     fn kind(&self) -> ProviderKind {
         AGY_SPEC.kind
     }
@@ -1325,6 +1330,10 @@ struct ClaudeAuthStatus {
 pub struct ClaudeAdapter;
 
 impl Provider for ClaudeAdapter {
+    fn arg_dialect(&self) -> Option<&'static dyn ArgDialect> {
+        Some(&crate::translation::CLAUDE)
+    }
+
     fn kind(&self) -> ProviderKind {
         CLAUDE_SPEC.kind
     }
@@ -1415,6 +1424,10 @@ impl QuotaSource for ClaudeAdapter {
 pub struct CodexAdapter;
 
 impl Provider for CodexAdapter {
+    fn arg_dialect(&self) -> Option<&'static dyn ArgDialect> {
+        Some(&crate::translation::CODEX)
+    }
+
     fn kind(&self) -> ProviderKind {
         CODEX_SPEC.kind
     }
@@ -1500,6 +1513,10 @@ impl QuotaSource for CodexAdapter {
 pub struct CopilotAdapter;
 
 impl Provider for CopilotAdapter {
+    fn arg_dialect(&self) -> Option<&'static dyn ArgDialect> {
+        Some(&crate::translation::COPILOT)
+    }
+
     fn kind(&self) -> ProviderKind {
         COPILOT_SPEC.kind
     }
@@ -1564,6 +1581,10 @@ impl QuotaSource for CopilotAdapter {
 pub struct OpencodeAdapter;
 
 impl Provider for OpencodeAdapter {
+    fn arg_dialect(&self) -> Option<&'static dyn ArgDialect> {
+        Some(&crate::translation::OPENCODE)
+    }
+
     fn kind(&self) -> ProviderKind {
         OPENCODE_SPEC.kind
     }

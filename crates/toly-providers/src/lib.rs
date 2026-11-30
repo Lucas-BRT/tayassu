@@ -10,6 +10,7 @@ pub mod migration;
 pub mod mirror;
 pub mod provider;
 mod quota_snapshot;
+mod translation;
 
 pub use adapter::{
     AGY_PROBE_TIMEOUT_SECS, AdapterRegistry, AgyAdapter, AllowlistSpec, CLAUDE_CONFIG_DIR_ENV,
@@ -31,6 +32,7 @@ pub use provider::{
     StructuredReading,
 };
 pub use quota_snapshot::{parse_agy_statusline, parse_claude_statusline, parse_quota_snapshot};
+pub use translation::{ArgDialect, LaunchIntent, Loss, LossKind, Translation, translate};
 
 #[cfg(test)]
 mod tests {
