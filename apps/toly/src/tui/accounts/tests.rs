@@ -495,3 +495,93 @@ fn paging_a_crowded_detail_skips_no_line() {
     world.press(&mut state, KeyCode::PageUp);
     assert_ne!(world.screen(&state, None), last);
 }
+
+fn typed(world: &World, state: &mut AccountsState, text: &str) {
+    for letter in text.chars() {
+        assert_eq!(
+            world.press(state, KeyCode::Char(letter)),
+            AccountsEffect::None
+        );
+    }
+}
+
+#[test]
+fn editing_in_the_detail_saves_only_what_changed() {
+    let world = ready_and_logged_out();
+    let mut state = AccountsState::default();
+    world.press(&mut state, KeyCode::Enter);
+    world.press(&mut state, KeyCode::Char('e'));
+
+    // Keys that act on the detail are text while the form is open.
+    typed(&world, &mut state, " qejk?");
+    let screen = world.screen(&state, None);
+    assert_eq!(
+        World::line_with(&screen, "label"),
+        "│ label [alpha qejk?_] │"
+    );
+    assert!(screen.contains("enter save"), "{screen}");
+
+    let saved = world.press(&mut state, KeyCode::Enter);
+    assert_eq!(
+        saved,
+        AccountsEffect::Edit(AccountChange {
+            account: "alpha".parse().expect("id"),
+            label: Some("alpha qejk?".to_owned()),
+            priority: None,
+        })
+    );
+    assert!(state.edit.is_none() && state.detail.is_some());
+}
+
+#[test]
+fn an_invalid_priority_keeps_the_form_open_and_escape_discards_it() {
+    let world = ready_and_logged_out();
+    let mut state = AccountsState::default();
+    world.press(&mut state, KeyCode::Enter);
+    world.press(&mut state, KeyCode::Char('e'));
+    world.press(&mut state, KeyCode::Tab);
+    // The priority opens as 10; letters and a fourth digit are not typed.
+    typed(&world, &mut state, "x99");
+    assert_eq!(state.edit.as_ref().expect("form").priority, "109");
+    world.press(&mut state, KeyCode::Backspace);
+    typed(&world, &mut state, "0");
+    world.press(&mut state, KeyCode::Backspace);
+    typed(&world, &mut state, "0");
+    assert_eq!(state.edit.as_ref().expect("form").priority, "100");
+    world.press(&mut state, KeyCode::Backspace);
+    world.press(&mut state, KeyCode::Backspace);
+    world.press(&mut state, KeyCode::Backspace);
+
+    assert_eq!(
+        world.press(&mut state, KeyCode::Enter),
+        AccountsEffect::None
+    );
+    assert!(state.edit.is_some());
+    assert!(state.notice.as_deref().expect("why").contains("0 to 255"));
+    typed(&world, &mut state, "999");
+    assert_eq!(
+        world.press(&mut state, KeyCode::Enter),
+        AccountsEffect::None
+    );
+    assert!(state.edit.is_some());
+
+    assert_eq!(world.press(&mut state, KeyCode::Esc), AccountsEffect::None);
+    assert!(state.edit.is_none() && state.detail.is_some());
+    assert_eq!(state.notice, None);
+}
+
+#[test]
+fn saving_without_a_change_does_nothing_and_a_long_label_keeps_its_end_in_view() {
+    let mut world = ready_and_logged_out();
+    world.accounts[1].label = format!("{}end", "long ".repeat(30));
+    let mut state = AccountsState::default();
+    world.press(&mut state, KeyCode::Enter);
+    world.press(&mut state, KeyCode::Char('e'));
+
+    assert!(world.screen(&state, None).contains("long end_]"));
+    assert_eq!(
+        world.press(&mut state, KeyCode::Enter),
+        AccountsEffect::None
+    );
+    assert!(state.edit.is_none());
+}

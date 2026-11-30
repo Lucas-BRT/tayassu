@@ -70,6 +70,15 @@ impl tui::Host for DashHost<'_> {
         account_ops::set_enabled(self.app, account, enabled, &mut io::sink())
     }
 
+    fn edit_account(
+        &mut self,
+        account: &AccountId,
+        label: Option<String>,
+        priority: Option<u8>,
+    ) -> Result<()> {
+        account_ops::edit(self.app, account, label, priority, &mut io::sink())
+    }
+
     fn plan(&self, request: &RunRequest, state: &RuntimeState) -> Result<RunPlan> {
         self.app
             .plan_run(request, self.project.as_ref(), &self.cwd, state)

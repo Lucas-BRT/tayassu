@@ -1,7 +1,7 @@
 //! The `toly dash` event loop.
 
 use super::EVENT_POLL_MS;
-use super::accounts::{AccountsData, AccountsEffect, AccountsFrame, AccountsState};
+use super::accounts::{AccountChange, AccountsData, AccountsEffect, AccountsFrame, AccountsState};
 use super::home::{HomeData, HomeEffect, HomeFrame, HomeModel, HomeState, OptionsStart};
 use super::launch::flow::{Handoff, Look, run_session, take_back};
 use super::launch::view::SummaryFrame;
@@ -80,6 +80,18 @@ pub(crate) trait Host {
     ///
     /// Returns an error if the configuration cannot be read or saved.
     fn set_enabled(&mut self, account: &AccountId, enabled: bool) -> Result<()>;
+
+    /// Changes the label or priority of an account, saving the configuration.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the configuration cannot be read or saved.
+    fn edit_account(
+        &mut self,
+        account: &AccountId,
+        label: Option<String>,
+        priority: Option<u8>,
+    ) -> Result<()>;
 
     /// Where the profile of `account` is.
     fn profile_of(&self, account: &AccountConfig) -> String;
@@ -259,6 +271,7 @@ enum Step {
     Stay,
     Probe,
     SetEnabled(AccountId, bool),
+    Edit(AccountChange),
     Quit,
     /// Run an agent: what it is called and what is asked.
     Launch(Box<(String, RunRequest)>),
@@ -618,6 +631,7 @@ impl Interface {
                 AccountsEffect::Login(account) => Step::Login(account),
                 AccountsEffect::Run(id) => run_on(id, shown.data.accounts),
                 AccountsEffect::SetEnabled(account, enabled) => Step::SetEnabled(account, enabled),
+                AccountsEffect::Edit(change) => Step::Edit(change),
             },
             Screen::Options | Screen::DryRun => self.on_options_key(code, modifiers, shown),
             Screen::Summary => self.on_summary_key(code, modifiers),
@@ -690,10 +704,20 @@ impl Interface {
         }
     }
 
-    fn after_toggle(&mut self, account: &AccountId, enabled: bool, result: Result<()>) {
+    fn set_enabled(&mut self, host: &mut impl Host, account: &AccountId, enabled: bool) {
+        self.accounts
+            .set_notice(match host.set_enabled(account, enabled) {
+                Ok(()) if enabled => format!("Enabled account '{account}'"),
+                Ok(()) => format!("Disabled account '{account}'"),
+                Err(error) => format!("Could not save: {error:#}"),
+            });
+    }
+
+    fn edit(&mut self, host: &mut impl Host, change: AccountChange) {
+        let account = &change.account;
+        let result = host.edit_account(account, change.label, change.priority);
         self.accounts.set_notice(match result {
-            Ok(()) if enabled => format!("Enabled account '{account}'"),
-            Ok(()) => format!("Disabled account '{account}'"),
+            Ok(()) => format!("Updated account '{account}'"),
             Err(error) => format!("Could not save: {error:#}"),
         });
     }
@@ -805,10 +829,8 @@ pub(crate) fn run(
                     "Probing all accounts...".clone_into(&mut interface.status);
                 }
             }
-            Step::SetEnabled(account, enabled) => {
-                let result = host.set_enabled(&account, enabled);
-                interface.after_toggle(&account, enabled, result);
-            }
+            Step::SetEnabled(account, enabled) => interface.set_enabled(host, &account, enabled),
+            Step::Edit(change) => interface.edit(host, change),
         }
     }
 
@@ -855,6 +877,9 @@ mod tests {
             unimplemented!()
         }
         fn set_enabled(&mut self, _: &AccountId, _: bool) -> Result<()> {
+            unimplemented!()
+        }
+        fn edit_account(&mut self, _: &AccountId, _: Option<String>, _: Option<u8>) -> Result<()> {
             unimplemented!()
         }
         fn profile_of(&self, _: &AccountConfig) -> String {

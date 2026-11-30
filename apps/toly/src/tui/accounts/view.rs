@@ -36,6 +36,7 @@ const LIST_KEYS: &[(&str, &str)] = &[
 const DETAIL_KEYS: &[(&str, &str)] = &[
     ("j k, arrows", "choose an action"),
     ("enter", "do the chosen action"),
+    ("e", "edit label and priority"),
     ("l", "log in, leaving toly"),
     ("r", "probe every account"),
     ("m", "switch between quota windows and models"),
@@ -87,6 +88,9 @@ impl AccountsFrame<'_> {
         let keys: &[(&str, &str)] = if self.state.progress {
             self.render_progress(frame, body);
             &[("esc", "back, the probe continues")]
+        } else if let Some((account, form)) = detail.zip(self.state.edit.as_ref()) {
+            self.render_edit(frame, body, account, form);
+            &[("tab", "next field"), ("enter", "save"), ("esc", "cancel")]
         } else if let Some(account) = detail {
             self.render_detail(frame, body, account);
             &[
