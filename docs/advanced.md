@@ -259,8 +259,13 @@ takes no model, so one is carried to it only for `opencode run`.
 
 `--dry-run` shows what each other provider of the targets would be given. The
 option names come from Claude Code 2.1.332, Codex CLI 0.172.0, GitHub Copilot CLI
-1.0.117, `agy` 1.5.20 and OpenCode 2.4.2. Whether each CLI accepts the rewritten
-command has not been checked by running it.
+1.0.117, `agy` 1.5.20 and OpenCode 2.4.2. Only two rewritten commands have been
+run against a real CLI, each with a prompt that starts with `--` after the `--`
+separator. OpenCode 2.4.2 answered `opencode run --model <model> -- <prompt>`.
+Claude Code 2.1.332 read `claude -p --model haiku --permission-mode plan --
+<prompt>` without an argument error, but its login had expired, so no model
+answered. Both runs had extra options that only limited what the test did. The
+interactive forms and the other CLIs have not been run.
 
 ## Requiring measured quota
 
