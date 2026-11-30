@@ -29,6 +29,7 @@ CI also runs `shellcheck` on the installer and packaging scripts, and
 | `crates/tayassu-providers` | Provider adapters and Linux profile isolation. |
 | `crates/tayassu-store` | Configuration, state and XDG paths. |
 | `tools` | Packaging, installer tests and asset generators. |
+| `tools/mascot-preview` | Developer-only preview of the mascot, never shipped. See [AGENTS.md](../AGENTS.md#mascot-preview) to run it. |
 
 ## Documentation
 

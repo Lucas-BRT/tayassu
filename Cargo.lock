@@ -1918,6 +1918,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "tayassu-mascot-preview"
+version = "0.6.1"
+dependencies = [
+ "anyhow",
+ "clap",
+ "crossterm",
+ "ratatui",
+ "tayassu-core",
+ "tayassu-mascot",
+]
+
+[[package]]
 name = "tayassu-providers"
 version = "0.6.1"
 dependencies = [

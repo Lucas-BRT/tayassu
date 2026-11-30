@@ -14,6 +14,20 @@ Operational conventions for `tayassu`.
 - `crates/tayassu-providers`: `ProviderAdapter` trait, Linux profile isolation (native env var or symlinked fake `HOME`), and provider implementations (`agy`, `claude`, `codex`, `custom`).
 - `crates/tayassu-store`: XDG config (`config.toml`) and atomic state persistence (`state.json`).
 - `tools/`: development utilities (never `xtask/`).
+- `tools/mascot-preview`: developer preview of `tayassu-mascot`. It has `publish = false` and is never packaged or installed for end users: release packaging and `install.sh` take only the `tayassu` binary.
+
+## Mascot preview
+
+Run it in a real terminal of at least 80x24 (`q` quits, `r` replays the roll-in):
+
+```bash
+cargo run --locked --release -p tayassu-mascot-preview
+```
+
+- `--scene gallery` (default: every posture, a row, the roll-in), `coats` (companion postures and every provider shade), `idle` (`--count 1` to `6` ready armadillos), or `roll` (continuous roll-in).
+- `--motion full|reduced|off` and `--color truecolor|256|none` override detection (SSH variables, `NO_COLOR`, `COLORTERM`, `TERM`).
+- `--text-only` shows states in words; `--still` prints the scene once, without taking over the terminal.
+- `--exit-after <SECONDS>` quits by itself. On exit it reports how many frames it drew.
 
 ## Rust rules
 

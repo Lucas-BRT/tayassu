@@ -7,6 +7,7 @@ members = [
     "crates/tayassu-mascot",
     "crates/tayassu-providers",
     "crates/tayassu-store",
+    "tools/mascot-preview",
 ]
 
 [workspace.package]
