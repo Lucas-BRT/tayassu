@@ -296,3 +296,35 @@ label = "Old"
         );
     }
 }
+
+#[cfg(test)]
+mod metric_tests {
+    use toly_core::{
+        AccountStatus, Metric, MetricPeriod, MetricReading, MetricRole, MetricScope, Money,
+    };
+
+    #[test]
+    fn a_state_saved_before_metrics_loads_and_a_metric_survives_a_round_trip() {
+        let old = r#"{"account_id":"work","last_probed_at":null}"#;
+        let mut status: AccountStatus = serde_json::from_str(old).expect("old status");
+        assert_eq!(status.metrics, Vec::new());
+
+        status.metrics.push(Metric {
+            scope: MetricScope::Account,
+            period: MetricPeriod::Month,
+            reading: MetricReading::Spend {
+                used: Money {
+                    minor: 250,
+                    currency: "USD".to_owned(),
+                    exponent: 2,
+                },
+                limit: None,
+            },
+            role: MetricRole::Reserve { usable: true },
+        });
+        let saved = serde_json::to_string(&status).expect("json");
+
+        let loaded: AccountStatus = serde_json::from_str(&saved).expect("saved status");
+        assert_eq!(loaded, status);
+    }
+}

@@ -10,6 +10,7 @@ use std::path::Path;
 use std::sync::mpsc::{RecvTimeoutError, sync_channel};
 use std::time::{Duration, Instant};
 use toly_core::{MAX_REMAINING_PERCENT, ModelBucket, QuotaWindow, RemainingPercent};
+use toly_providers::ProbeOutput;
 
 /// Terminal dimensions that keep labels and reset times on a single rendered line.
 const ROWS: u16 = 60;
@@ -30,8 +31,8 @@ const ISOLATION_ARGS: [&str; 9] = [
     "",
 ];
 
-/// The plan windows of the account of `profile`. The usage screen is read when the
-/// request fails or its answer cannot be trusted.
+/// The plan windows and paid usage of the account of `profile`. The usage screen, which
+/// only gives windows, is read when the request fails or its answer cannot be trusted.
 ///
 /// # Errors
 ///
@@ -40,12 +41,15 @@ pub(crate) fn read(
     executable: &Path,
     profile: &toly_providers::ProfileEnvironment,
     now: DateTime<Utc>,
-) -> Result<Vec<QuotaWindow>> {
+) -> Result<ProbeOutput> {
     match requested(executable, profile, now) {
-        Ok(windows) => Ok(windows),
+        Ok(output) => Ok(output),
         Err(error) => {
             tracing::debug!(%error, "Claude usage request unavailable; reading the usage screen");
-            read_screen(executable, profile, now)
+            Ok(ProbeOutput {
+                windows: read_screen(executable, profile, now)?,
+                ..ProbeOutput::default()
+            })
         }
     }
 }
@@ -54,16 +58,15 @@ fn requested(
     executable: &Path,
     profile: &toly_providers::ProfileEnvironment,
     now: DateTime<Utc>,
-) -> Result<Vec<QuotaWindow>> {
+) -> Result<ProbeOutput> {
     let answer = control::request_usage(executable, profile)?;
-    let windows =
-        toly_providers::parse_quota_snapshot(toly_core::ProviderKind::Claude, &answer)?.windows;
+    let output = toly_providers::parse_quota_snapshot(toly_core::ProviderKind::Claude, &answer)?;
     // The CLI can hand out an old reading without saying so; a window that should
     // already have reset gives it away.
-    if windows.iter().any(|window| window.has_reset_at(now)) {
+    if output.windows.iter().any(|window| window.has_reset_at(now)) {
         bail!("Claude usage answer is older than one of its resets");
     }
-    Ok(windows)
+    Ok(output)
 }
 
 /// Let the async usage panel settle before reading all visible windows.

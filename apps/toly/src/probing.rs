@@ -191,6 +191,7 @@ impl ProbeBatch {
         status.refresh_probe_windows(parsed.windows, parsed.cooldowns, probed_at);
         status.model_buckets = parsed.model_buckets;
         status.key_budget = parsed.key_budget;
+        status.metrics = parsed.metrics;
         status.clear_probe_failure();
 
         let mut report = Vec::new();
@@ -550,7 +551,10 @@ pub(crate) fn run_single_probe(
     let mut parsed = parsed?;
     if source.reads_usage_screen() {
         match claude_usage::read(&executable, &env_profile, now) {
-            Ok(windows) => parsed.windows.extend(windows),
+            Ok(usage) => {
+                parsed.windows.extend(usage.windows);
+                parsed.metrics = usage.metrics;
+            }
             Err(error) => {
                 warn!(account = %account.id, %error, "Claude plan usage unavailable; auth confirmed without quota windows");
             }
