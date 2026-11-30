@@ -8,7 +8,7 @@ use ratatui::widgets::Widget;
 use std::time::Duration;
 use tayassu_core::ProviderKind;
 use tayassu_mascot::{
-    Armadillo, Coat, MAIN_COLUMNS, Mascot, Moment, Posture, ROLL_IN_TRAVEL, SPRITE_ROWS, SpriteSize,
+    Armadillo, Coat, Mascot, Moment, Posture, ROLL_IN_TRAVEL, SPRITE_ROWS, SpriteSize,
 };
 
 /// Widest scene, the width of the smallest supported terminal.
@@ -249,12 +249,10 @@ impl Stage {
         };
         text(0, 0, screen.width, title, Style::new());
         for exhibit in &self.exhibits {
-            // Labels sit under the resting sprite, not under the roll-in track.
-            let width = exhibit.width.max(MAIN_COLUMNS);
             text(
                 exhibit.left,
                 exhibit.top + SPRITE_ROWS,
-                width.min(exhibit.label_room()),
+                exhibit.width,
                 &exhibit.label,
                 Style::new(),
             );
@@ -264,16 +262,6 @@ impl Stage {
             self.mascot
                 .widget(&exhibit.armadillo, exhibit.coat, now)
                 .render(area, buffer);
-        }
-    }
-}
-
-impl Exhibit {
-    /// Columns the label may take before it reaches the neighbor.
-    fn label_room(&self) -> u16 {
-        match self.armadillo.posture() {
-            Posture::Rolling => self.width.max(self.armadillo.size().columns()),
-            _ => self.width,
         }
     }
 }
