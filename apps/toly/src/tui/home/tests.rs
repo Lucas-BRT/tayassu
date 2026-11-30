@@ -1,0 +1,528 @@
+use super::model::{Action, MAX_SUGGESTIONS};
+use super::*;
+use crate::agents::{AgentRoute, AgentTarget};
+use crate::decision::{Selection, SelectionReason};
+use crate::tui::snapshots::assert_snapshot;
+use crate::tui::theme::Theme;
+use crate::tui::view::render_backdrop;
+use chrono::{DateTime, TimeDelta, Utc};
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use std::collections::HashSet;
+use toly_core::{
+    AccountConfig, AccountStatus, CooldownEntry, ModelBucket, ProbeFailure, ProviderKind,
+    QuotaWindow, RemainingPercent,
+};
+use toly_mascot::{ColorMode, Mascot, Motion, Posture};
+
+/// Fixed instant, so that ages and countdowns do not change between runs.
+const NOW: &str = "2026-01-15T12:00:00Z";
+/// Remaining quota of a comfortable account.
+const PLENTY: u8 = 72;
+/// Remaining quota that is running out.
+const LOW: u8 = 8;
+/// Minutes since the fixture accounts were last probed.
+const PROBE_AGE_MINUTES: i64 = 12;
+/// Duration of a page scroll.
+const SCROLL: Duration = Duration::from_millis(320);
+/// The project line of the fixtures.
+const PROJECT: &str = "~/Projects/demo, main, policy most-quota (project)";
+
+fn now() -> DateTime<Utc> {
+    NOW.parse().expect("instant")
+}
+
+/// Accounts and what is known about them, from which a home is built.
+#[derive(Default)]
+struct World {
+    accounts: Vec<AccountConfig>,
+    statuses: Vec<AccountStatus>,
+    routes: Vec<AgentRoute>,
+    probed: Option<HashSet<toly_core::AccountId>>,
+    update: Option<&'static str>,
+}
+
+impl World {
+    /// Adds an account connected a day ago, after those already added.
+    fn account(mut self, id: &str, provider: ProviderKind) -> Self {
+        let mut account = AccountConfig::new(id.parse().expect("id"), provider, id);
+        let order = i64::try_from(self.accounts.len()).expect("count");
+        account.connected_at = Some(now() - TimeDelta::days(1) + TimeDelta::seconds(order));
+        self.statuses.push(AccountStatus::empty(account.id.clone()));
+        self.accounts.push(account);
+        self
+    }
+
+    fn status(&mut self) -> &mut AccountStatus {
+        self.statuses.last_mut().expect("an account")
+    }
+
+    fn quota(mut self, left: u8) -> Self {
+        let status = self.status();
+        status.last_probed_at = Some(now() - TimeDelta::minutes(PROBE_AGE_MINUTES));
+        for window in ["5h", "weekly"] {
+            status.windows.push(QuotaWindow {
+                window_name: window.to_owned(),
+                bucket: ModelBucket::default_bucket(),
+                remaining: Some(RemainingPercent::try_from(left).expect("percent")),
+                resets_at: None,
+            });
+        }
+        self
+    }
+
+    fn logged_out(mut self) -> Self {
+        self.status().last_probe_error = Some(ProbeFailure::authentication("login expired"));
+        self
+    }
+
+    fn cooling(mut self) -> Self {
+        self.status().set_cooldown(CooldownEntry {
+            bucket: ModelBucket::default_bucket(),
+            resets_at: now() + TimeDelta::hours(1),
+            reason: "probe".to_owned(),
+        });
+        self
+    }
+
+    /// Routes `provider` to `account`, or to nothing.
+    fn route(mut self, provider: ProviderKind, account: Option<&str>) -> Self {
+        let selection = account.map_or_else(
+            || Err("no available account".to_owned()),
+            |id| {
+                let account = self
+                    .accounts
+                    .iter()
+                    .find(|account| account.id.as_str() == id)
+                    .expect("routed account")
+                    .clone();
+                Ok(Selection {
+                    account,
+                    bucket: ModelBucket::default_bucket(),
+                    reason: SelectionReason::Policy,
+                })
+            },
+        );
+        self.routes.push(AgentRoute {
+            target: AgentTarget::Provider(provider),
+            selection,
+        });
+        self
+    }
+
+    fn model(&self) -> HomeModel {
+        HomeModel::new(HomeData {
+            accounts: &self.accounts,
+            statuses: &self.statuses,
+            routes: &self.routes,
+            probed: self.probed.as_ref(),
+            update: self.update,
+            now: now(),
+        })
+    }
+}
+
+/// A ready claude account and a logged out codex account.
+fn two_accounts() -> World {
+    World::default()
+        .account("claude-work", ProviderKind::Claude)
+        .quota(PLENTY)
+        .account("codex-main", ProviderKind::Codex)
+        .quota(PLENTY)
+        .route(ProviderKind::Claude, Some("claude-work"))
+        .route(ProviderKind::Codex, Some("codex-main"))
+}
+
+fn many_accounts(count: usize) -> World {
+    (0..count)
+        .fold(World::default(), |world, index| {
+            world
+                .account(&format!("claude-{index}"), ProviderKind::Claude)
+                .quota(PLENTY)
+        })
+        .route(ProviderKind::Claude, Some("claude-0"))
+}
+
+fn labels(model: &HomeModel) -> Vec<&str> {
+    model
+        .suggestions
+        .iter()
+        .map(|entry| entry.label.as_str())
+        .collect()
+}
+
+fn press(home: &mut HomeState, model: &HomeModel, code: KeyCode) -> HomeEffect {
+    home.handle_key(code, KeyModifiers::NONE, model, Duration::ZERO, true)
+}
+
+fn type_text(home: &mut HomeState, model: &HomeModel, text: &str) {
+    for letter in text.chars() {
+        press(home, model, KeyCode::Char(letter));
+    }
+}
+
+fn screen(home: &HomeState, model: &HomeModel) -> String {
+    let theme = Theme::default();
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("test terminal");
+    terminal
+        .draw(|frame| {
+            assert!(render_backdrop(frame, &theme));
+            HomeFrame {
+                state: home,
+                model,
+                theme: &theme,
+                mascot: Mascot::new(Motion::Off, ColorMode::TrueColor),
+                project: PROJECT,
+                status: None,
+                elapsed: Duration::ZERO,
+            }
+            .render(frame, frame.area());
+        })
+        .expect("draw");
+    let lines: Vec<String> = terminal
+        .backend()
+        .buffer()
+        .content()
+        .chunks(80)
+        .map(|row| {
+            let line: String = row.iter().map(ratatui::buffer::Cell::symbol).collect();
+            line.trim_end().to_owned()
+        })
+        .collect();
+    format!("{}\n", lines.join("\n"))
+}
+
+#[test]
+fn enter_runs_the_recommended_agent_when_an_account_is_ready() {
+    let model = two_accounts().model();
+    assert_eq!(
+        labels(&model),
+        [
+            "Run claude on claude-work",
+            "Run another agent...",
+            "Probe quotas",
+            "Accounts"
+        ]
+    );
+    assert_eq!(model.suggestions[0].detail, "5h 72% left, weekly 72% left");
+    assert_eq!(model.suggestions[2].detail, "checked 12m ago");
+    assert_eq!(
+        press(&mut HomeState::default(), &model, KeyCode::Enter),
+        HomeEffect::Leave(Departure::Run(AgentTarget::Provider(ProviderKind::Claude)))
+    );
+    assert_snapshot("home-ready", &screen(&HomeState::default(), &model));
+}
+
+#[test]
+fn a_login_follows_the_recommendation_that_still_has_an_account() {
+    let world = World::default()
+        .account("claude-work", ProviderKind::Claude)
+        .quota(PLENTY)
+        .account("codex-main", ProviderKind::Codex)
+        .logged_out()
+        .route(ProviderKind::Claude, Some("claude-work"))
+        .route(ProviderKind::Codex, None);
+    let model = world.model();
+    assert_eq!(
+        labels(&model)[..2],
+        ["Run claude on claude-work", "Log in to codex-main"]
+    );
+    assert_eq!(model.summary, "1 ready, 1 needs login");
+    assert_eq!(
+        model.alert.as_deref(),
+        Some("codex-main logged out. One sign-in fixes it.")
+    );
+    assert_snapshot("home-alert", &screen(&HomeState::default(), &model));
+}
+
+#[test]
+fn the_fix_is_what_enter_does_when_the_recommended_agent_has_no_account() {
+    let world = World::default()
+        .account("claude-work", ProviderKind::Claude)
+        .logged_out()
+        .account("codex-main", ProviderKind::Codex)
+        .quota(PLENTY)
+        .route(ProviderKind::Claude, None)
+        .route(ProviderKind::Codex, Some("codex-main"));
+    let model = world.model();
+    assert_eq!(
+        labels(&model)[..2],
+        ["Log in to claude-work", "Run codex on codex-main"]
+    );
+    assert!(model.suggestions.len() <= MAX_SUGGESTIONS);
+    assert_eq!(
+        press(&mut HomeState::default(), &model, KeyCode::Enter),
+        HomeEffect::Leave(Departure::Login("claude-work".parse().expect("id")))
+    );
+}
+
+#[test]
+fn without_a_fix_the_next_ready_agent_is_offered() {
+    let world = World::default()
+        .account("claude-work", ProviderKind::Claude)
+        .cooling()
+        .account("codex-main", ProviderKind::Codex)
+        .quota(PLENTY)
+        .route(ProviderKind::Claude, None)
+        .route(ProviderKind::Codex, Some("codex-main"));
+    assert_eq!(labels(&world.model())[0], "Run codex on codex-main");
+}
+
+#[test]
+fn with_nothing_ready_the_first_line_is_a_probe() {
+    let world = World::default()
+        .account("claude-work", ProviderKind::Claude)
+        .cooling()
+        .route(ProviderKind::Claude, None);
+    let model = world.model();
+    assert_eq!(labels(&model), ["Probe quotas", "Accounts"]);
+    assert_eq!(
+        model.alert.as_deref(),
+        Some("No account is ready right now.")
+    );
+}
+
+#[test]
+fn without_accounts_the_commands_to_get_one_are_shown() {
+    let model = World::default().model();
+    assert_eq!(model.summary, "no accounts");
+    assert_eq!(labels(&model), ["Import installed CLIs", "Add an account"]);
+    let mut home = HomeState::default();
+    assert_eq!(press(&mut home, &model, KeyCode::Enter), HomeEffect::None);
+    assert_eq!(
+        home.notice.as_deref(),
+        Some("Not in the interface yet. Run: toly import")
+    );
+    assert_snapshot("home-empty", &screen(&home, &model));
+}
+
+#[test]
+fn the_mascot_says_one_thing_by_priority() {
+    let alert = |world: &World| world.model().alert;
+    let mut world = World::default()
+        .account("claude-work", ProviderKind::Claude)
+        .quota(LOW)
+        .route(ProviderKind::Claude, Some("claude-work"));
+    world.update = Some("9.9.9");
+    assert_eq!(
+        alert(&world).as_deref(),
+        Some("claude-work is running out: 8% left.")
+    );
+
+    let mut world = world.account("codex-main", ProviderKind::Codex);
+    world.status().last_probe_error = Some(ProbeFailure::other("timed out"));
+    assert_eq!(
+        alert(&world).as_deref(),
+        Some("codex-main: the last probe failed.")
+    );
+
+    let world = world.account("agy-a", ProviderKind::Agy).logged_out();
+    assert_eq!(
+        alert(&world).as_deref(),
+        Some("agy-a logged out. One sign-in fixes it.")
+    );
+
+    let mut world = two_accounts();
+    assert_eq!(alert(&world), None);
+    world.update = Some("9.9.9");
+    assert_eq!(
+        alert(&world).as_deref(),
+        Some("toly 9.9.9 is out. Run: toly update")
+    );
+}
+
+#[test]
+fn each_enabled_account_is_one_armadillo_from_the_first_connected() {
+    let mut world = many_accounts(3);
+    world.accounts[1].enabled = false;
+    // The file order says nothing about which was connected first.
+    world.accounts.reverse();
+    let herd = world.model().herd;
+    let ids: Vec<_> = herd.iter().map(|member| member.id.as_str()).collect();
+    assert_eq!(ids, ["claude-0", "claude-2"]);
+    assert_eq!(herd[0].coat, toly_mascot::Coat::natural());
+    assert_ne!(herd[1].coat, toly_mascot::Coat::natural());
+}
+
+#[test]
+fn postures_follow_the_account_and_the_probe() {
+    let mut world = World::default()
+        .account("claude-a", ProviderKind::Claude)
+        .quota(PLENTY)
+        .account("claude-b", ProviderKind::Claude)
+        .cooling()
+        .account("codex-a", ProviderKind::Codex)
+        .logged_out()
+        .account("codex-b", ProviderKind::Codex)
+        .quota(PLENTY);
+    world.accounts[3].connected_at = Some(now());
+    let postures = |world: &World| {
+        world
+            .model()
+            .herd
+            .iter()
+            .map(|member| member.posture)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        postures(&world),
+        [
+            Posture::Open,
+            Posture::Ball,
+            Posture::Peeking,
+            Posture::Rolling
+        ]
+    );
+    // An account trots until the running probe has measured it.
+    world.probed = Some(HashSet::from([world.accounts[0].id.clone()]));
+    assert_eq!(
+        postures(&world),
+        [Posture::Open, Posture::Trot, Posture::Trot, Posture::Trot]
+    );
+}
+
+#[test]
+fn companions_turn_in_pages_that_scroll_and_can_be_interrupted() {
+    let model = many_accounts(12).model();
+    let mut home = HomeState::default();
+    assert_snapshot("home-pages", &screen(&home, &model));
+
+    press(&mut home, &model, KeyCode::Char('l'));
+    assert_eq!(home.scroll.page(), 1);
+    let start = home.scroll.offset(Duration::ZERO);
+    let middle = home.scroll.offset(SCROLL / 2);
+    let end = home.scroll.offset(SCROLL);
+    assert_eq!(start, 0);
+    // Easing out covers more than half of the way in half of the time.
+    assert!(middle > end / 2 && middle < end, "{middle} of {end}");
+    assert!(home.scroll.next_frame(SCROLL / 2).is_some());
+    assert_eq!(home.scroll.next_frame(SCROLL), None);
+
+    // A turn in the middle of a scroll starts from where it had got to.
+    home.handle_key(KeyCode::Left, KeyModifiers::NONE, &model, SCROLL / 2, true);
+    assert_eq!(home.scroll.offset(SCROLL / 2), middle);
+    assert_eq!(home.scroll.offset(SCROLL * 2), 0);
+
+    // The last page is the end of the row.
+    for _ in 0..4 {
+        press(&mut home, &model, KeyCode::Right);
+    }
+    assert_eq!(home.scroll.page(), 2);
+}
+
+#[test]
+fn reduced_motion_turns_the_page_at_once() {
+    let model = many_accounts(7).model();
+    let mut home = HomeState::default();
+    home.handle_key(
+        KeyCode::Right,
+        KeyModifiers::NONE,
+        &model,
+        Duration::ZERO,
+        false,
+    );
+    assert_eq!(home.scroll.next_frame(Duration::ZERO), None);
+    assert_ne!(home.scroll.offset(Duration::ZERO), 0);
+}
+
+#[test]
+fn losing_accounts_brings_the_page_back_into_range() {
+    let mut home = HomeState::default();
+    press(&mut home, &many_accounts(7).model(), KeyCode::Right);
+    home.clamp(&many_accounts(2).model(), Duration::ZERO);
+    assert_eq!(home.scroll.page(), 0);
+}
+
+#[test]
+fn vim_keys_choose_and_other_letters_search() {
+    let model = two_accounts().model();
+    let mut home = HomeState::default();
+    press(&mut home, &model, KeyCode::Char('j'));
+    assert_eq!(home.selected, 1);
+    press(&mut home, &model, KeyCode::Char('k'));
+    assert_eq!(home.selected, 0);
+
+    type_text(&mut home, &model, "cod");
+    assert!(home.typing);
+    let found = model.search(&home.query);
+    assert_eq!(found[0].label, "codex-main");
+    assert!(
+        found
+            .iter()
+            .any(|entry| entry.label.starts_with("Run codex"))
+    );
+    assert_snapshot("home-search", &screen(&home, &model));
+    assert_eq!(
+        press(&mut home, &model, KeyCode::Enter),
+        HomeEffect::Accounts(Some("codex-main".parse().expect("id")))
+    );
+    assert!(!home.typing);
+}
+
+#[test]
+fn the_palette_completes_runs_and_names_the_command_for_what_is_missing() {
+    let model = two_accounts().model();
+    let mut home = HomeState::default();
+    type_text(&mut home, &model, "/");
+    assert_eq!(model.search("/").len(), 14);
+    assert_snapshot("home-palette", &screen(&home, &model));
+
+    type_text(&mut home, &model, "doc");
+    press(&mut home, &model, KeyCode::Tab);
+    assert_eq!(home.query, "/doctor");
+    assert_eq!(press(&mut home, &model, KeyCode::Enter), HomeEffect::None);
+    assert_eq!(
+        home.notice.as_deref(),
+        Some("Not in the interface yet. Run: toly doctor")
+    );
+
+    type_text(&mut home, &model, "/run");
+    press(&mut home, &model, KeyCode::Enter);
+    assert_eq!(home.query, "run ");
+    assert_eq!(
+        press(&mut home, &model, KeyCode::Enter),
+        HomeEffect::Leave(Departure::Run(AgentTarget::Provider(ProviderKind::Claude)))
+    );
+
+    type_text(&mut home, &model, "/quit");
+    assert_eq!(press(&mut home, &model, KeyCode::Enter), HomeEffect::Quit);
+}
+
+#[test]
+fn every_palette_command_does_something() {
+    let model = two_accounts().model();
+    for entry in model.search("/") {
+        assert!(
+            !matches!(entry.action, Action::Explain(_)),
+            "{}",
+            entry.label
+        );
+    }
+}
+
+#[test]
+fn escape_clears_and_only_control_c_quits() {
+    let model = two_accounts().model();
+    let mut home = HomeState::default();
+    assert_eq!(press(&mut home, &model, KeyCode::Esc), HomeEffect::None);
+    press(&mut home, &model, KeyCode::Tab);
+    type_text(&mut home, &model, "j?q");
+    assert_eq!(home.query, "j?q");
+    press(&mut home, &model, KeyCode::Esc);
+    assert!(!home.typing);
+    press(&mut home, &model, KeyCode::Char('?'));
+    assert!(home.help);
+    assert_eq!(press(&mut home, &model, KeyCode::Enter), HomeEffect::None);
+    press(&mut home, &model, KeyCode::Esc);
+    assert!(!home.help);
+    assert_eq!(
+        home.handle_key(
+            KeyCode::Char('c'),
+            KeyModifiers::CONTROL,
+            &model,
+            Duration::ZERO,
+            true
+        ),
+        HomeEffect::Quit
+    );
+}

@@ -1,8 +1,5 @@
-╭ Overview ────────────────────────────────────────────────────────────────────╮
-│          ▄▄▄▀▀▀▀▀▀▄▄                    toly vX.Y.Z  |  12:00:00 UTC         │
-│    ▄▄▄▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀      ▄▄▄▄▀▀▄▄    2 accounts  |  1 ready  |  0 partial │
-│▄▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀   ▀▀▀▀▀▀▀▀▀▀▀    0 unknown  |  1 unavailable          │
-│       ▀ ▀       ▀ ▀         ▀ ▀  ▀ ▀    0 failed                             │
+╭ toly: 2 accounts ────────────────────────────────────────────────────────────╮
+│ 1 ready | 0 partial | 0 unknown | 1 unavailable | 0 failed                   │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ╭ Accounts [provider: all | sort: config | filter: all] ───────────────────────╮
 │  ACCOUNT        PROVIDER PRI SESS STATE          QUOTA                       │
@@ -20,5 +17,8 @@
 │                                                                              │
 │                                                                              │
 │                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
- ? help  j/k move  r probe  q quit | Ready
+ ? help  j/k move  r probe  esc home | Ready

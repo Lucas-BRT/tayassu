@@ -83,8 +83,9 @@ impl Theme {
         Self::new(palette, ColorMode::detect(env))
     }
 
-    pub(super) fn has_color(&self) -> bool {
-        self.mode != ColorMode::Monochrome
+    /// How much colour the terminal gets.
+    pub(super) const fn color_mode(&self) -> ColorMode {
+        self.mode
     }
 
     /// A style with `color` as foreground, or a plain one without colour.
@@ -222,7 +223,7 @@ mod tests {
         assert_eq!(background(ThemeSetting::Light, &[]), light);
 
         let plain = Theme::resolve(ThemeSetting::Auto, env(&[("NO_COLOR", "1")]));
-        assert!(!plain.has_color());
+        assert_eq!(plain.color_mode(), ColorMode::Monochrome);
         assert_eq!(plain.base(), Style::default());
         assert_eq!(plain.danger(), Style::default());
         assert!(plain.selected().add_modifier.contains(Modifier::REVERSED));

@@ -2,6 +2,7 @@
 //! an intended change, then review the difference.
 
 use super::state::{DashAction, DashboardState};
+use super::view::render_backdrop;
 use chrono::{DateTime, TimeDelta, Utc};
 use crossterm::event::{KeyCode, KeyModifiers};
 use ratatui::Terminal;
@@ -52,7 +53,11 @@ fn screen(ui: &DashboardState, (columns, rows): (u16, u16)) -> String {
     let (accounts, statuses) = fixture(now);
     let mut terminal = Terminal::new(TestBackend::new(columns, rows)).expect("test terminal");
     terminal
-        .draw(|frame| ui.render_screen(frame, &accounts, &statuses, now))
+        .draw(|frame| {
+            if render_backdrop(frame, &ui.theme) {
+                ui.render_accounts(frame, &accounts, &statuses, now);
+            }
+        })
         .expect("draw");
     let buffer = terminal.backend().buffer();
     let lines: Vec<String> = buffer
@@ -67,7 +72,7 @@ fn screen(ui: &DashboardState, (columns, rows): (u16, u16)) -> String {
     format!("{}\n", lines.join("\n")).replace(concat!("v", env!("CARGO_PKG_VERSION")), "vX.Y.Z")
 }
 
-fn assert_snapshot(name: &str, actual: &str) {
+pub(super) fn assert_snapshot(name: &str, actual: &str) {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("src/tui/snapshots")
         .join(format!("{name}.txt"));
@@ -99,7 +104,7 @@ fn help_opens_over_the_dashboard_and_escape_only_closes_it() {
         screen(&ui, MINIMUM),
         screen(&DashboardState::default(), MINIMUM)
     );
-    assert_eq!(press(&mut ui, KeyCode::Esc), DashAction::Quit);
+    assert_eq!(press(&mut ui, KeyCode::Esc), DashAction::Back);
 }
 
 #[test]
