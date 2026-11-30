@@ -74,14 +74,14 @@ impl RunRequest {
 }
 
 impl App {
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Keep the launch and retry lifecycle together"
-    )]
     /// Routes `req` and runs the agent, failing over on a rate limit when allowed.
     ///
     /// Returns the status of the last agent that ran without ending this process, so that
     /// a host that outlives the agent can report it.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Keep the launch and retry lifecycle together"
+    )]
     pub(crate) fn run_agent(
         &mut self,
         req: &RunRequest,
