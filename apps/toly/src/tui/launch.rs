@@ -124,6 +124,9 @@ impl SessionEnd {
                             "A resumed conversation stays on its account."
                         }
                         Some(NoFailover::TurnedOff) => "Failover was turned off for this run.",
+                        Some(NoFailover::HandoverDeclined) => {
+                            "The next CLI cannot take all the arguments, and that was not accepted."
+                        }
                         Some(NoFailover::NoAttemptLeft) => "The next account hit a limit too.",
                         Some(NoFailover::NoAccount(_)) | None => {
                             "No other account could take over."

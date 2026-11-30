@@ -1,5 +1,6 @@
 //! Which account routing chose and why the others were passed over, as data.
 
+use crate::handover::Carried;
 use crate::routing::RunRequest;
 use std::fmt;
 use std::io::{self, Write};
@@ -120,6 +121,8 @@ pub(crate) struct RunPlan {
     pub(crate) arguments: Vec<String>,
     /// Whether the user would be asked before the account runs on paid usage.
     pub(crate) asks_for_paid_usage: bool,
+    /// What a failover to each other provider of the targets would launch.
+    pub(crate) handovers: Vec<Carried>,
 }
 
 impl RunPlan {
@@ -146,6 +149,12 @@ impl RunPlan {
         }
         if !self.arguments.is_empty() {
             writeln!(out, "args: {:?}", self.arguments)?;
+        }
+        for carried in &self.handovers {
+            writeln!(out, "failover to {}: {}", carried.to, carried.command())?;
+            for loss in carried.losses() {
+                writeln!(out, "  asks first, not carried over: {loss}")?;
+            }
         }
         Ok(())
     }

@@ -3,6 +3,7 @@ use crate::commands::login::Login;
 use crate::decision::{
     RoutingDecision, RunPlan, Selection, SelectionReason, SkipCause, SkippedAccount,
 };
+use crate::handover::{Carried, HandoverQuestion};
 use crate::notice;
 use crate::observer::{NoFailover, RunObserver};
 use crate::paid_usage::PaidQuestion;
@@ -167,10 +168,31 @@ impl App {
                     }
                 }
             };
-            if let Some((_, exit)) = failed_accounts.last()
-                && !observer.confirm_failover(&selection)?
-            {
-                return Ok(*exit);
+            let handover = self.handover(req, &failed_accounts, &selection);
+            if let Some((_, exit)) = failed_accounts.last() {
+                match handover
+                    .as_ref()
+                    .filter(|carried| carried.drops_something())
+                {
+                    Some(carried) => {
+                        let question = HandoverQuestion {
+                            account: selection.account.id.clone(),
+                            carried: carried.clone(),
+                        };
+                        if !observer.confirm_handover(&question)? {
+                            let _ = writeln!(
+                                io::stderr(),
+                                "toly: not switching to '{}': not every argument can be carried \
+                                 over (toly asks only in a terminal)",
+                                question.account
+                            );
+                            observer.no_failover(NoFailover::HandoverDeclined);
+                            return Ok(*exit);
+                        }
+                    }
+                    None if !observer.confirm_failover(&selection)? => return Ok(*exit),
+                    None => {}
+                }
             }
             if let Some(question) = self.paid_question(&selection)
                 && !observer.confirm_paid_usage(&question)?
@@ -208,7 +230,22 @@ impl App {
 
             let executable = account_executable(&account, &self.paths.home_dir);
             info!(account = %account.id, executable = %executable.display(), "launching agent CLI");
-            let arguments = req.arguments_for(account.provider, &bucket)?;
+            let arguments = match handover {
+                Some(carried) => {
+                    let _ = writeln!(
+                        io::stderr(),
+                        "toly: arguments rewritten for {}: {}",
+                        account.provider,
+                        carried.command()
+                    );
+                    RunRequest {
+                        args: carried.translation.args,
+                        ..req.clone()
+                    }
+                    .arguments_for(account.provider, &bucket)?
+                }
+                None => req.arguments_for(account.provider, &bucket)?,
+            };
             if let Some(rules) = adapter.launch_rules() {
                 rules.before_launch(&env_profile, &arguments);
             }
@@ -254,6 +291,19 @@ impl App {
         }
 
         Ok(AgentExit::SUCCESS)
+    }
+
+    /// How the arguments of `req` change for `next`. They were written for the CLI the
+    /// run started with; only a failover to another provider rewrites them.
+    fn handover(
+        &self,
+        req: &RunRequest,
+        failed_accounts: &[(AccountId, AgentExit)],
+        next: &Selection,
+    ) -> Option<Carried> {
+        let (first, _) = failed_accounts.first()?;
+        let from = self.account(first).ok()?.provider;
+        Carried::between(from, next.account.provider, &req.args)
     }
 
     /// Sets up the status line bridge for one launch, returning the arguments to use.
@@ -558,12 +608,22 @@ impl App {
         let asks_for_paid_usage = state
             .status_for(&account.id)
             .is_some_and(|status| status.paid_usage_offer(bucket, Utc::now()).is_some());
+        let mut handovers: Vec<Carried> = Vec::new();
+        if req.failover && req.account.is_none() {
+            let from = decision.selection.account.provider;
+            for target in self.run_targets(req, project_cfg)? {
+                if handovers.iter().all(|known| known.to != target.provider) {
+                    handovers.extend(Carried::between(from, target.provider, &req.args));
+                }
+            }
+        }
         Ok(RunPlan {
             decision,
             executable,
             environment,
             arguments,
             asks_for_paid_usage,
+            handovers,
         })
     }
 
@@ -936,6 +996,7 @@ mod tests {
         events: Vec<String>,
         refuse_failover: bool,
         accept_paid_usage: bool,
+        accept_handover: bool,
     }
 
     impl RunObserver for Recorder {
@@ -950,6 +1011,11 @@ mod tests {
         fn confirm_failover(&mut self, next: &Selection) -> Result<bool> {
             self.events.push(format!("ask {}", next.account.id));
             Ok(!self.refuse_failover)
+        }
+
+        fn confirm_handover(&mut self, question: &HandoverQuestion) -> Result<bool> {
+            self.events.push(format!("hand over {}", question.account));
+            Ok(self.accept_handover)
         }
 
         fn confirm_paid_usage(&mut self, question: &PaidQuestion) -> Result<bool> {
@@ -1057,6 +1123,128 @@ mod tests {
                 "limit spare",
                 "stop: NoAttemptLeft"
             ]
+        );
+    }
+
+    /// A Codex account that hits its limit and, next in a chain, a Claude one that
+    /// writes down the arguments it gets.
+    fn codex_then_claude() -> Host {
+        let agent = format!(
+            "{}\n[ -n \"$CLAUDE_CONFIG_DIR\" ] && printf '%s\\n' \"$@\" > \"$CLAUDE_CONFIG_DIR/args\"\nexit 0",
+            limited_on("*/work*")
+        );
+        let mut host = Host::with_accounts(&["work", "spare"], &agent);
+        let spare = account_id("spare");
+        let account = host.app.config.find_account_mut(&spare).expect("spare");
+        account.provider = ProviderKind::Claude;
+        let targets = ["codex", "claude"].map(|target| target.parse().expect("target"));
+        host.app
+            .config
+            .fallback_chains
+            .insert("both".to_owned(), targets.to_vec());
+        host.app
+            .config
+            .save_atomic(&host.app.paths.config_file)
+            .expect("save config");
+        host
+    }
+
+    fn over_both(args: &[&str]) -> RunRequest {
+        RunRequest {
+            provider: None,
+            chain: Some("both".to_owned()),
+            args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+            ..automatic()
+        }
+    }
+
+    fn arguments_of_claude(host: &Host) -> Option<String> {
+        fs::read_to_string(host.dir.path().join("profiles/claude/spare/args")).ok()
+    }
+
+    #[test]
+    fn a_failover_that_would_drop_an_argument_stays_put_unless_accepted() {
+        let mut host = codex_then_claude();
+        let mut seen = Recorder::default();
+
+        let exit = host.follow(&over_both(&["--sandbox", "read-only", "fix it"]), &mut seen);
+
+        assert_eq!(exit, AgentExit::from_code(AGENT_FAILURE_CODE));
+        assert_eq!(
+            seen.events,
+            [
+                "launch work",
+                "limit work",
+                "hand over spare",
+                "stop: HandoverDeclined"
+            ]
+        );
+        assert!(!host.dir.path().join("profiles/claude/spare").exists());
+    }
+
+    #[test]
+    fn an_accepted_handover_launches_the_rewritten_arguments_without_a_countdown() {
+        let mut host = codex_then_claude();
+        let mut seen = Recorder {
+            accept_handover: true,
+            ..Recorder::default()
+        };
+
+        let exit = host.follow(&over_both(&["--sandbox", "read-only", "fix it"]), &mut seen);
+
+        assert_eq!(exit, AgentExit::SUCCESS);
+        assert_eq!(
+            seen.events,
+            [
+                "launch work",
+                "limit work",
+                "hand over spare",
+                "launch spare"
+            ]
+        );
+        assert_eq!(arguments_of_claude(&host).as_deref(), Some("--\nfix it\n"));
+    }
+
+    #[test]
+    fn a_failover_that_keeps_everything_only_rewrites_the_arguments() {
+        let mut host = codex_then_claude();
+        let mut seen = Recorder::default();
+
+        let exit = host.follow(&over_both(&["exec", "fix it"]), &mut seen);
+
+        assert_eq!(exit, AgentExit::SUCCESS);
+        assert_eq!(
+            seen.events,
+            ["launch work", "limit work", "ask spare", "launch spare"]
+        );
+        assert_eq!(
+            arguments_of_claude(&host).as_deref(),
+            Some("-p\n--\nfix it\n")
+        );
+    }
+
+    #[test]
+    fn a_dry_run_shows_what_each_other_provider_would_be_given() {
+        let mut host = codex_then_claude();
+        let mut request = over_both(&["--sandbox", "read-only", "fix it"]);
+        request.dry_run = true;
+        let mut out = Vec::new();
+
+        let exit = host
+            .app
+            .run_agent(&request, &mut Recorder::default(), &mut out)
+            .expect("dry run");
+
+        assert_eq!(exit, AgentExit::SUCCESS);
+
+        let printed = String::from_utf8(out).expect("text");
+        assert!(
+            printed.contains("failover to claude: claude -- 'fix it'\n"),
+            "{printed}"
+        );
+        assert!(
+            printed.contains("asks first, not carried over: --sandbox read-only: it held"),
+            "{printed}"
         );
     }
 

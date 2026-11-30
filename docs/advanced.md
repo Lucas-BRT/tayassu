@@ -120,8 +120,10 @@ toly run --chain coding
 
 Targets are tried in order. The first one with an eligible account wins, and the
 policy ranks the accounts inside that target. The arguments after `--` are passed
-to whichever CLI wins, so only use arguments that every CLI in the chain
-understands.
+to whichever CLI wins at the start, so write them for the first CLI you expect to
+get. **Unreleased:** a [failover to another provider](#arguments-on-another-provider)
+rewrites them. A launch that starts on a later target of the chain still gets
+them as you wrote them.
 
 ## Per-project settings
 
@@ -184,6 +186,30 @@ toly run claude --no-failover
 ```
 
 `--no-failover` and `--require-quota` cannot be combined with a named account.
+
+### Arguments on another provider
+
+**Unreleased:** when a failover moves to another provider, the arguments written
+for the first CLI are rewritten for the next one. Only four things are carried:
+the prompt, answering without the interface (such as `claude -p` or
+`codex exec`), plan mode, and a model, which needs a name configured for the
+target. There is no setting for those names yet, so a model is never carried.
+
+- When everything is carried, the failover happens as usual and toly prints the
+  rewritten command.
+- When something is not, toly lists each item and what leaving it out does, shows
+  the command, and switches only if you type `y` and press Enter. It warns when
+  the next CLI may be allowed to do more, because a restriction or an option toly
+  does not know is among them. Without a terminal it does not switch.
+- Permission and sandbox options are never carried. The next CLI uses its own
+  settings and defaults.
+- Conversations stay with their provider, and the arguments of a `custom` CLI are
+  never carried.
+
+`--dry-run` shows what each other provider of the targets would be given. The
+option names come from Claude Code 2.1.332, Codex CLI 0.172.0, GitHub Copilot CLI
+1.0.117, `agy` 1.5.20 and OpenCode 2.4.2. Whether each CLI accepts the rewritten
+command has not been checked by running it.
 
 ## Requiring measured quota
 

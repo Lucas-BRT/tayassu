@@ -1,6 +1,7 @@
 //! What a run reports while it happens, and the say its host has before it changes account.
 
 use crate::decision::Selection;
+use crate::handover::HandoverQuestion;
 use crate::paid_usage::PaidQuestion;
 use anyhow::Result;
 use toly_core::{AccountId, CooldownEntry};
@@ -14,6 +15,8 @@ pub(crate) enum NoFailover {
     ResumedConversation,
     /// The request turned failover off.
     TurnedOff,
+    /// The next CLI could not be given all that was asked, and that was not accepted.
+    HandoverDeclined,
     /// The run already used every attempt it has.
     NoAttemptLeft,
     /// No other account could take over; carries the routing error.
@@ -45,6 +48,17 @@ pub(crate) trait RunObserver {
     ///
     /// Returns an error if the answer cannot be asked for; the run then fails.
     fn confirm_paid_usage(&mut self, question: &PaidQuestion) -> Result<bool> {
+        question.ask()
+    }
+
+    /// Whether to go on to an account whose CLI cannot be given all that was asked.
+    /// It replaces [`Self::confirm_failover`] for that move, and nothing of the account
+    /// is touched before.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the answer cannot be asked for; the run then fails.
+    fn confirm_handover(&mut self, question: &HandoverQuestion) -> Result<bool> {
         question.ask()
     }
 

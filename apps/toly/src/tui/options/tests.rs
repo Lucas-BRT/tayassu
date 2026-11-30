@@ -304,6 +304,7 @@ fn plan() -> RunPlan {
     let fixture = Fixture::new();
     RunPlan {
         asks_for_paid_usage: false,
+        handovers: Vec::new(),
         decision: RoutingDecision {
             selection: Selection {
                 account: fixture.accounts[0].clone(),
