@@ -413,6 +413,47 @@ fn run_injects_isolated_env_into_spawned_copilot_and_codex() {
 
 #[cfg(unix)]
 #[test]
+fn probe_records_the_claude_plan_usage_asked_for_as_data() {
+    let env = TestEnv::new();
+    let reply = |id: &str, body: &str| {
+        format!(
+            "read -r line\necho '{{\"type\":\"control_response\",\"response\":{{\"subtype\":\"success\",\"request_id\":\"{id}\",\"response\":{body}}}}}'\n"
+        )
+    };
+    let usage = r#"{"rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":25,"resets_at":"2099-01-01T00:00:00+00:00"},"seven_day":{"utilization":60,"resets_at":null}}}"#;
+    let mock_claude = env.write_mock_script(
+        "mock-claude.sh",
+        &format!(
+            "#!/usr/bin/env bash\nif [ \"$1\" = auth ]; then echo '{{\"loggedIn\":true}}'; exit; fi\n{}{}",
+            reply("1", "{}"),
+            reply("2", usage)
+        ),
+    );
+    env.run_ok(&[
+        "add",
+        "claude",
+        "claude-main",
+        "--no-login",
+        "--binary",
+        &mock_claude,
+    ]);
+
+    let probe_out = env.run_ok(&["probe"]);
+
+    assert!(
+        probe_out.contains("claude-main: ok (3 windows, 0 active cooldowns)"),
+        "{probe_out}"
+    );
+    let json: serde_json::Value =
+        serde_json::from_str(&env.run_ok(&["ls", "--json"])).expect("valid json");
+    let text = json.to_string();
+    for expected in ["current session", "current week (all models)", "75", "40"] {
+        assert!(text.contains(expected), "{expected}: {text}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn probe_supports_claude_codex_copilot_and_opencode_in_parallel() {
     let env = TestEnv::new();
 

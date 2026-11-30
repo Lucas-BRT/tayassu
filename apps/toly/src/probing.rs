@@ -549,7 +549,7 @@ pub(crate) fn run_single_probe(
     }
     let mut parsed = parsed?;
     if source.reads_usage_screen() {
-        match claude_usage::probe(&executable, &env_profile, now) {
+        match claude_usage::read(&executable, &env_profile, now) {
             Ok(windows) => parsed.windows.extend(windows),
             Err(error) => {
                 warn!(account = %account.id, %error, "Claude plan usage unavailable; auth confirmed without quota windows");

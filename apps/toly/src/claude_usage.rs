@@ -1,3 +1,7 @@
+//! Plan usage of Claude Code: asked for as data, or else read from its usage screen.
+
+mod control;
+
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
@@ -13,6 +17,55 @@ const COLS: u16 = 120;
 /// Budget for startup and the Claude Code usage request.
 const DEADLINE: Duration = Duration::from_secs(12);
 
+/// Options that keep the user's settings, hooks, tools and MCP servers out of a probe.
+const ISOLATION_ARGS: [&str; 9] = [
+    "--setting-sources",
+    "",
+    "--strict-mcp-config",
+    "--mcp-config",
+    r#"{"mcpServers":{}}"#,
+    "--settings",
+    r#"{"disableAllHooks":true}"#,
+    "--tools",
+    "",
+];
+
+/// The plan windows of the account of `profile`. The usage screen is read when the
+/// request fails or its answer cannot be trusted.
+///
+/// # Errors
+///
+/// Fails if neither way gives a reading.
+pub(crate) fn read(
+    executable: &Path,
+    profile: &toly_providers::ProfileEnvironment,
+    now: DateTime<Utc>,
+) -> Result<Vec<QuotaWindow>> {
+    match requested(executable, profile, now) {
+        Ok(windows) => Ok(windows),
+        Err(error) => {
+            tracing::debug!(%error, "Claude usage request unavailable; reading the usage screen");
+            read_screen(executable, profile, now)
+        }
+    }
+}
+
+fn requested(
+    executable: &Path,
+    profile: &toly_providers::ProfileEnvironment,
+    now: DateTime<Utc>,
+) -> Result<Vec<QuotaWindow>> {
+    let answer = control::request_usage(executable, profile)?;
+    let windows =
+        toly_providers::parse_quota_snapshot(toly_core::ProviderKind::Claude, &answer)?.windows;
+    // The CLI can hand out an old reading without saying so; a window that should
+    // already have reset gives it away.
+    if windows.iter().any(|window| window.has_reset_at(now)) {
+        bail!("Claude usage answer is older than one of its resets");
+    }
+    Ok(windows)
+}
+
 /// Let the async usage panel settle before reading all visible windows.
 const SCREEN_SETTLE: Duration = Duration::from_millis(300);
 
@@ -24,11 +77,7 @@ enum Phase {
     Panel,
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "Keep the PTY lifecycle and probe state machine together"
-)]
-pub(crate) fn probe(
+fn read_screen(
     executable: &Path,
     profile: &toly_providers::ProfileEnvironment,
     now: DateTime<Utc>,
@@ -42,17 +91,7 @@ pub(crate) fn probe(
     let cwd = tempfile::tempdir().context("failed to create isolated Claude probe directory")?;
     let mut command = CommandBuilder::new(executable);
     command.cwd(cwd.path());
-    command.args([
-        "--setting-sources",
-        "",
-        "--strict-mcp-config",
-        "--mcp-config",
-        r#"{"mcpServers":{}}"#,
-        "--settings",
-        r#"{"disableAllHooks":true}"#,
-        "--tools",
-        "",
-    ]);
+    command.args(ISOLATION_ARGS);
     for key in &profile.env_remove {
         command.env_remove(key);
     }
