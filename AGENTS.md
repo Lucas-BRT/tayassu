@@ -10,7 +10,7 @@ Operational conventions for `tayassu`.
 
 - `apps/tayassu`: CLI binary (`anyhow`, `clap`, `tracing`, `tracing-subscriber`).
 - `crates/tayassu-core`: domain types, quota/cooldown state machine, account selection policy (`thiserror`).
-- `crates/tayassu-mascot`: quadrant armadillo sprites and coats; not yet used by the binary. A fingerprint test pins every cell of every frame to the approved prototype; change it only together with an approved art change.
+- `crates/tayassu-mascot`: quadrant armadillo sprites, coats, postures, animation schedule, and ratatui widget; not yet used by the binary. Motion and color fallback behaviour is documented in the crate docs. A fingerprint test pins every cell of every frame to the approved prototype; change it only together with an approved art change.
 - `crates/tayassu-providers`: `ProviderAdapter` trait, Linux profile isolation (native env var or symlinked fake `HOME`), and provider implementations (`agy`, `claude`, `codex`, `custom`).
 - `crates/tayassu-store`: XDG config (`config.toml`) and atomic state persistence (`state.json`).
 - `tools/`: development utilities (never `xtask/`).
