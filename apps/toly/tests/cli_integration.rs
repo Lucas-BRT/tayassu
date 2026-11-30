@@ -48,6 +48,7 @@ impl TestEnv {
             .env_remove("SHELL")
             .env_remove("ZDOTDIR")
             .env_remove("TOLY_COMPLETE")
+            .env_remove("RUST_LOG")
             .env_remove("TOLY_HOST_HOME")
             .env_remove("TOLY_HOST_CONFIG_FILE")
             .env_remove("TOLY_HOST_STATE_FILE")
@@ -478,6 +479,30 @@ fn probe_supports_claude_codex_copilot_and_opencode_in_parallel() {
     assert!(status_out.contains("LOGIN"));
     assert!(status_out.contains("ok            unknown"));
     assert!(status_out.contains("LAST PROBE (UTC)"));
+}
+
+/// A failing probe is something Toly logs, and its report says it without the log.
+#[cfg(unix)]
+#[test]
+fn log_lines_appear_only_when_rust_log_asks_for_them() {
+    let env = TestEnv::new();
+    let failing = env.write_mock_script("mock-failing.sh", "#!/usr/bin/env bash\nexit 9\n");
+    env.run_ok(&["add", "claude", "work", "--no-login", "--binary", &failing]);
+
+    let quiet = env.run_cli(&["probe"]);
+    let stderr = String::from_utf8_lossy(&quiet.stderr);
+    assert!(!stderr.contains("WARN"), "{stderr}");
+    let report = String::from_utf8_lossy(&quiet.stdout);
+    assert!(report.contains("work: "), "{report}");
+
+    let asked = env
+        .command()
+        .arg("probe")
+        .env("RUST_LOG", "warn")
+        .output()
+        .expect("run toly");
+    let stderr = String::from_utf8_lossy(&asked.stderr);
+    assert!(stderr.contains("probe failed"), "{stderr}");
 }
 
 #[cfg(unix)]

@@ -1,3 +1,4 @@
+use crate::notice;
 use crate::quota_rpc;
 use crate::spawn::{account_executable, run_bounded_output};
 use anyhow::{Context, Result, bail};
@@ -130,7 +131,8 @@ fn linked_copilot(
     let profile = AdapterRegistry
         .adapter_for(ProviderKind::Copilot)
         .build_environment(linked, &paths.profiles_dir);
-    profile.prepare(&paths.home_dir)?;
+    let notices = profile.prepare(&paths.home_dir)?;
+    notices.into_iter().for_each(notice::tell);
     let mut command = Command::new(executable);
     profile.apply_to_command(&mut command);
     let snapshot = quota_rpc::read_quota(command, toly_providers::QuotaServer::CopilotServer)?;

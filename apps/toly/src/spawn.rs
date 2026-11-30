@@ -1,3 +1,4 @@
+use crate::notice;
 use crate::session::INTERRUPTS;
 use anyhow::{Context, Result, bail, ensure};
 use std::collections::VecDeque;
@@ -198,9 +199,10 @@ pub fn transfer_credentials(
 pub fn prepare_profile(account: &AccountConfig, paths: &XdgPaths) -> Result<ProfileEnvironment> {
     let adapter = AdapterRegistry.adapter_for(account.provider);
     let profile = adapter.build_environment(account, &paths.profiles_dir);
-    profile
+    let notices = profile
         .prepare(&paths.home_dir)
         .with_context(|| format!("failed to prepare profile for {}", account.id))?;
+    notices.into_iter().for_each(notice::tell);
     Ok(profile)
 }
 

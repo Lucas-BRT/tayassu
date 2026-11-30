@@ -38,8 +38,10 @@ pub struct MigrationFile {
 }
 
 /// Result of executing a [`DiscoveredAgent`] migration into a profile.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MigrationSummary {
+    /// What the user should be told about preparing the profile.
+    pub notices: Vec<String>,
     /// Number of existing host files copied into the isolated profile.
     pub copied_files: usize,
     /// Number of original host auth files removed (only non-zero under [`MigrationMode::MoveAuth`]).
@@ -83,7 +85,7 @@ impl DiscoveredAgent {
         real_home: &Path,
         mode: MigrationMode,
     ) -> Result<MigrationSummary, ProviderError> {
-        profile_env.prepare(real_home)?;
+        let notices = profile_env.prepare(real_home)?;
 
         let dest_root = profile_env.state_root();
         let mut copied_files = 0usize;
@@ -130,6 +132,7 @@ impl DiscoveredAgent {
         }
 
         Ok(MigrationSummary {
+            notices,
             copied_files,
             removed_source_files,
             requires_relogin: self.requires_relogin,

@@ -8,6 +8,7 @@ mod decision;
 mod doctor;
 mod legacy;
 mod legacy_integrations;
+mod notice;
 mod observer;
 mod opencode_usage;
 mod probing;
@@ -42,8 +43,8 @@ use toly_store::{RuntimeState, XdgPaths};
 use tracing_subscriber::EnvFilter;
 use update_notifier::UpdateNotifier;
 
-/// Default tracing filter when `RUST_LOG` is unset.
-const DEFAULT_LOG_FILTER: &str = "warn";
+/// Tracing filter when `RUST_LOG` is unset: the log is only shown when asked for.
+const DEFAULT_LOG_FILTER: &str = "off";
 
 fn main() -> Result<()> {
     init_tracing();
@@ -125,10 +126,10 @@ fn repair_probe_units(command: Option<&Command>, app: &App) {
     match repair() {
         Ok(report) => {
             for line in report {
-                tracing::warn!("systemd: {line}");
+                notice::tell(format_args!("systemd: {line}"));
             }
         }
-        Err(error) => tracing::warn!("could not repair the probe units: {error:#}"),
+        Err(error) => notice::tell(format_args!("could not repair the probe units: {error:#}")),
     }
 }
 

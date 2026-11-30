@@ -3,6 +3,7 @@ use crate::commands::login::Login;
 use crate::decision::{
     RoutingDecision, RunPlan, Selection, SelectionReason, SkipCause, SkippedAccount,
 };
+use crate::notice;
 use crate::observer::{NoFailover, RunObserver};
 use crate::probing::probe_accounts;
 use crate::session::{INTERRUPTS, SessionGuard, any_sessions_stale, prune_all_sessions};
@@ -526,10 +527,9 @@ impl App {
             if let Some(status) = state.status_for(&last_id)
                 && !status.is_available(&bucket, now)
             {
-                warn!(
-                    account = %last_id,
-                    "resuming conversation on account currently in cooldown"
-                );
+                notice::tell(format_args!(
+                    "resuming the conversation on '{last_id}', which is in cooldown"
+                ));
             }
             if req.require_quota
                 && (router

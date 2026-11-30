@@ -271,7 +271,12 @@ mod tests {
         fs::create_dir_all(root.join(".local/share/ai-memory/logs")).expect("legacy");
         fs::write(root.join(".local/share/ai-memory/logs/x"), "log").expect("legacy file");
 
-        env.prepare(home.path()).expect("prepare");
+        // The user's own entry is moved, so they are told, log or no log.
+        let notices = env.prepare(home.path()).expect("prepare");
+        assert!(
+            matches!(notices.as_slice(), [moved] if moved.starts_with("moved '")),
+            "{notices:?}"
+        );
         let link = root.join(".local/share/ai-memory");
         assert!(link.symlink_metadata().expect("meta").is_symlink());
         assert_eq!(fs::read_to_string(link.join("token")).expect("token"), "t");
