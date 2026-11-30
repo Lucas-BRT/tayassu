@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Render docs/assets/armadillos.gif: armadillos walking through a forest.
 
-A preview of the mascot planned for the future terminal interface. It is drawn
+The title, "Toly", is the planned new name of the project. The picture is a preview of the mascot planned for the future terminal interface. It is drawn
 as terminal quadrant cells: each cell holds 2 x 2 sub-pixels and at most two
 colours, and keeps a width/height ratio close to a terminal cell (about 0.42).
 
@@ -19,8 +19,12 @@ OUTPUT = pathlib.Path(__file__).resolve().parent.parent / "docs/assets/armadillo
 
 # One sub-pixel in output pixels; a cell is therefore 10 x 24 (ratio 0.417).
 SUB_W, SUB_H = 5, 12
-# Canvas in sub-pixels: 80 x 13 terminal cells.
-WIDTH, HEIGHT = 160, 26
+# Canvas in sub-pixels: a title band above the forest scene, 80 cells wide.
+# Scene rows are counted from the bottom of the title band.
+TITLE_HEIGHT, SCENE_HEIGHT = 11, 26
+WIDTH, HEIGHT = 160, TITLE_HEIGHT + SCENE_HEIGHT
+# Rows by which the tree crowns may rise into the title band, below the lettering.
+CROWN_RISE = 2
 FPS = 10
 # One loop. Every scenery period and the gait period divide their own shift over it.
 FRAMES = 160
@@ -34,6 +38,19 @@ BACKGROUND = "#171c16"
 INK = "#e8e2cc"
 OCHRE = "#e0ac4a"
 LEAF = "#8fb573"
+
+
+# Title lettering: one font pixel is two sub-pixels wide and one tall, which is
+# nearly square on screen. Rows 6 and 7 are for descenders.
+TITLE_GLYPHS = (
+    ("#####", "..#..", "..#..", "..#..", "..#..", "..#..", ".....", "....."),
+    ("....", "....", ".##.", "#..#", "#..#", ".##.", "....", "...."),
+    ("#.", "#.", "#.", "#.", "#.", ".#", "..", ".."),
+    ("....", "....", "#..#", "#..#", "#..#", ".###", "...#", ".##."),
+)
+FONT_PIXEL_WIDTH = 2
+GLYPH_GAP = 1
+TITLE_TOP = 1
 
 
 def mix(first, second, amount):
@@ -213,7 +230,7 @@ class Layer:
         self.pixels = {}
 
     def dot(self, x, y, colour):
-        if 0 <= y < HEIGHT:
+        if -CROWN_RISE <= y < SCENE_HEIGHT:
             self.pixels[(x % self.period, y)] = colour
 
     def rect(self, x, y, w, h, colour):
@@ -230,11 +247,11 @@ class Layer:
     def draw(self, frame, canvas):
         # The animals walk left, so the scenery drifts to the right.
         shift = frame // self.step
-        for y in range(HEIGHT):
+        for y in range(-CROWN_RISE, SCENE_HEIGHT):
             for x in range(WIDTH):
                 colour = self.pixels.get(((x - shift) % self.period, y))
                 if colour:
-                    canvas[y][x] = colour
+                    canvas[TITLE_HEIGHT + y][x] = colour
 
 
 def far_forest(rng):
@@ -286,9 +303,9 @@ def ground(rng):
     litter = mix(BACKGROUND, OCHRE, 0.22)
     grass = mix(BACKGROUND, LEAF, 0.40)
     layer.rect(0, GROUND_Y, 160, 1, soil)
-    layer.rect(0, GROUND_Y + 1, 160, HEIGHT - GROUND_Y - 1, deep)
+    layer.rect(0, GROUND_Y + 1, 160, SCENE_HEIGHT - GROUND_Y - 1, deep)
     for x in range(0, 160, 3):
-        layer.dot(x + rng.randint(0, 2), rng.randint(GROUND_Y + 1, HEIGHT - 1), litter)
+        layer.dot(x + rng.randint(0, 2), rng.randint(GROUND_Y + 1, SCENE_HEIGHT - 1), litter)
     for x in range(2, 160, 16):
         x += rng.randint(0, 7)
         layer.dot(x, GROUND_Y - 1, grass)
@@ -296,7 +313,7 @@ def ground(rng):
         layer.dot(x + 2, GROUND_Y - 1, grass)
     for x in range(7, 160, 23):
         x += rng.randint(0, 9)
-        layer.rect(x, rng.randint(GROUND_Y + 1, HEIGHT - 2), 2, 1, mix(OCHRE, BACKGROUND, 0.35))
+        layer.rect(x, rng.randint(GROUND_Y + 1, SCENE_HEIGHT - 2), 2, 1, mix(OCHRE, BACKGROUND, 0.35))
     for x in range(15, 160, 37):
         layer.dot(x, GROUND_Y + 2, mix(INK, BACKGROUND, 0.6))
     return layer
@@ -312,6 +329,25 @@ TEAM = (
 SNIFF_FRAMES = 2 * GAIT
 
 
+def draw_title(canvas):
+    """Centre the title in its band: ink letters over an ochre drop shadow."""
+    columns = sum(len(glyph[0]) for glyph in TITLE_GLYPHS) + GLYPH_GAP * (len(TITLE_GLYPHS) - 1)
+    left = (WIDTH - columns * FONT_PIXEL_WIDTH) // 2
+    lit = []
+    for glyph in TITLE_GLYPHS:
+        for row, line in enumerate(glyph):
+            for column, mark in enumerate(line):
+                if mark == "#":
+                    x = left + column * FONT_PIXEL_WIDTH
+                    lit.extend((x + i, TITLE_TOP + row) for i in range(FONT_PIXEL_WIDTH))
+        left += (len(glyph[0]) + GLYPH_GAP) * FONT_PIXEL_WIDTH
+    shadow = mix(OCHRE, BACKGROUND, 0.35)
+    for x, y in lit:
+        canvas[y + 1][x + 1] = shadow
+    for x, y in lit:
+        canvas[y][x] = INK
+
+
 def render(frame, layers):
     canvas = [[BACKGROUND] * WIDTH for _ in range(HEIGHT)]
     far, mid, floor = layers
@@ -323,17 +359,18 @@ def render(frame, layers):
         y = (start_y + frame // 5) % 32
         x = (start_x + frame + (frame // 5) % 2 * 2) % WIDTH
         if y < GROUND_Y:
-            canvas[y][x] = mix(colour, BACKGROUND, 0.25)
+            canvas[TITLE_HEIGHT + y][x] = mix(colour, BACKGROUND, 0.25)
     for size, left, coat, shift, sniff_at in TEAM:
         base = BIG if size == "big" else SMALL
         sniffing = sniff_at <= frame < sniff_at + SNIFF_FRAMES
         grid = to_cells(walk(size, base, (frame + shift) % GAIT, sniffing), coat)
         # The last sprite row stands on the soil line.
-        top = GROUND_Y - 7
+        top = TITLE_HEIGHT + GROUND_Y - 7
         for y in range(8):
             for x, key in enumerate(grid[y]):
                 if key != ".":
                     canvas[top + y][left + x] = coat[key]
+    draw_title(canvas)
     return canvas
 
 

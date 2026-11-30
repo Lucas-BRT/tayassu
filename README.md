@@ -13,9 +13,9 @@ available. It supports `agy` (Antigravity), `claude` (Claude Code), `codex`,
 It is for people who legitimately hold more than one account, each with its own
 usage limits, and do not want to log out and back in to switch.
 
-![Pixel-art animation: a large tan armadillo and three smaller teal, blue and purple ones walk through a dark forest](docs/assets/armadillos.gif)
+![Pixel-art animation titled Toly, the planned new name of tayassu: a large tan armadillo and three smaller teal, blue and purple ones walk through a dark forest](docs/assets/armadillos.gif)
 
-<sub>Preview of the mascot for the planned interface. This is not what the current CLI looks like.</sub>
+<sub>Toly is the planned new name and interface. This is a preview of its mascot: the current CLI is still tayassu and does not look like this.</sub>
 
 ## What it does
 
@@ -99,7 +99,3 @@ Read the [safety notes](docs/safety.md) before using these.
 
 Open pull requests against `develop`. See [development](docs/development.md) for
 checks, layout and releases, and [AGENTS.md](AGENTS.md) for project conventions.
-
-## License
-
-[MIT](LICENSE)
