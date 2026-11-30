@@ -46,8 +46,10 @@ your existing login on purpose and copies the files it lists in `--dry-run`
 whole, including settings files that can hold tokens. For accounts without the setting, see
 [older accounts](#older-accounts).
 
-Only the entries below come from your real home. For `agy`, `opencode` and
-`custom`, everything else in your home is absent from the profile.
+tayassu brings only the entries below from your real home into the profile. For
+`agy`, `opencode` and `custom`, everything else in your home is absent from the
+profile's `HOME`. `claude`, `codex` and `copilot` still run with your real
+`HOME`, so they and their tools can read other files in it.
 
 | Provider | Shared with a new account |
 | --- | --- |
@@ -98,7 +100,7 @@ does not block it. Check which identity a new account actually uses.
 | --- | --- |
 | `copilot` | `gh` falls back to its keyring entry even with an empty configuration, so a new account can start signed in with your `gh` login. A Copilot login in the keyring may be reachable too. |
 | `agy` | Antigravity uses the keyring by default. Separate logins depend on `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, which tayassu sets. We found no official documentation for that variable. |
-| `opencode` | tayassu cannot stop the CLI or its plugins from using the keyring. |
+| `opencode` | tayassu cannot stop the CLI or its plugins from using the keyring, or from using a provider's API key variable that tayassu does not remove. |
 | `custom` | tayassu does not know where the tool keeps its login. A login in the keyring, at a fixed path outside `HOME`, in an environment variable, or under a shared or declared path is not separated. |
 
 ## Older accounts
