@@ -40,6 +40,8 @@ pub(super) enum Action {
     Routing,
     /// Open the global preferences.
     Settings,
+    /// Open the checks of binaries, profiles and permissions.
+    Doctor,
     /// Put this text in the prompt.
     Search(String),
     /// Not in the interface yet: show the command that does it.
@@ -527,7 +529,7 @@ impl HomeModel {
             (
                 "/doctor",
                 "Check binaries, profiles and permissions",
-                later("toly doctor"),
+                Action::Doctor,
             ),
             ("/settings", "Preferences", Action::Settings),
             (

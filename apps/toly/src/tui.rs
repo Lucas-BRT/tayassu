@@ -1,6 +1,7 @@
 //! The `toly dash` terminal interface.
 
 mod accounts;
+mod doctor;
 mod home;
 mod launch;
 mod options;

@@ -590,13 +590,13 @@ fn the_palette_completes_runs_and_names_the_command_for_what_is_missing() {
     assert_eq!(model.search("/").len(), 14);
     assert_snapshot("home-palette", &screen(&home, &model));
 
-    type_text(&mut home, &model, "doc");
+    type_text(&mut home, &model, "setu");
     press(&mut home, &model, KeyCode::Tab);
-    assert_eq!(home.query, "/doctor");
+    assert_eq!(home.query, "/setup");
     assert_eq!(press(&mut home, &model, KeyCode::Enter), HomeEffect::None);
     assert_eq!(
         home.notice.as_deref(),
-        Some("Not in the interface yet. Run: toly doctor")
+        Some("Not in the interface yet. Run: toly setup --help")
     );
 
     type_text(&mut home, &model, "/run");

@@ -72,7 +72,7 @@ impl SettingsFrame<'_> {
                     count => format!("{count} accounts share"),
                 };
                 let line = Line::styled(
-                    format!("! {accounts} as when added: see toly doctor"),
+                    format!("! {accounts} as when added: see /doctor"),
                     self.theme.warn(),
                 );
                 frame.render_widget(Paragraph::new(line), padded(warning));

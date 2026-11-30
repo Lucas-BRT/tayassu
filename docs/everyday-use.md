@@ -420,6 +420,14 @@ applies the next time toly starts. Environment variables such as `NO_COLOR` stil
 count. The screen also says when accounts still
 [share as when they were added](safety.md#what-is-shared).
 
+## Doctor in the dashboard
+
+**Unreleased:** `/doctor` on the home runs the checks of
+[`toly doctor`](commands.md#doctor) and lists what they find, errors first, then
+warnings. Under the list the selected finding is shown in full, with what can be
+done about it when there is a sure answer. `r` checks again. The screen changes
+nothing.
+
 ## Pause, edit or remove an account
 
 ```bash

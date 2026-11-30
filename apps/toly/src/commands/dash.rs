@@ -6,6 +6,7 @@ use crate::commands::import::{self, ImportCandidate, Imported};
 use crate::commands::login::Login;
 use crate::commands::{account_ops, rm, use_};
 use crate::decision::RunPlan;
+use crate::doctor::{CheckItem, DoctorReport};
 use crate::folder_size;
 use crate::observer::RunObserver;
 use crate::probing::probe_accounts;
@@ -56,6 +57,12 @@ fn from_home(app: &App, path: &Path) -> String {
         |_| path.display().to_string(),
         |below| Path::new("~").join(below).display().to_string(),
     )
+}
+
+/// `text` with the paths below `home` written from `~`, so that more of a line shows.
+fn shorten_home(text: &str, home: &Path) -> String {
+    let below = format!("{}{}", home.display(), std::path::MAIN_SEPARATOR);
+    text.replace(&below, "~/")
 }
 
 /// The program behind the interface.
@@ -125,6 +132,17 @@ impl tui::Host for DashHost<'_> {
 
     fn import(&mut self, providers: Vec<ProviderKind>) -> Result<Vec<Imported>> {
         import::import_only(self.app, providers, &mut io::sink())
+    }
+
+    fn doctor(&mut self) -> Result<Vec<CheckItem>> {
+        self.app.config =
+            AppConfig::load(&self.app.paths.config_file).context("failed to load config.toml")?;
+        let mut findings =
+            DoctorReport::run(&self.app.config.accounts, &self.app.paths).into_items();
+        for finding in &mut findings {
+            finding.message = shorten_home(&finding.message, &self.app.paths.home_dir);
+        }
+        Ok(findings)
     }
 
     fn preferences(&mut self) -> Result<tui::Preferences> {
@@ -454,5 +472,19 @@ impl Execute for Dash {
         let mut host = DashHost { app, project, cwd };
 
         tui::run(&mut host, &surroundings, &mut runtime_state, options)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_paths_below_the_home_are_shortened() {
+        let home = Path::new("/home/me");
+
+        let shown = shorten_home("move /home/me/a to /home/me/b, not /home/meal/c", home);
+
+        assert_eq!(shown, "move ~/a to ~/b, not /home/meal/c");
     }
 }

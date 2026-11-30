@@ -5,6 +5,7 @@ use super::accounts::{
     AccountChange, AccountsData, AccountsEffect, AccountsFrame, AccountsState, AddPreview,
     Addition, FolderSize, Removal,
 };
+use super::doctor::{DoctorEffect, DoctorFrame, DoctorState};
 use super::home::{HomeData, HomeEffect, HomeFrame, HomeModel, HomeState, OptionsStart};
 use super::launch::flow::{Handoff, Look, run_session, take_back};
 use super::launch::view::SummaryFrame;
@@ -24,6 +25,7 @@ use crate::agents::{AgentRoute, AgentTarget};
 use crate::commands::add::NewAccount;
 use crate::commands::import::{ImportCandidate, Imported};
 use crate::decision::RunPlan;
+use crate::doctor::{CheckItem, CheckLevel};
 use crate::observer::RunObserver;
 use crate::routing::RunRequest;
 use crate::spawn::AgentExit;
@@ -163,6 +165,13 @@ pub(crate) trait Host {
     ///
     /// Returns an error if the configuration cannot be saved.
     fn set_preference(&mut self, change: PreferenceChange) -> Result<UiOptions>;
+
+    /// Checks binaries, profiles and credential permissions, changing nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the configuration cannot be read.
+    fn doctor(&mut self) -> Result<Vec<CheckItem>>;
 
     /// Where the profile of `account` is.
     fn profile_of(&self, account: &AccountConfig) -> String;
@@ -338,6 +347,7 @@ enum Screen {
     Summary,
     Routing,
     Settings,
+    Doctor,
 }
 
 /// What a key asks of the event loop.
@@ -389,6 +399,7 @@ enum Manage {
     Route(RoutingChange),
     ReadPreferences,
     Prefer(PreferenceChange),
+    Check,
 }
 
 /// What one frame shows, and what its keys act on.
@@ -455,6 +466,7 @@ struct Interface {
     home: HomeState,
     routing: RoutingState,
     settings: SettingsState,
+    doctor: DoctorState,
     /// A saved preference changed how the interface looks or behaves.
     restyled: Option<UiOptions>,
     /// The settings behind [`Surroundings`] changed.
@@ -499,6 +511,7 @@ impl Interface {
             routing: RoutingState::default(),
             settings: SettingsState::default(),
             restyled: None,
+            doctor: DoctorState::default(),
             redescribe: false,
             options: None,
             dry_run: DryRunState::default(),
@@ -541,6 +554,11 @@ impl Interface {
                     (Screen::Accounts, _) => accounts.render(frame, frame.area()),
                     (Screen::Settings, _) => SettingsFrame {
                         state: &self.settings,
+                        theme: &self.theme,
+                    }
+                    .render(frame, frame.area()),
+                    (Screen::Doctor, _) => DoctorFrame {
+                        state: &self.doctor,
                         theme: &self.theme,
                     }
                     .render(frame, frame.area()),
@@ -774,6 +792,11 @@ impl Interface {
                         let effect = self.accounts.start_add();
                         self.on_accounts_effect(effect, shown.data.accounts)
                     }
+                    HomeEffect::Doctor => {
+                        self.screen = Screen::Doctor;
+                        self.doctor.open();
+                        Step::Manage(Manage::Check)
+                    }
                     HomeEffect::Settings => {
                         self.screen = Screen::Settings;
                         self.settings.open();
@@ -826,6 +849,15 @@ impl Interface {
                 }
                 SettingsEffect::Quit => Step::Quit,
                 SettingsEffect::Save(change) => Step::Manage(Manage::Prefer(change)),
+            },
+            Screen::Doctor => match self.doctor.handle_key(code, modifiers) {
+                DoctorEffect::None => Step::Stay,
+                DoctorEffect::Back => {
+                    self.screen = Screen::Home;
+                    Step::Stay
+                }
+                DoctorEffect::Quit => Step::Quit,
+                DoctorEffect::Check => Step::Manage(Manage::Check),
             },
             Screen::Summary => self.on_summary_key(code, modifiers),
         }
@@ -922,9 +954,22 @@ impl Interface {
             | Screen::DryRun
             | Screen::Summary
             | Screen::Routing
-            | Screen::Settings => {
+            | Screen::Settings
+            | Screen::Doctor => {
                 self.home.set_notice(notice);
             }
+        }
+    }
+
+    fn check(&mut self, host: &mut impl Host) {
+        match host.doctor() {
+            Ok(findings) => self.doctor.show(findings),
+            Err(error) => self.doctor.show(vec![CheckItem {
+                level: CheckLevel::Error,
+                subject: "config".to_owned(),
+                message: format!("The checks could not run: {error:#}"),
+                advice: None,
+            }]),
         }
     }
 
@@ -1005,6 +1050,7 @@ impl Interface {
 
     fn manage(&mut self, host: &mut impl Host, state: &RuntimeState, change: Manage) {
         match change {
+            Manage::Check => self.check(host),
             Manage::ReadPreferences => self.read_preferences(host),
             Manage::Prefer(change) => self.prefer(host, change),
             Manage::ReadRouting => self.read_routing(host, state),
@@ -1254,6 +1300,9 @@ mod tests {
             unimplemented!()
         }
         fn set_preference(&mut self, _: PreferenceChange) -> Result<UiOptions> {
+            unimplemented!()
+        }
+        fn doctor(&mut self) -> Result<Vec<CheckItem>> {
             unimplemented!()
         }
         fn profile_of(&self, _: &AccountConfig) -> String {

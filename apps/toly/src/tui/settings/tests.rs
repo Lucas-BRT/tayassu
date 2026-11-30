@@ -62,7 +62,7 @@ fn each_tab_shows_its_settings_and_their_values() {
             "mouse off",
         ],
     );
-    assert!(!screen(&state).contains("see toly doctor"));
+    assert!(!screen(&state).contains("see /doctor"));
 
     press(&mut state, KeyCode::Tab);
     shows(
@@ -131,10 +131,7 @@ fn older_accounts_are_warned_about_and_escape_goes_back() {
     let mut state = SettingsState::default();
     state.show(preferences);
 
-    shows(
-        &state,
-        &["! 2 accounts share as when added: see toly doctor"],
-    );
+    shows(&state, &["! 2 accounts share as when added: see /doctor"]);
     press(&mut state, KeyCode::Enter);
     assert_eq!(press(&mut state, KeyCode::Esc), SettingsEffect::None);
     assert_eq!(press(&mut state, KeyCode::Esc), SettingsEffect::Back);
