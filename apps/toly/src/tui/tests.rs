@@ -380,7 +380,7 @@ fn dashboard_key_navigation_and_actions() {
     );
     assert_eq!(
         state.handle_key(KeyCode::Char('q'), KeyModifiers::NONE, 2),
-        DashAction::Quit
+        DashAction::Back
     );
 }
 

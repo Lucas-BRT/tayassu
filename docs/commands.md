@@ -37,7 +37,8 @@ Reads saved data only. See
 
 ## dash
 
-`toly dash` (alias `dashboard`). Keys are listed in
+`toly dash` (alias `dashboard`). **Unreleased:** it opens on a home that can run
+an agent or log an account in. Screens and keys are described in
 [everyday use](everyday-use.md#use-the-dashboard).
 
 ## probe

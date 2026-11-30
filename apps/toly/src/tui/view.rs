@@ -1,6 +1,5 @@
 //! Dashboard rendering.
 
-use super::mascot::{self, Mascot};
 use super::quota::{
     account_state, account_state_cell, compact_bucket_summaries, model_scopes, quota_column_width,
     quota_view_lines, summarize_buckets,
@@ -30,7 +29,7 @@ pub(super) const MIN_ROWS: u16 = 24;
 /// Width of the help window.
 const HELP_WIDTH: u16 = 58;
 /// Width of the key column in the help window.
-const HELP_KEY_WIDTH: usize = 14;
+const HELP_KEY_WIDTH: usize = 17;
 /// Rows taken by a panel's top and bottom borders.
 const PANEL_BORDERS: u16 = 2;
 
@@ -39,7 +38,7 @@ const FOOTER_KEYS: &[(&str, &str)] = &[
     ("?", "help"),
     ("j/k", "move"),
     ("r", "probe"),
-    ("q", "quit"),
+    ("esc", "home"),
 ];
 
 /// Every key of the dashboard.
@@ -55,7 +54,8 @@ const HELP_KEYS: &[(&str, &str)] = &[
     ("r", "probe every account"),
     ("c", "clear the account's cooldowns"),
     ("? or esc", "close this help"),
-    ("q, ctrl+c", "quit"),
+    ("q or esc", "back to the home"),
+    ("ctrl+c", "quit"),
 ];
 
 impl DashboardState {
@@ -69,28 +69,15 @@ impl DashboardState {
     ) {
         let visible = self.visible_accounts(accounts, statuses, now);
         let area = frame.area();
-        let header_height = if Mascot::fits(area.as_size()) {
-            mascot::HEADER_HEIGHT
-        } else {
-            HEADER_HEIGHT
-        };
         let chunks = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
-                Constraint::Length(header_height),
+                Constraint::Length(HEADER_HEIGHT),
                 Constraint::Min(0),
                 Constraint::Length(FOOTER_HEIGHT),
             ])
-            .split(frame.area());
-        render_header(
-            frame,
-            chunks[0],
-            accounts,
-            statuses,
-            now,
-            &self.mascot,
-            &self.theme,
-        );
+            .split(area);
+        render_header(frame, chunks[0], accounts, statuses, now, &self.theme);
         self.render_table(frame, chunks[1], &visible, statuses, now);
         self.render_footer(frame, chunks[2]);
     }
@@ -229,62 +216,67 @@ impl DashboardState {
             spans.push(Span::styled(format!(" {key} "), self.theme.heading()));
             spans.push(Span::raw(format!("{action} ")));
         }
-        spans.push(Span::styled(
-            format!("| {}", self.status_message),
-            self.theme.muted(),
-        ));
+        if !self.status_message.is_empty() {
+            spans.push(Span::styled(
+                format!("| {}", self.status_message),
+                self.theme.muted(),
+            ));
+        }
         frame.render_widget(Paragraph::new(Line::from(spans)), area);
     }
 
-    /// Draws the whole terminal: the dashboard with its help, or a notice when it is too small.
-    pub fn render_screen(
+    /// Draws the accounts screen with its help.
+    pub fn render_accounts(
         &self,
         frame: &mut Frame<'_>,
         accounts: &[AccountConfig],
         statuses: &[AccountStatus],
         now: DateTime<Utc>,
     ) {
-        let area = frame.area();
-        frame.render_widget(Block::default().style(self.theme.base()), area);
-        if !fits_minimum(area) {
-            self.render_too_small(frame, area);
-            return;
-        }
         self.render(frame, accounts, statuses, now);
         if self.show_help {
-            self.render_help(frame, area);
+            render_keys(frame, frame.area(), HELP_KEYS, &self.theme);
         }
     }
+}
 
-    fn render_too_small(&self, frame: &mut Frame<'_>, area: Rect) {
-        let lines = vec![
-            Line::styled("Terminal too small", self.theme.heading()),
-            Line::raw(format!("need {MIN_COLUMNS}x{MIN_ROWS}")),
-            Line::raw(format!("now {}x{}", area.width, area.height)),
-            Line::styled("q quits", self.theme.muted()),
-        ];
-        frame.render_widget(Paragraph::new(lines).centered(), area);
+/// Paints the background and, in a terminal too small for the interface, the notice that
+/// replaces it. Returns whether a screen may be drawn.
+pub(super) fn render_backdrop(frame: &mut Frame<'_>, theme: &Theme) -> bool {
+    let area = frame.area();
+    frame.render_widget(Block::default().style(theme.base()), area);
+    if fits_minimum(area) {
+        return true;
     }
+    let lines = vec![
+        Line::styled("Terminal too small", theme.heading()),
+        Line::raw(format!("need {MIN_COLUMNS}x{MIN_ROWS}")),
+        Line::raw(format!("now {}x{}", area.width, area.height)),
+        Line::styled("q quits", theme.muted()),
+    ];
+    frame.render_widget(Paragraph::new(lines).centered(), area);
+    false
+}
 
-    fn render_help(&self, frame: &mut Frame<'_>, area: Rect) {
-        let lines: Vec<Line<'_>> = HELP_KEYS
-            .iter()
-            .map(|(key, action)| {
-                Line::from(vec![
-                    Span::styled(format!(" {key:<HELP_KEY_WIDTH$}"), self.theme.heading()),
-                    Span::raw(*action),
-                ])
-            })
-            .collect();
-        let rows = u16::try_from(lines.len()).unwrap_or(u16::MAX);
-        let popup = area.centered(
-            Constraint::Length(HELP_WIDTH),
-            Constraint::Length(rows.saturating_add(PANEL_BORDERS)),
-        );
-        frame.render_widget(Clear, popup);
-        let block = panel(" Keys ".to_owned(), true, &self.theme).style(self.theme.base());
-        frame.render_widget(Paragraph::new(lines).block(block), popup);
-    }
+/// Draws the help window listing `keys` over a screen.
+pub(super) fn render_keys(frame: &mut Frame<'_>, area: Rect, keys: &[(&str, &str)], theme: &Theme) {
+    let lines: Vec<Line<'_>> = keys
+        .iter()
+        .map(|(key, action)| {
+            Line::from(vec![
+                Span::styled(format!(" {key:<HELP_KEY_WIDTH$}"), theme.heading()),
+                Span::raw((*action).to_owned()),
+            ])
+        })
+        .collect();
+    let rows = u16::try_from(lines.len()).unwrap_or(u16::MAX);
+    let popup = area.centered(
+        Constraint::Length(HELP_WIDTH),
+        Constraint::Length(rows.saturating_add(PANEL_BORDERS)),
+    );
+    frame.render_widget(Clear, popup);
+    let block = panel(" Keys ".to_owned(), true, theme).style(theme.base());
+    frame.render_widget(Paragraph::new(lines).block(block), popup);
 }
 
 /// Whether `area` is large enough for the interface.
@@ -311,7 +303,6 @@ pub(super) fn render_header(
     accounts: &[AccountConfig],
     statuses: &[AccountStatus],
     now: DateTime<Utc>,
-    mascot: &Mascot,
     theme: &Theme,
 ) {
     let default_bucket = ModelBucket::default_bucket();
@@ -335,57 +326,13 @@ pub(super) fn render_header(
         }
     }
 
-    let mut alerts = format!("{failed} failed");
+    let mut counts = format!(
+        " {ready} ready | {partial} partial | {unknown} unknown | {unavailable} unavailable | {failed} failed"
+    );
     if disabled > 0 {
-        let _ = write!(alerts, "  |  {disabled} disabled");
+        let _ = write!(counts, " | {disabled} off");
     }
-    let title = theme.heading();
-    let block = panel(" Overview ".to_owned(), false, theme);
-    let content = block.inner(area);
-    frame.render_widget(block, area);
-    if area.height >= mascot::HEADER_HEIGHT {
-        let [lane, summary] = Layout::horizontal([
-            Constraint::Length(Mascot::lane_width(content)),
-            Constraint::Min(0),
-        ])
-        .areas(content);
-        // The mascot is drawn with fixed colours, so it is left out without colour.
-        if theme.has_color() {
-            mascot.render(frame, lane);
-        }
-        let version = Span::styled(concat!("toly v", env!("CARGO_PKG_VERSION")), title);
-        let lines = if summary.width >= mascot::FULL_SUMMARY_WIDTH {
-            vec![
-                Line::from(vec![
-                    version,
-                    Span::raw(format!("  |  {}", now.format("%H:%M:%S UTC"))),
-                ]),
-                Line::raw(format!(
-                    "{total} accounts  |  {ready} ready  |  {partial} partial"
-                )),
-                Line::raw(format!("{unknown} unknown  |  {unavailable} unavailable")),
-                Line::raw(alerts),
-            ]
-        } else {
-            let mut accounts_line = format!("{total} total, {ready} ready");
-            if disabled > 0 {
-                let _ = write!(accounts_line, ", {disabled} off");
-            }
-            vec![
-                Line::from(version),
-                Line::raw(accounts_line),
-                Line::raw(format!("{partial} partial, {unknown} unknown")),
-                Line::raw(format!("{unavailable} unavailable, {failed} failed")),
-            ]
-        };
-        frame.render_widget(Paragraph::new(lines), summary);
-    } else {
-        let line = Line::from(vec![
-            Span::styled(" toly ", title),
-            Span::raw(format!(
-                "{total} accounts  |  {ready} ready  |  {partial} partial  |  {unknown} unknown  |  {unavailable} unavailable  |  {alerts}"
-            )),
-        ]);
-        frame.render_widget(Paragraph::new(line), content);
-    }
+    let block = panel(format!(" toly: {total} accounts "), false, theme);
+    let line = Line::raw(counts);
+    frame.render_widget(Paragraph::new(line).block(block), area);
 }

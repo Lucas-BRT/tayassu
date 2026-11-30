@@ -116,6 +116,49 @@ account failures.
 toly dash
 ```
 
+**Unreleased:** it opens on the [home](#home). The account table described after
+it is reached from there.
+
+### Home
+
+Each enabled account is one armadillo. The first account you connected is the main
+one and always stays; the others show five at a time. Its posture and the words
+under it give the state: open is ready, a ball is cooling down or out of quota,
+peeking needs a login, trotting is being probed.
+
+The balloon names one problem at a time: a login, then a failed probe, then quota
+running out, then a newer release. Under the prompt are up to four suggestions.
+The first one runs the recommended agent when an account is ready for it, and
+otherwise offers the fix.
+
+- **The recommended agent** is the project's fallback chain, when `.toly.toml`
+  sets one. Otherwise it is the first of: providers the project pins an account
+  for, providers already run in this directory, and the rest, each in the order
+  you connected the accounts. The account is the one
+  [`toly where`](#run-an-agent) names for that agent.
+- **Running an agent or logging in** closes the dashboard and then does the same
+  as `toly run <provider>` (or `--chain <name>`) and `toly login <id>`. It does
+  not reopen afterwards.
+
+| Key | Action |
+| --- | --- |
+| `j` / `k` or up / down | Choose a line. |
+| `Enter` | Do the chosen line. |
+| `h` / `l` or left / right | Turn the armadillos, with more than six accounts. |
+| `/` | Open the command list. `Tab` completes a command. |
+| Any other letter | Search accounts and actions. |
+| `Tab` | Move to the prompt, to search for text starting with `h`, `j`, `k` or `l`. |
+| `Esc` | Clear the prompt or a message. |
+| `?` | Show or close the list of keys. |
+| `Ctrl-C` | Quit. `/quit` does too. |
+
+Commands the dashboard does not have yet, such as `/add` or `/doctor`, show the
+command line that does the same.
+
+### Account table
+
+Choose **Accounts**, `/accounts`, or an account found by searching.
+
 | Key | Action |
 | --- | --- |
 | `j` / `k` or arrows | Select an account. |
@@ -129,17 +172,18 @@ toly dash
 | `PgUp` / `PgDn` | Page through the details of the selected account. |
 | `r` | Probe every account, including disabled ones. |
 | `c` | Clear all cooldowns of the selected account. |
-| `q`, `Esc`, `Ctrl-C` | Quit. With the list of keys open, `q` and `Esc` only close it. |
+| `q`, `Esc` | Go back to the home. With the list of keys open, they only close it. |
+| `Ctrl-C` | Quit. |
 
 **Unreleased:** the dashboard needs a terminal of at least 80x24 and shows a notice
 below that. It uses the Mata theme, dark or light according to the
 [`theme` setting](configuration.md#top-level-keys). It uses 256 colours when the
 terminal does not announce 24-bit colour, and none when `NO_COLOR` is set. It
-needs no special font. `animations` controls the mascot, and `mouse` lets the
-wheel move the selection.
+needs no special font. `animations` controls the armadillos, which stay still over
+SSH unless you ask for movement, and `mouse` lets the wheel move the selection.
 
 **Unreleased:** during a probe, each account is refreshed as soon as its provider
-answers, and the footer shows how many have finished.
+answers, and the dashboard shows how many have finished.
 
 ## Run an agent
 

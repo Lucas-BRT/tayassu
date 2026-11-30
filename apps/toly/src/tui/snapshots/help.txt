@@ -1,24 +1,24 @@
-╭ Overview ────────────────────────────────────────────────────────────────────╮
-│          ▄▄▄▀▀▀▀▀▀▄▄                    toly vX.Y.Z  |  12:00:00 UTC         │
-│    ▄▄▄▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀      ▄▄▄▄▀▀▄▄    2 accounts  |  1 ready  |  0 partial │
-│▄▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀   ▀▀▀▀▀▀▀▀▀▀▀    0 unknown  |  1 unavailable          │
-│       ▀ ▀       ▀ ▀         ▀ ▀  ▀ ▀    0 failed                             │
-╰──────────╭ Keys ──────────────────────────────────────────────────╮──────────╯
-╭ Accounts │ j k, arrows   select an account                        │──────────╮
-│  ACCOUNT │ Home End      first or last account                    │          │
-│          │ PgUp PgDn     page the quota details                   │          │
-│> claude-w│ m             switch between quota windows and models  │          │
-│          │ g             next model scope                         │1/1 (m)   │
-│          │ p             filter by provider                       │efault/5h │
-│  codex-ho│ s             change the sort order                    │30m)      │
-│          │ f             filter by state                          │          │
-│          │ r             probe every account                      │          │
-│          │ c             clear the account's cooldowns            │          │
-│          │ ? or esc      close this help                          │          │
-│          │ q, ctrl+c     quit                                     │          │
+╭ toly: 2 accounts ────────────────────────────────────────────────────────────╮
+│ 1 ready | 0 partial | 0 unknown | 1 unavailable | 0 failed                   │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭ Accounts [provider: all | sort: config | filter: all] ───────────────────────╮
+│  ACCOUNT        PROVIDER PRI SESS STATE          QUOTA                       │
+│          ╭ Keys ──────────────────────────────────────────────────╮          │
+│> claude-w│ j k, arrows      select an account                     │          │
+│          │ Home End         first or last account                 │1/1 (m)   │
+│          │ PgUp PgDn        page the quota details                │efault/5h │
+│  codex-ho│ m                switch between quota windows and model│30m)      │
+│          │ g                next model scope                      │          │
+│          │ p                filter by provider                    │          │
+│          │ s                change the sort order                 │          │
+│          │ f                filter by state                       │          │
+│          │ r                probe every account                   │          │
+│          │ c                clear the account's cooldowns         │          │
+│          │ ? or esc         close this help                       │          │
+│          │ q or esc         back to the home                      │          │
+│          │ ctrl+c           quit                                  │          │
 │          ╰────────────────────────────────────────────────────────╯          │
 │                                                                              │
 │                                                                              │
-│                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
- ? help  j/k move  r probe  q quit | Ready
+ ? help  j/k move  r probe  esc home | Ready

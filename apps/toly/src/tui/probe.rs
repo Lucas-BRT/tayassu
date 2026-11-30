@@ -3,14 +3,17 @@
 use super::state::DashboardState;
 use crate::probing::ProbeProgress;
 use anyhow::Result;
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use toly_core::AccountId;
 use toly_store::RuntimeState;
 
 /// Message from the dashboard probe worker to the event loop.
 pub(super) enum ProbeMessage {
     /// One account finished; carries the state saved so far.
     Account {
+        id: AccountId,
         summary: String,
         state: Box<RuntimeState>,
     },
@@ -23,6 +26,8 @@ pub(super) struct PendingProbe {
     receiver: Receiver<ProbeMessage>,
     /// Latest per-account progress, shown next to the spinner.
     pub(super) progress: Option<String>,
+    /// Accounts already measured.
+    pub(super) done: HashSet<AccountId>,
 }
 
 impl PendingProbe {
@@ -39,6 +44,7 @@ impl PendingProbe {
             // Sending only fails after the dashboard has closed.
             let result = probe(&mut snapshot, &mut |progress| {
                 let _ = sender.send(ProbeMessage::Account {
+                    id: progress.account_id.clone(),
                     summary: format!(
                         "{}/{}, last: {}",
                         progress.completed, progress.total, progress.account_id
@@ -51,6 +57,7 @@ impl PendingProbe {
         Self {
             receiver,
             progress: None,
+            done: HashSet::new(),
         }
     }
 
@@ -74,7 +81,8 @@ pub(super) fn sync_dashboard_state(
         // Drain everything queued so one frame shows all the results received so far.
         loop {
             match probe.receiver.try_recv() {
-                Ok(ProbeMessage::Account { summary, state }) => {
+                Ok(ProbeMessage::Account { id, summary, state }) => {
+                    probe.done.insert(id);
                     *runtime_state = *state;
                     probe.progress = Some(summary);
                 }

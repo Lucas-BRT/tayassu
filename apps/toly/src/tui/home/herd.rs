@@ -1,0 +1,219 @@
+//! The armadillos on the home: the main one stays, the others turn in pages.
+
+use super::model::Member;
+use crate::tui::theme::Theme;
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+use ratatui::style::Style;
+use ratatui::widgets::Widget;
+use std::time::Duration;
+use toly_mascot::{Armadillo, COMPANION_COLUMNS, MAIN_COLUMNS, Mascot, SPRITE_ROWS, SpriteSize};
+
+/// Companions on one page, beside the main armadillo.
+pub(super) const PAGE_COMPANIONS: usize = 5;
+/// Time a page takes to scroll into place.
+const SCROLL: Duration = Duration::from_millis(320);
+/// Time between two frames of a scroll.
+const SCROLL_FRAME: Duration = Duration::from_millis(16);
+/// Blank columns between neighbors.
+const GAP: u16 = 1;
+/// Columns one companion takes with the gap after it.
+const SLOT_COLUMNS: u16 = COMPANION_COLUMNS + GAP;
+/// Rows of the sprites, the account names and their states.
+pub(super) const HERD_ROWS: u16 = SPRITE_ROWS + 2;
+
+/// How many pages `members` armadillos need.
+pub(super) const fn pages(members: usize) -> usize {
+    let companions = members.saturating_sub(1);
+    if companions == 0 {
+        1
+    } else {
+        companions.div_ceil(PAGE_COMPANIONS)
+    }
+}
+
+/// Where the companions are scrolled to.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Scroll {
+    page: usize,
+    /// Column the current movement started from, and when.
+    from: u16,
+    started: Option<Duration>,
+}
+
+impl Scroll {
+    pub(super) const fn page(self) -> usize {
+        self.page
+    }
+
+    fn target(page: usize) -> u16 {
+        u16::try_from(page * PAGE_COMPANIONS)
+            .unwrap_or(u16::MAX)
+            .saturating_mul(SLOT_COLUMNS)
+    }
+
+    /// Turns to `page`. A turn during a scroll continues from where it had got to.
+    pub(super) fn turn_to(&mut self, page: usize, now: Duration, animate: bool) {
+        if page == self.page {
+            return;
+        }
+        self.from = self.offset(now);
+        self.page = page;
+        self.started = animate.then_some(now);
+    }
+
+    /// The column of the strip shown first at `now`, easing out towards the page.
+    pub(super) fn offset(self, now: Duration) -> u16 {
+        let target = Self::target(self.page);
+        let Some(age) = self.running(now) else {
+            return target;
+        };
+        let left = 1.0 - age.as_secs_f64() / SCROLL.as_secs_f64();
+        let covered = 1.0 - left * left * left;
+        let distance = f64::from(target) - f64::from(self.from);
+        // The result lies between two column numbers.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let column = (f64::from(self.from) + distance * covered).round() as u16;
+        column
+    }
+
+    fn running(self, now: Duration) -> Option<Duration> {
+        self.started
+            .map(|started| now.saturating_sub(started))
+            .filter(|&age| age < SCROLL)
+    }
+
+    /// How long until the next frame of a running scroll.
+    pub(super) fn next_frame(self, now: Duration) -> Option<Duration> {
+        self.running(now).map(|_| SCROLL_FRAME)
+    }
+}
+
+/// The armadillos of the accounts, placed for one frame.
+pub(super) struct Herd<'a> {
+    pub(super) members: &'a [Member],
+    pub(super) scroll: Scroll,
+    pub(super) mascot: Mascot,
+    pub(super) now: Duration,
+}
+
+impl Herd<'_> {
+    /// Slot zero is the main armadillo; the rest idle out of step with it.
+    fn armadillo(slot: usize, member: &Member) -> Armadillo {
+        let size = if slot == 0 {
+            SpriteSize::Main
+        } else {
+            SpriteSize::Companion
+        };
+        // Time counts from when the interface opened, so a roll-in plays on arrival.
+        Armadillo::new(size, member.posture).in_slot(slot)
+    }
+
+    fn on_page(&self) -> impl Iterator<Item = (usize, &Member)> {
+        let first = 1 + self.scroll.page() * PAGE_COMPANIONS;
+        self.members
+            .iter()
+            .enumerate()
+            .filter(move |(slot, _)| *slot == 0 || (first..first + PAGE_COMPANIONS).contains(slot))
+    }
+
+    /// How long until the picture changes by itself.
+    pub(super) fn next_change(&self) -> Option<Duration> {
+        let shown: Vec<Armadillo> = self
+            .on_page()
+            .map(|(slot, member)| Self::armadillo(slot, member))
+            .collect();
+        [
+            self.scroll.next_frame(self.now),
+            self.mascot.next_change(&shown, self.now),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+
+    /// Columns from the left edge of the main armadillo to the right edge of the page.
+    fn width(&self) -> u16 {
+        let companions = self.members.len().saturating_sub(1).min(PAGE_COMPANIONS);
+        MAIN_COLUMNS + u16::try_from(companions).unwrap_or_default() * SLOT_COLUMNS
+    }
+
+    /// Draws the sprites with the name and state of each account under them.
+    pub(super) fn render(&self, area: Rect, theme: &Theme, buffer: &mut Buffer) {
+        let Some(main) = self.members.first() else {
+            return;
+        };
+        if area.height < HERD_ROWS {
+            return;
+        }
+        let left = area.x + area.width.saturating_sub(self.width()) / 2;
+        let main_area = Rect::new(left, area.y, MAIN_COLUMNS, SPRITE_ROWS);
+        self.mascot
+            .widget(&Self::armadillo(0, main), main.coat, self.now)
+            .render(main_area, buffer);
+        Self::caption(
+            buffer,
+            Rect::new(left, area.y + SPRITE_ROWS, MAIN_COLUMNS, 2),
+            main,
+            theme,
+        );
+
+        let companions = &self.members[1..];
+        let window = Rect::new(
+            left + MAIN_COLUMNS + GAP,
+            area.y,
+            self.width().saturating_sub(MAIN_COLUMNS + GAP),
+            HERD_ROWS,
+        )
+        .intersection(area);
+        if companions.is_empty() || window.is_empty() {
+            return;
+        }
+        // The whole row is drawn off screen, and the window onto it is copied over.
+        let columns = u16::try_from(companions.len())
+            .unwrap_or(u16::MAX)
+            .saturating_mul(SLOT_COLUMNS);
+        let mut strip = Buffer::empty(Rect::new(0, 0, columns, HERD_ROWS));
+        strip.set_style(strip.area, theme.base());
+        for (index, member) in companions.iter().enumerate() {
+            let column = u16::try_from(index)
+                .unwrap_or(u16::MAX)
+                .saturating_mul(SLOT_COLUMNS);
+            let sprite = Rect::new(column, 0, COMPANION_COLUMNS, SPRITE_ROWS);
+            self.mascot
+                .widget(&Self::armadillo(index + 1, member), member.coat, self.now)
+                .render(sprite, &mut strip);
+            Self::caption(
+                &mut strip,
+                Rect::new(column, SPRITE_ROWS, COMPANION_COLUMNS, 2),
+                member,
+                theme,
+            );
+        }
+        let offset = self.scroll.offset(self.now);
+        for row in 0..window.height {
+            for column in 0..window.width {
+                if let Some(cell) = strip.cell((offset.saturating_add(column), row)) {
+                    buffer[(window.x + column, window.y + row)] = cell.clone();
+                }
+            }
+        }
+    }
+
+    /// The account name, then its state in words; a ready account shows its provider.
+    fn caption(buffer: &mut Buffer, area: Rect, member: &Member, theme: &Theme) {
+        let state = if member.state == toly_mascot::Posture::Open.label() {
+            member.provider.as_str()
+        } else {
+            member.state
+        };
+        let lines: [(&str, Style); 2] = [(member.id.as_str(), theme.ink()), (state, theme.muted())];
+        for (row, (text, style)) in (area.y..area.bottom()).zip(lines) {
+            let width = usize::from(area.width);
+            let shown: String = text.chars().take(width).collect();
+            let pad =
+                u16::try_from(width.saturating_sub(shown.chars().count()) / 2).unwrap_or_default();
+            buffer.set_stringn(area.x + pad, row, shown, width, style);
+        }
+    }
+}

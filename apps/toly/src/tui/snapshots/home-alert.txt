@@ -1,0 +1,24 @@
+╭ toly ──────────────────────────────────────────────── 1 ready, 1 needs login ╮
+│                                                                              │
+│               ( codex-main logged out. One sign-in fixes it. )               │
+│                                                                              │
+│                             ▄▄▀▜▛▀▜█▄                                        │
+│                           █▄█▐█▌▐█▌███▄     ▄▀▜▜▀▄                           │
+│                         ▄▄▀█▀▙█▟▙█▟████▄  ▄▄▀█▌▌███                          │
+│                        ▀▀▀ ▄▀▀     ██▄ ▀ ▀▀▀▀▀▟▟█▀                           │
+│                           claude-work    codex-main                          │
+│                             claude       needs login                         │
+│                                                                              │
+│        ╭────────────────────────────────────────────────────────────╮        │
+│        │> type to search, / for commands                            │        │
+│        ╰────────────────────────────────────────────────────────────╯        │
+│        > Run claude on claude-work     5h 72% left, weekly 72% left          │
+│          Log in to codex-main          leaves toly                           │
+│          Run another agent...                                                │
+│          Accounts                                                            │
+│                                                                              │
+│                                                                              │
+│ ~/Projects/demo, main, policy most-quota (project)                           │
+│──────────────────────────────────────────────────────────────────────────────│
+│ up/down choose  enter run  / commands  ? help  ctrl+c quit                   │
+╰──────────────────────────────────────────────────────────────────────────────╯

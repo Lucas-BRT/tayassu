@@ -10,7 +10,7 @@ Operational conventions for `toly`.
 
 - `apps/toly`: CLI binary (`anyhow`, `clap`, `tracing`, `tracing-subscriber`).
 - `crates/toly-core`: domain types, quota/cooldown state machine, account selection policy (`thiserror`).
-- `crates/toly-mascot`: quadrant armadillo sprites, coats, postures, animation schedule, and ratatui widget; the binary only reads its shade counts and does not draw it yet. Motion and color fallback behaviour is documented in the crate docs. A fingerprint test pins every cell of every frame to the approved prototype; change it only together with an approved art change.
+- `crates/toly-mascot`: quadrant armadillo sprites, coats, postures, animation schedule, and ratatui widget; the home of `toly dash` draws it (`apps/toly/src/tui/home/`). Motion and color fallback behaviour is documented in the crate docs. A fingerprint test pins every cell of every frame to the approved prototype; change it only together with an approved art change.
 - `crates/toly-providers`: `ProviderAdapter` trait on top of the small `Provider` base, whose optional capabilities (`AuthFlow`, `LaunchRules`) hold where a provider departs from running its CLI in a profile; Linux profile isolation (native env var or symlinked fake `HOME`); and provider implementations (`agy`, `claude`, `codex`, `copilot`, `opencode`, `custom`). Put a new provider-specific behaviour in a capability, not in a `ProviderKind` check in the application, and never make one provider refer to another.
 - `crates/toly-store`: XDG config (`config.toml`) and atomic state persistence (`state.json`).
 - `tools/`: development utilities (never `xtask/`).

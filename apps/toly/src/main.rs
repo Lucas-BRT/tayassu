@@ -1,3 +1,4 @@
+mod agents;
 mod app;
 mod artifacts;
 mod claude_usage;

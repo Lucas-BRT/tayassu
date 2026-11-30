@@ -1,6 +1,6 @@
 //! The `toly dash` terminal interface.
 
-mod mascot;
+mod home;
 mod probe;
 mod quota;
 mod run;
@@ -13,7 +13,8 @@ mod tests;
 mod theme;
 mod view;
 
-pub use run::{UiOptions, run_dashboard};
+pub(crate) use home::Departure;
+pub(crate) use run::{Surroundings, UiOptions, run};
 
 /// Poll interval in milliseconds for live cooldown countdown ticks in the TUI.
 pub(super) const EVENT_POLL_MS: u64 = 500;

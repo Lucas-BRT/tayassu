@@ -1,7 +1,6 @@
 //! Dashboard state, filters and keyboard handling.
 
 use super::QUOTA_PAGE_SIZE;
-use super::mascot::Mascot;
 use super::quota::account_state;
 use super::theme::Theme;
 use chrono::{DateTime, Utc};
@@ -131,7 +130,9 @@ pub enum DashAction {
     NextProvider,
     /// Clear active cooldowns on the currently selected account.
     ClearSelectedCooldowns,
-    /// Exit the dashboard cleanly.
+    /// Return to the home.
+    Back,
+    /// Exit the interface cleanly.
     Quit,
 }
 
@@ -146,7 +147,6 @@ pub struct DashboardState {
     pub(super) detail_scroll: u16,
     pub(super) show_models: bool,
     pub(super) scope_index: usize,
-    pub(super) mascot: Mascot,
     pub(super) theme: Theme,
     pub(super) show_help: bool,
 }
@@ -162,7 +162,6 @@ impl Default for DashboardState {
             detail_scroll: 0,
             show_models: false,
             scope_index: 0,
-            mascot: Mascot::default(),
             theme: Theme::default(),
             show_help: false,
         }
@@ -286,7 +285,7 @@ impl DashboardState {
             return DashAction::None;
         }
         match code {
-            KeyCode::Char('q') | KeyCode::Esc => DashAction::Quit,
+            KeyCode::Char('q') | KeyCode::Esc => DashAction::Back,
             KeyCode::Char('?') => {
                 self.show_help = true;
                 DashAction::None

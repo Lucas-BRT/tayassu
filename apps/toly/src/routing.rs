@@ -113,10 +113,7 @@ impl App {
             return Ok(status.into());
         }
 
-        let effective_policy = req
-            .policy
-            .or_else(|| project_cfg.as_ref().and_then(|cfg| cfg.default_policy))
-            .unwrap_or(self.config.default_policy);
+        let effective_policy = self.effective_policy(req, project_cfg.as_ref());
         let router = AccountRouter::new(effective_policy).require_quota(req.require_quota);
         let max_attempts = if req.failover {
             MAX_FAILOVER_ATTEMPTS
@@ -205,6 +202,17 @@ impl App {
         }
 
         Ok(AgentExit::SUCCESS)
+    }
+
+    /// The policy `req` routes with: its own, else the project's, else the global one.
+    pub(crate) fn effective_policy(
+        &self,
+        req: &RunRequest,
+        project_cfg: Option<&ProjectConfig>,
+    ) -> SelectionPolicy {
+        req.policy
+            .or_else(|| project_cfg.and_then(|cfg| cfg.default_policy))
+            .unwrap_or(self.config.default_policy)
     }
 
     fn prepare_profile_for_run(
@@ -454,7 +462,7 @@ impl App {
         })
     }
 
-    fn resolve_run_target(
+    pub(crate) fn resolve_run_target(
         &self,
         req: &RunRequest,
         project_cfg: Option<&ProjectConfig>,

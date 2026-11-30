@@ -157,6 +157,13 @@ impl UpdateNotifier {
         });
     }
 
+    /// The newer stable version found by the last background check, if any.
+    pub fn cached_newer_version(state_file: &Path) -> Option<Version> {
+        let cache = UpdateCheckCache::load_file(&cache_path_from_state(state_file)?).ok()?;
+        let latest = Version::parse(&cache.latest_version).ok()?;
+        (latest > current_version().ok()?).then_some(latest)
+    }
+
     /// Queries `source` for the latest stable release and updates the cache file under lock.
     ///
     /// # Errors
