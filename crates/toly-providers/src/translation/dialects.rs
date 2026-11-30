@@ -118,6 +118,14 @@ const CLAUDE_GRAMMAR: Grammar = Grammar {
     words: Words::Prompt,
     headless_command: None,
     session_commands: &[],
+    resume_options: &[
+        "-c",
+        "--continue",
+        "-r",
+        "--resume",
+        "--from-pr",
+        "--teleport",
+    ],
     commands: &[
         "agents",
         "attach",
@@ -201,6 +209,7 @@ const CODEX_GRAMMAR: Grammar = Grammar {
     words: Words::Prompt,
     headless_command: Some((&["exec", "e"], Words::Prompt)),
     session_commands: &["resume", "fork"],
+    resume_options: &[],
     commands: &[
         "agents",
         "review",
@@ -302,6 +311,7 @@ const COPILOT_GRAMMAR: Grammar = Grammar {
     words: Words::NotAPrompt,
     headless_command: None,
     session_commands: &[],
+    resume_options: &["--continue", "-r", "--resume"],
     commands: &[
         "app",
         "login",
@@ -370,6 +380,7 @@ const AGY_GRAMMAR: Grammar = Grammar {
     words: Words::NotAPrompt,
     headless_command: None,
     session_commands: &[],
+    resume_options: &["-c", "--continue", "--conversation", "-r", "--resume"],
     commands: &[
         "acp",
         "agent",
@@ -419,6 +430,7 @@ const OPENCODE_GRAMMAR: Grammar = Grammar {
     words: Words::NotAPrompt,
     headless_command: Some((&["run"], Words::Message)),
     session_commands: &[],
+    resume_options: &["-c", "--continue", "-s", "--session"],
     commands: &[
         "upgrade",
         "update",
@@ -469,6 +481,10 @@ pub(crate) static AGY: Agy = Agy;
 pub(crate) static OPENCODE: Opencode = Opencode;
 
 impl ArgDialect for Claude {
+    fn resumes(&self, args: &[String]) -> bool {
+        CLAUDE_GRAMMAR.resumes(args)
+    }
+
     fn parse(&self, args: &[String]) -> (LaunchIntent, Vec<Loss>) {
         CLAUDE_GRAMMAR.read(args)
     }
@@ -496,6 +512,10 @@ impl ArgDialect for Claude {
 }
 
 impl ArgDialect for Codex {
+    fn resumes(&self, args: &[String]) -> bool {
+        CODEX_GRAMMAR.resumes(args)
+    }
+
     fn parse(&self, args: &[String]) -> (LaunchIntent, Vec<Loss>) {
         CODEX_GRAMMAR.read(args)
     }
@@ -519,6 +539,10 @@ impl ArgDialect for Codex {
 }
 
 impl ArgDialect for Copilot {
+    fn resumes(&self, args: &[String]) -> bool {
+        COPILOT_GRAMMAR.resumes(args)
+    }
+
     fn parse(&self, args: &[String]) -> (LaunchIntent, Vec<Loss>) {
         COPILOT_GRAMMAR.read(args)
     }
@@ -548,6 +572,10 @@ impl ArgDialect for Copilot {
 }
 
 impl ArgDialect for Agy {
+    fn resumes(&self, args: &[String]) -> bool {
+        AGY_GRAMMAR.resumes(args)
+    }
+
     fn parse(&self, args: &[String]) -> (LaunchIntent, Vec<Loss>) {
         AGY_GRAMMAR.read(args)
     }
@@ -577,6 +605,10 @@ impl ArgDialect for Agy {
 }
 
 impl ArgDialect for Opencode {
+    fn resumes(&self, args: &[String]) -> bool {
+        OPENCODE_GRAMMAR.resumes(args)
+    }
+
     fn parse(&self, args: &[String]) -> (LaunchIntent, Vec<Loss>) {
         OPENCODE_GRAMMAR.read(args)
     }

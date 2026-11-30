@@ -81,6 +81,9 @@ pub(super) struct Grammar {
     pub(super) headless_command: Option<(&'static [&'static str], Words)>,
     /// Subcommands that resume a conversation.
     pub(super) session_commands: &'static [&'static str],
+    /// Options that resume a conversation. Others about conversations, such as one
+    /// naming a new one, are not here.
+    pub(super) resume_options: &'static [&'static str],
     /// Every other subcommand, whose arguments mean something of their own.
     pub(super) commands: &'static [&'static str],
 }
@@ -90,6 +93,8 @@ pub(super) struct Grammar {
 struct Reading {
     intent: LaunchIntent,
     losses: Vec<Loss>,
+    /// A conversation is being resumed.
+    resumes: bool,
     message: Vec<String>,
 }
 
@@ -130,6 +135,16 @@ impl Reading {
 
 impl Grammar {
     pub(super) fn read(&self, args: &[String]) -> (LaunchIntent, Vec<Loss>) {
+        let reading = self.walk(args);
+        (reading.intent, reading.losses)
+    }
+
+    /// Whether `args` resume a conversation.
+    pub(super) fn resumes(&self, args: &[String]) -> bool {
+        self.walk(args).resumes
+    }
+
+    fn walk(&self, args: &[String]) -> Reading {
         let mut reading = Reading::default();
         let mut words = self.words;
         // A subcommand can only come before every other word.
@@ -161,6 +176,7 @@ impl Grammar {
                 }
                 let session = self.session_commands.contains(&arg.as_str());
                 if session || self.commands.contains(&arg.as_str()) {
+                    reading.resumes |= session;
                     let kind = if session {
                         LossKind::Session
                     } else {
@@ -183,7 +199,7 @@ impl Grammar {
             let message = reading.message.join(" ");
             reading.prompt(&message.clone(), &[message]);
         }
-        (reading.intent, reading.losses)
+        reading
     }
 
     /// Reads the option `args` starts with; returns how many arguments it took.
@@ -204,6 +220,7 @@ impl Grammar {
             reading.lose(&args[..taken], LossKind::Unknown);
             return taken;
         };
+        reading.resumes |= self.resume_options.contains(&name);
         let taken = 1 + match (option.takes, inline) {
             (Takes::Nothing, _) | (_, Some(_)) => 0,
             (Takes::One, None) => usize::from(args.len() > 1),

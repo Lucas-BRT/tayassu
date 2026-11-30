@@ -23,11 +23,23 @@ integration. Account ids such as `claude-work` are placeholders.
    is. Cooldowns, quota and the `enabled` flag do not block it.
 2. With a [fallback chain](#fallback-chains), the chain targets are tried in
    order. Resume and project preferences are ignored.
-3. If the agent arguments contain `-c`, `--continue`, `-r`, `--resume` or
-   `--conversation`, toly reuses the account last started in this directory for
-   that provider, even if it is disabled or in cooldown (a warning is logged for
-   a cooldown). With `--require-quota` the command fails instead when that
-   account has no confirmed quota.
+3. If the agent arguments resume a conversation, toly reuses the account last
+   started in this directory for that provider, even if it is disabled or in
+   cooldown (a warning is logged for a cooldown). With `--require-quota` the
+   command fails instead when that account has no confirmed quota. **Unreleased:**
+   resuming is read as each CLI words it:
+
+   | Provider | Resumes with |
+   | --- | --- |
+   | `claude` | `-c`, `--continue`, `-r`, `--resume`, `--from-pr`, `--teleport` |
+   | `codex` | the `resume` and `fork` subcommands, also after `exec` |
+   | `copilot` | `--continue`, `-r`, `--resume` |
+   | `agy` | `-c`, `--continue`, `-r`, `--resume`, `--conversation` |
+   | `opencode` | `-c`, `--continue`, `-s`, `--session` |
+   | `custom` | `-c`, `--continue`, `-r`, `--resume`, `--conversation` |
+
+   Version 0.6.1 and earlier use the last row for every provider, so they also take
+   the `-c` setting option of Codex for a resume.
 4. The account preferred in `.toly.toml` is used if it is enabled and
    eligible.
 5. Otherwise the [policy](#routing-policies) ranks the eligible accounts.

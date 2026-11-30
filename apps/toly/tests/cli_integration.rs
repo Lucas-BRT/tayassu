@@ -2418,7 +2418,7 @@ if [[ "${1:-}" == app-server ]]; then
   [[ -e "$root/on-probe-$account" ]] && . "$root/on-probe-$account"
   [[ -e "$root/used-$account" ]] || exit 2
   printf '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":%s,"resetsAt":4102444800}}}}\n' "$(< "$root/used-$account")"
-elif [[ $# -eq 0 || "$1" == --* ]]; then
+elif [[ $# -eq 0 || "$1" == --* || "$1" == resume ]]; then
   echo "$account" >> "$root/launches.log"
   [[ -e "$root/on-launch-$account" ]] && . "$root/on-launch-$account"
   exit 0
@@ -2643,7 +2643,7 @@ fn failover_does_not_recreate_an_account_removed_during_the_first_run() {
 fn resuming_on_a_disabled_account_requires_a_new_measurement() {
     let fixture = QuotaFailover::new(1);
     fixture.write("on-launch-first", "");
-    let resume = ["run", "codex", "--require-quota", "--", "--continue"];
+    let resume = ["run", "codex", "--require-quota", "--", "resume", "--last"];
     assert!(fixture.run().status.success());
     fixture.env.run_ok(&["disable", "first"]);
 

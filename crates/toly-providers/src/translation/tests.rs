@@ -287,3 +287,35 @@ fn what_cannot_be_asked_for_is_said() {
     assert_eq!(custom.args, Vec::<String>::new());
     assert_eq!(lost(&custom), [("-p x", LossKind::Unknown)]);
 }
+
+#[test]
+fn each_cli_says_in_its_own_words_that_it_resumes() {
+    let resumes = |provider, args: &[&str]| resumes_conversation(provider, &words(args));
+    for (provider, args) in [
+        (ProviderKind::Claude, vec!["-c"]),
+        (ProviderKind::Claude, vec!["--resume=abc"]),
+        (ProviderKind::Codex, vec!["resume", "--last"]),
+        (ProviderKind::Codex, vec!["-c", "model=x", "fork"]),
+        (ProviderKind::Codex, vec!["exec", "resume", "abc"]),
+        (ProviderKind::Copilot, vec!["--continue"]),
+        (ProviderKind::Agy, vec!["--conversation", "abc"]),
+        (ProviderKind::Opencode, vec!["-s", "abc"]),
+        (ProviderKind::Opencode, vec!["run", "-c", "more"]),
+        (ProviderKind::Custom, vec!["--resume"]),
+    ] {
+        assert!(resumes(provider, &args), "{provider} {args:?}");
+    }
+    for (provider, args) in [
+        // A setting of Codex, not "continue".
+        (ProviderKind::Codex, vec!["-c", "model=x"]),
+        (ProviderKind::Codex, vec!["-c=model=x", "hello"]),
+        (ProviderKind::Claude, vec!["--session-id", "abc"]),
+        // After `--` and as a value these are text.
+        (ProviderKind::Claude, vec!["--", "--continue"]),
+        (ProviderKind::Agy, vec!["--print", "-c"]),
+        (ProviderKind::Copilot, vec!["-p", "resume"]),
+        (ProviderKind::Claude, vec![]),
+    ] {
+        assert!(!resumes(provider, &args), "{provider} {args:?}");
+    }
+}

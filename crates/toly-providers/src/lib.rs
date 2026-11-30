@@ -32,7 +32,9 @@ pub use provider::{
     StructuredReading,
 };
 pub use quota_snapshot::{parse_agy_statusline, parse_claude_statusline, parse_quota_snapshot};
-pub use translation::{ArgDialect, LaunchIntent, Loss, LossKind, Translation, translate};
+pub use translation::{
+    ArgDialect, LaunchIntent, Loss, LossKind, Translation, resumes_conversation, translate,
+};
 
 #[cfg(test)]
 mod tests {

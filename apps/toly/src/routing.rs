@@ -20,7 +20,7 @@ use toly_core::{
     AccountConfig, AccountId, AccountRouter, AccountStatus, CooldownEntry, FallbackTarget,
     ModelBucket, ProviderKind, SelectionPolicy,
 };
-use toly_providers::{AdapterRegistry, LaunchRules};
+use toly_providers::{AdapterRegistry, LaunchRules, resumes_conversation};
 use toly_store::{AppConfig, ProjectConfig, RuntimeState};
 use tracing::{debug, info, warn};
 
@@ -31,9 +31,6 @@ const MAX_FAILOVER_ATTEMPTS: usize = 2;
 fn toly_executable() -> Result<PathBuf> {
     env::current_exe().context("cannot find the toly executable")
 }
-
-/// CLI flags indicating the user is resuming an existing conversation in the current directory.
-const RESUME_FLAGS: &[&str] = &["-c", "--continue", "-r", "--resume", "--conversation"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct RunRequest {
@@ -504,15 +501,14 @@ impl App {
         targets: &[FallbackTarget],
         state: &RuntimeState,
     ) -> Option<AccountId> {
-        if req.account.is_some()
-            || Self::chain_name(req, project_cfg).is_some()
-            || !is_resume_invocation(&req.args)
-        {
+        if req.account.is_some() || Self::chain_name(req, project_cfg).is_some() {
             return None;
         }
-        state
-            .last_cwd_account(cwd, targets.first()?.provider)
-            .cloned()
+        let provider = targets.first()?.provider;
+        if !resumes_conversation(provider, &req.args) {
+            return None;
+        }
+        state.last_cwd_account(cwd, provider).cloned()
     }
 
     fn record_rate_limit(&mut self, account: &AccountId, cooldown: CooldownEntry) -> Result<()> {
@@ -832,14 +828,6 @@ impl App {
     }
 }
 
-fn is_resume_invocation(args: &[String]) -> bool {
-    args.iter().any(|arg| {
-        RESUME_FLAGS
-            .iter()
-            .any(|flag| arg == flag || arg.starts_with(&format!("{flag}=")))
-    })
-}
-
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -1077,7 +1065,7 @@ mod tests {
         let mut forced = automatic();
         forced.account = Some(account_id("work"));
         let mut resumed = automatic();
-        resumed.args = vec!["--continue".to_owned()];
+        resumed.args = vec!["resume".to_owned(), "--last".to_owned()];
         let mut turned_off = automatic();
         turned_off.failover = false;
 

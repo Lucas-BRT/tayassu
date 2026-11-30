@@ -81,11 +81,29 @@ pub struct Translation {
 
 /// How a CLI words what a run asks for.
 pub trait ArgDialect: Send + Sync {
+    /// Whether `args` resume a conversation of this CLI.
+    fn resumes(&self, args: &[String]) -> bool;
+
     /// Reads `args` as this CLI would.
     fn parse(&self, args: &[String]) -> (LaunchIntent, Vec<Loss>);
 
     /// Writes `intent` for this CLI, naming `model` if one is given.
     fn render(&self, intent: &LaunchIntent, model: Option<&str>) -> Translation;
+}
+
+/// The options taken to resume a conversation of a CLI toly does not know.
+const COMMON_RESUME_FLAGS: &[&str] = &["-c", "--continue", "-r", "--resume", "--conversation"];
+
+/// Whether `args`, written for `provider`, resume a conversation.
+#[must_use]
+pub fn resumes_conversation(provider: ProviderKind, args: &[String]) -> bool {
+    if let Some(dialect) = AdapterRegistry.adapter_for(provider).arg_dialect() {
+        return dialect.resumes(args);
+    }
+    args.iter().any(|arg| {
+        let name = arg.split_once('=').map_or(arg.as_str(), |(name, _)| name);
+        COMMON_RESUME_FLAGS.contains(&name)
+    })
 }
 
 /// Translates `args`, written for `from`, into arguments for `to`. Between accounts of
