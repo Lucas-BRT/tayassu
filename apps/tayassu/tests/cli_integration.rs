@@ -2830,7 +2830,14 @@ fn dry_run_explains_chains_preferences_and_forced_accounts() {
     )
     .expect("write project config");
 
-    let output = env.run_ok(&["run", "--chain", "mine", "--policy", "priority", "--dry-run"]);
+    let output = env.run_ok(&[
+        "run",
+        "--chain",
+        "mine",
+        "--policy",
+        "priority",
+        "--dry-run",
+    ]);
 
     assert!(
         output.starts_with(

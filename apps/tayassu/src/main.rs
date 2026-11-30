@@ -5,6 +5,7 @@ mod cli;
 #[cfg(target_os = "linux")]
 mod codex_daemon;
 mod commands;
+mod decision;
 mod doctor;
 mod opencode_usage;
 mod probing;

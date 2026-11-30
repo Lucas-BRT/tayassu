@@ -16,7 +16,7 @@ pub use quota::{
     MIN_REMAINING_PERCENT, ProbeFailure, ProbeFailureKind, QuotaWindow, RemainingPercent,
     StatusLookup, WindowState, format_countdown,
 };
-pub use router::{AccountRouter, FallbackTarget, SelectionPolicy};
+pub use router::{AccountRouter, FallbackTarget, SelectionPolicy, Unavailability};
 
 #[cfg(test)]
 mod tests {
@@ -206,6 +206,24 @@ mod tests {
         let id: AccountId = "agy-pro".parse().expect("id");
         assert_eq!(format!("{id:<12}"), "agy-pro     ");
         assert_eq!(format!("{:<10}", ProviderKind::Agy), "agy       ");
+    }
+
+    #[test]
+    fn unavailability_is_unconfirmed_only_when_quota_is_required() {
+        let now = Utc::now();
+        let account = AccountConfig::new("work".parse().expect("id"), ProviderKind::Codex, "Codex");
+        let unmeasured = AccountStatus::empty(account.id.clone());
+        let bucket = ModelBucket::default_bucket();
+        let relaxed = AccountRouter::new(SelectionPolicy::Priority);
+        for status in [None, Some(&unmeasured)] {
+            assert_eq!(relaxed.unavailability(&account, status, &bucket, now), None);
+            assert_eq!(
+                relaxed
+                    .require_quota(true)
+                    .unavailability(&account, status, &bucket, now),
+                Some(Unavailability::QuotaUnconfirmed)
+            );
+        }
     }
 
     #[test]
