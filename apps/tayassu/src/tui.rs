@@ -1,5 +1,6 @@
 mod mascot;
 
+use crate::probing::ProbeProgress;
 use crate::render::format_countdown;
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
@@ -18,6 +19,8 @@ use ratatui::{Frame, Terminal};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::io::{self, Stdout};
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 use tayassu_core::{AccountConfig, AccountId, AccountStatus, ModelBucket};
 use tayassu_store::RuntimeState;
@@ -650,36 +653,101 @@ impl Drop for TerminalGuard {
     }
 }
 
+/// Message from the dashboard probe worker to the event loop.
+enum ProbeMessage {
+    /// One account finished; carries the state saved so far.
+    Account {
+        summary: String,
+        state: Box<RuntimeState>,
+    },
+    /// Every account finished.
+    Finished(Result<String>),
+}
+
+/// A probe running on a worker thread.
+struct PendingProbe {
+    receiver: Receiver<ProbeMessage>,
+    /// Latest per-account progress, shown next to the spinner.
+    progress: Option<String>,
+}
+
+impl PendingProbe {
+    /// Runs `probe` on its own thread, forwarding each account result as it arrives.
+    fn start<F>(probe: Arc<F>, mut snapshot: RuntimeState) -> Self
+    where
+        F: Fn(&mut RuntimeState, &mut dyn FnMut(&ProbeProgress<'_>)) -> Result<String>
+            + Send
+            + Sync
+            + 'static,
+    {
+        let (sender, receiver) = mpsc::channel();
+        std::thread::spawn(move || {
+            // Sending only fails after the dashboard has closed.
+            let result = probe(&mut snapshot, &mut |progress| {
+                let _ = sender.send(ProbeMessage::Account {
+                    summary: format!(
+                        "{}/{}, last: {}",
+                        progress.completed, progress.total, progress.account_id
+                    ),
+                    state: Box::new(progress.state.clone()),
+                });
+            });
+            let _ = sender.send(ProbeMessage::Finished(result));
+        });
+        Self {
+            receiver,
+            progress: None,
+        }
+    }
+
+    /// Footer text shown while the probe runs.
+    fn status_line(&self, spinner: char) -> String {
+        match &self.progress {
+            Some(progress) => format!("{spinner} Probing accounts ({progress})"),
+            None => format!("{spinner} Probing accounts"),
+        }
+    }
+}
+
 fn sync_dashboard_state(
-    pending: &mut Option<std::sync::mpsc::Receiver<Result<String>>>,
+    pending: &mut Option<PendingProbe>,
     runtime_state: &mut RuntimeState,
     state_file: &std::path::Path,
     last_seen_mtime: &mut Option<std::time::SystemTime>,
     ui: &mut DashboardState,
 ) {
-    if let Some(receiver) = pending.as_ref() {
-        match receiver.try_recv() {
-            Ok(result) => {
-                match RuntimeState::load(state_file) {
-                    Ok(updated) => {
-                        *runtime_state = updated;
-                        *last_seen_mtime = std::fs::metadata(state_file)
-                            .and_then(|m| m.modified())
-                            .ok();
-                        match result {
-                            Ok(summary) => ui.set_status(summary),
-                            Err(err) => ui.set_status(format!("Probe error: {err:#}")),
-                        }
-                    }
-                    Err(err) => ui.set_status(format!("State reload error: {err}")),
+    if let Some(probe) = pending.as_mut() {
+        // Drain everything queued so one frame shows all the results received so far.
+        loop {
+            match probe.receiver.try_recv() {
+                Ok(ProbeMessage::Account { summary, state }) => {
+                    *runtime_state = *state;
+                    probe.progress = Some(summary);
                 }
-                *pending = None;
+                Ok(ProbeMessage::Finished(result)) => {
+                    match RuntimeState::load(state_file) {
+                        Ok(updated) => {
+                            *runtime_state = updated;
+                            *last_seen_mtime = std::fs::metadata(state_file)
+                                .and_then(|m| m.modified())
+                                .ok();
+                            match result {
+                                Ok(summary) => ui.set_status(summary),
+                                Err(err) => ui.set_status(format!("Probe error: {err:#}")),
+                            }
+                        }
+                        Err(err) => ui.set_status(format!("State reload error: {err}")),
+                    }
+                    *pending = None;
+                    break;
+                }
+                Err(TryRecvError::Disconnected) => {
+                    ui.set_status("Probe worker stopped unexpectedly");
+                    *pending = None;
+                    break;
+                }
+                Err(TryRecvError::Empty) => break,
             }
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                ui.set_status("Probe worker stopped unexpectedly");
-                *pending = None;
-            }
-            Err(std::sync::mpsc::TryRecvError::Empty) => {}
         }
     } else if let Ok(mtime) = std::fs::metadata(state_file).and_then(|m| m.modified())
         && *last_seen_mtime != Some(mtime)
@@ -704,7 +772,10 @@ pub fn run_dashboard<FProbe, FClear>(
     mut on_clear_cooldowns: FClear,
 ) -> Result<()>
 where
-    FProbe: Fn(&mut RuntimeState) -> Result<String> + Send + Sync + 'static,
+    FProbe: Fn(&mut RuntimeState, &mut dyn FnMut(&ProbeProgress<'_>)) -> Result<String>
+        + Send
+        + Sync
+        + 'static,
     FClear: FnMut(&mut RuntimeState, &AccountId) -> Result<String>,
 {
     let mut guard = TerminalGuard::enter()?;
@@ -712,8 +783,8 @@ where
         mascot: Mascot::start(),
         ..DashboardState::default()
     };
-    let probe = std::sync::Arc::new(on_probe_all);
-    let mut pending: Option<std::sync::mpsc::Receiver<Result<String>>> = None;
+    let probe = Arc::new(on_probe_all);
+    let mut pending: Option<PendingProbe> = None;
     let mut last_seen_mtime = std::fs::metadata(state_file)
         .and_then(|m| m.modified())
         .ok();
@@ -730,14 +801,11 @@ where
             &mut ui,
         );
         let now = Utc::now();
-        if pending.is_some() {
+        if let Some(probe) = &pending {
             const SPINNER: &[char] = &['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
             let tick =
                 usize::try_from(now.timestamp_millis().unsigned_abs() / EVENT_POLL_MS).unwrap_or(0);
-            ui.set_status(format!(
-                "{} Probing accounts",
-                SPINNER[tick % SPINNER.len()]
-            ));
+            ui.set_status(probe.status_line(SPINNER[tick % SPINNER.len()]));
         }
         let visible = ui.visible_accounts(accounts, &runtime_state.statuses, now);
         ui.clamp_selection(visible.len());
@@ -776,13 +844,10 @@ where
                         ui.set_status("Probe already in progress");
                     } else {
                         ui.set_status("Probing all accounts...");
-                        let mut snapshot = runtime_state.clone();
-                        let worker = std::sync::Arc::clone(&probe);
-                        let (sender, receiver) = std::sync::mpsc::channel();
-                        std::thread::spawn(move || {
-                            let _ = sender.send(worker(&mut snapshot));
-                        });
-                        pending = Some(receiver);
+                        pending = Some(PendingProbe::start(
+                            Arc::clone(&probe),
+                            runtime_state.clone(),
+                        ));
                     }
                 }
                 DashAction::ClearSelectedCooldowns => {
@@ -1189,6 +1254,9 @@ mod tests {
     use ratatui::backend::TestBackend;
     use tayassu_core::{CooldownEntry, ProbeFailure, ProviderKind, QuotaWindow, RemainingPercent};
 
+    /// Upper bound on the gated dashboard probe, so a regression fails instead of hanging.
+    const PROBE_GATE_TIMEOUT: Duration = Duration::from_secs(10);
+
     /// Virtual terminal width for `TestBackend` rendering checks.
     const TEST_TERM_WIDTH: u16 = 100;
 
@@ -1456,6 +1524,74 @@ mod tests {
             .map(ratatui::buffer::Cell::symbol)
             .collect();
         assert!(rendered.contains("Models: gemini 6–10/15"), "{rendered}");
+    }
+
+    #[test]
+    fn dashboard_shows_each_probe_result_before_the_run_finishes() {
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let state_file = dir.path().join("state.json");
+        let account_id: AccountId = "fast".parse().expect("account id");
+        let (reported_sender, reported) = mpsc::channel();
+        let (release, gate) = mpsc::channel::<()>();
+        let gate = std::sync::Mutex::new(gate);
+        let worker_state_file = state_file.clone();
+        let worker_account = account_id.clone();
+        let probe = Arc::new(
+            move |state: &mut RuntimeState, on_result: &mut dyn FnMut(&ProbeProgress<'_>)| {
+                let (saved, ()) = RuntimeState::update_locked(&worker_state_file, |saved| {
+                    saved.status_for_mut(&worker_account).last_probed_at = Some(Utc::now());
+                })?;
+                *state = saved;
+                on_result(&ProbeProgress {
+                    account_id: &worker_account,
+                    completed: 1,
+                    total: 2,
+                    state,
+                });
+                reported_sender.send(()).expect("report");
+                gate.lock()
+                    .expect("gate lock")
+                    .recv_timeout(PROBE_GATE_TIMEOUT)?;
+                Ok("Probe complete".to_owned())
+            },
+        );
+        let mut runtime_state = RuntimeState::default();
+        let mut pending = Some(PendingProbe::start(probe, runtime_state.clone()));
+        let mut last_seen_mtime = None;
+        let mut ui = DashboardState::default();
+        reported
+            .recv_timeout(PROBE_GATE_TIMEOUT)
+            .expect("first result");
+
+        sync_dashboard_state(
+            &mut pending,
+            &mut runtime_state,
+            &state_file,
+            &mut last_seen_mtime,
+            &mut ui,
+        );
+
+        assert!(runtime_state.status_for(&account_id).is_some());
+        let running = pending.as_ref().expect("probe still running");
+        assert_eq!(
+            running.status_line('*'),
+            "* Probing accounts (1/2, last: fast)"
+        );
+
+        release.send(()).expect("release probe");
+        let deadline = std::time::Instant::now() + PROBE_GATE_TIMEOUT;
+        while pending.is_some() {
+            assert!(std::time::Instant::now() < deadline, "probe did not finish");
+            sync_dashboard_state(
+                &mut pending,
+                &mut runtime_state,
+                &state_file,
+                &mut last_seen_mtime,
+                &mut ui,
+            );
+            std::thread::yield_now();
+        }
+        assert_eq!(ui.status_message, "Probe complete");
     }
 
     #[test]

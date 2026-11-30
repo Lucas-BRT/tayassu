@@ -300,6 +300,7 @@ impl App {
                 &mut self.state,
                 false,
                 None,
+                &mut |_| {},
             )?;
         }
         Ok(())

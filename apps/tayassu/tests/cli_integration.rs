@@ -4,11 +4,24 @@ use std::process::{Command, Output};
 use tempfile::TempDir;
 
 #[cfg(unix)]
+use std::io::{BufRead, BufReader};
+#[cfg(unix)]
+use std::process::{Child, Stdio};
+#[cfg(unix)]
+use std::sync::mpsc;
+#[cfg(unix)]
+use std::time::Duration;
+
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
 /// Executable file mode for mock CLI scripts in integration tests.
 #[cfg(unix)]
 const SCRIPT_EXECUTABLE_MODE: u32 = 0o755;
+
+/// Exit status of `tayassu` after `SIGINT`.
+#[cfg(unix)]
+const SIGINT_EXIT_CODE: i32 = 130;
 
 /// Isolated test harness executing the compiled `tayassu` binary against a temp XDG root.
 struct TestEnv {
@@ -1850,4 +1863,128 @@ fn nested_fake_home_preserves_host_routing_injects_gh_token_and_cleans_removed_s
     env.run_ok(&["rm", "agy-shared", "--purge"]);
     let state_after_rm = fs::read_to_string(&state_path).expect("read state after rm");
     assert!(!state_after_rm.contains("agy-shared"), "{state_after_rm}");
+}
+
+/// Longest a test waits for a line before declaring the probe output stalled.
+#[cfg(unix)]
+const PROBE_LINE_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// A running `tayassu probe` over a fast account and one blocked until released.
+#[cfg(unix)]
+struct GatedProbe {
+    env: TestEnv,
+    child: Child,
+    lines: mpsc::Receiver<String>,
+}
+
+#[cfg(unix)]
+impl GatedProbe {
+    /// File whose creation lets the slow provider answer.
+    const RELEASE_FILE: &'static str = "release-slow";
+
+    fn start() -> Self {
+        let env = TestEnv::new();
+        let quota = "printf 'Gemini Models\tWeekly Limit Remaining\t35%%\\n'\n";
+        let fast = env.write_mock_script("agy-fast.sh", &format!("#!/bin/sh\n{quota}"));
+        // The loop is bounded so a regression cannot leave the script running forever.
+        let slow = env.write_mock_script(
+            "agy-slow.sh",
+            &format!(
+                "#!/bin/sh\ni=0\nwhile [ ! -e '{}' ] && [ $i -lt 1500 ]; do sleep 0.01; i=$((i+1)); done\n{quota}",
+                env.dir.path().join(Self::RELEASE_FILE).display()
+            ),
+        );
+        // The slow account comes first, so configuration order cannot explain the result.
+        env.run_ok(&["add", "agy", "slow", "--no-login", "--binary", &slow]);
+        env.run_ok(&["add", "agy", "fast", "--no-login", "--binary", &fast]);
+
+        let mut child = env
+            .command()
+            .arg("probe")
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("spawn probe");
+        let stdout = child.stdout.take().expect("probe stdout");
+        let (sender, lines) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                if sender.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        Self { env, child, lines }
+    }
+
+    fn next_line(&self) -> String {
+        self.lines
+            .recv_timeout(PROBE_LINE_TIMEOUT)
+            .expect("probe output line")
+    }
+
+    /// Returns the persisted status of `account`, if any.
+    fn saved_status(&self, account: &str) -> Option<serde_json::Value> {
+        let path = self.env.dir.path().join("state/tayassu/state.json");
+        let raw = fs::read_to_string(path).expect("read state");
+        let state: serde_json::Value = serde_json::from_str(&raw).expect("state json");
+        state["statuses"]
+            .as_array()?
+            .iter()
+            .find(|status| status["account_id"] == account)
+            .cloned()
+    }
+
+    /// Asserts that the fast account is reported and saved while the slow one is pending.
+    fn assert_fast_confirmed_first(&mut self) {
+        let line = self.next_line();
+        assert!(line.starts_with("fast: ok"), "{line}");
+        assert!(self.child.try_wait().expect("poll probe").is_none());
+        let fast = self.saved_status("fast").expect("fast status saved");
+        assert!(fast["last_probed_at"].is_string(), "{fast}");
+        assert!(
+            self.saved_status("slow")
+                .is_none_or(|slow| slow["last_probed_at"].is_null())
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn probe_confirms_a_fast_account_while_a_slow_one_is_pending() {
+    let mut probe = GatedProbe::start();
+    probe.assert_fast_confirmed_first();
+
+    fs::write(probe.env.dir.path().join(GatedProbe::RELEASE_FILE), "").expect("release");
+
+    let line = probe.next_line();
+    assert!(line.starts_with("slow: ok"), "{line}");
+    assert!(probe.child.wait().expect("wait for probe").success());
+    let slow = probe.saved_status("slow").expect("slow status saved");
+    assert!(slow["last_probed_at"].is_string(), "{slow}");
+}
+
+#[cfg(unix)]
+#[test]
+fn interrupting_probe_keeps_confirmed_results_and_records_no_false_failure() {
+    let mut probe = GatedProbe::start();
+    probe.assert_fast_confirmed_first();
+
+    let signalled = Command::new("kill")
+        .args(["-INT", &probe.child.id().to_string()])
+        .status()
+        .expect("send SIGINT");
+    assert!(signalled.success());
+
+    assert_eq!(
+        probe.child.wait().expect("wait for probe").code(),
+        Some(SIGINT_EXIT_CODE)
+    );
+    let fast = probe.saved_status("fast").expect("fast status kept");
+    assert!(fast["last_probed_at"].is_string(), "{fast}");
+    assert!(
+        probe.saved_status("slow").is_none_or(
+            |slow| slow["last_probe_error"].is_null() && slow["last_probed_at"].is_null()
+        )
+    );
 }
