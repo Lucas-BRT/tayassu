@@ -7,6 +7,7 @@
 use crate::adapter::{ProbeCommand, ProbeOutput};
 use crate::error::ProviderError;
 use crate::isolation::ProfileEnvironment;
+use crate::translation::ArgDialect;
 use chrono::{DateTime, Utc};
 use toly_core::{AccountConfig, ModelBucket, ProviderKind};
 
@@ -21,6 +22,11 @@ pub trait Provider: Send + Sync {
 
     /// How the quota and sign-in state of an account are read.
     fn quota_source(&self) -> Option<&dyn QuotaSource> {
+        None
+    }
+
+    /// How the CLI words its arguments, to carry a run over from or to another CLI.
+    fn arg_dialect(&self) -> Option<&'static dyn ArgDialect> {
         None
     }
 
