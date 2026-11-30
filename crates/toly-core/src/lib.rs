@@ -14,7 +14,7 @@ pub use quota::{
     AGY_PROBE_COOLDOWN_REASON_PREFIX, AccountHealth, AccountStatus, CooldownEntry,
     DEFAULT_FALLBACK_COOLDOWN_SECS, FRESH_WINDOW_MINUTES, KeyBudget, MAX_REMAINING_PERCENT,
     MIN_REMAINING_PERCENT, ProbeFailure, ProbeFailureKind, QuotaWindow, RemainingPercent,
-    StatusLookup, WindowState, format_countdown,
+    StatusLookup, WindowPeriod, WindowState, format_countdown,
 };
 pub use router::{AccountRouter, FallbackTarget, SelectionPolicy, Unavailability};
 

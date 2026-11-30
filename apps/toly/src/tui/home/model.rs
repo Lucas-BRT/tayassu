@@ -196,7 +196,11 @@ impl<'a> HomeData<'a> {
             .filter(|window| window.resets_at.is_none_or(|reset| reset > self.now))
             .filter_map(|window| {
                 let remaining = window.remaining?;
-                Some(format!("{} {remaining} left", window.window_name))
+                let name = match window.period() {
+                    Some(period) => period.label(),
+                    None => &window.window_name,
+                };
+                Some(format!("{name} {remaining} left"))
             })
             .take(MAX_NAMED_WINDOWS)
             .collect();
