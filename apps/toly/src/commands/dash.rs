@@ -1,26 +1,29 @@
 use crate::agents::AgentRoute;
 use crate::app::{App, Execute};
-use crate::builtin_chains;
+use crate::builtin_chains::{self, BuiltinChain};
 use crate::commands::add::{self, NewAccount};
 use crate::commands::import::{self, ImportCandidate, Imported};
 use crate::commands::login::Login;
-use crate::commands::{account_ops, rm};
+use crate::commands::{account_ops, rm, use_};
 use crate::decision::RunPlan;
 use crate::folder_size;
 use crate::observer::RunObserver;
 use crate::probing::probe_accounts;
 use crate::routing::RunRequest;
 use crate::spawn::AgentExit;
-use crate::tui;
+use crate::tui::{self, RoutingChange};
 use crate::update_notifier::UpdateNotifier;
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
+use chrono::Utc;
 use std::env;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use toly_core::{AccountConfig, AccountId, ProviderKind};
+use toly_core::{
+    AccountConfig, AccountId, AccountRouter, FallbackTarget, ModelBucket, ProviderKind,
+};
 use toly_providers::AdapterRegistry;
-use toly_store::{ProjectConfig, RuntimeState};
+use toly_store::{AppConfig, PROJECT_CONFIG_FILE_NAME, ProjectConfig, RuntimeState};
 
 /// Entry of a repository root: a directory, or a file pointing at one in a worktree.
 const GIT_ENTRY: &str = ".git";
@@ -122,6 +125,57 @@ impl tui::Host for DashHost<'_> {
         import::import_only(self.app, providers, &mut io::sink())
     }
 
+    fn routing(&mut self, state: &RuntimeState) -> Result<tui::RoutingView> {
+        self.app.config =
+            AppConfig::load(&self.app.paths.config_file).context("failed to load config.toml")?;
+        let found = ProjectConfig::discover(&self.cwd).context("failed to load .toly.toml")?;
+        let file = found.as_ref().map_or_else(
+            || self.cwd.join(PROJECT_CONFIG_FILE_NAME),
+            |(path, _)| path.clone(),
+        );
+        let file_exists = found.is_some();
+        self.project = found.map(|(_, project)| project);
+        Ok(routing_view(
+            self.app,
+            self.project.as_ref(),
+            state,
+            tui::RoutingView {
+                directory: from_home(self.app, &self.cwd),
+                file: from_home(self.app, &file),
+                file_exists,
+                project_policy: None,
+                project_chain: None,
+                preferences: Vec::new(),
+                global_policy: self.app.config.default_policy,
+                chains: Vec::new(),
+            },
+        ))
+    }
+
+    fn set_routing(&mut self, change: RoutingChange) -> Result<()> {
+        match change {
+            RoutingChange::GlobalPolicy(policy) => {
+                self.app
+                    .update_config(|config| config.default_policy = policy)?;
+            }
+            change => {
+                let app = &*self.app;
+                use_::update_project(&self.cwd, |project| apply_to_project(app, project, change))?;
+                self.project = ProjectConfig::discover(&self.cwd)
+                    .context("failed to load .toly.toml")?
+                    .map(|(_, project)| project);
+            }
+        }
+        Ok(())
+    }
+
+    fn describe_project(&self) -> (String, String) {
+        (
+            project_line(self.app, &self.cwd, self.project.as_ref()),
+            default_policy(self.app, self.project.as_ref()),
+        )
+    }
+
     fn plan(&self, request: &RunRequest, state: &RuntimeState) -> Result<RunPlan> {
         self.app
             .plan_run(request, self.project.as_ref(), &self.cwd, state)
@@ -198,6 +252,91 @@ fn default_policy(app: &App, project: Option<&ProjectConfig>) -> String {
             || format!("{} (global)", app.config.default_policy),
             |policy| format!("{policy} (project)"),
         )
+}
+
+/// `view` filled in with what the project, the configuration and the readings say.
+fn routing_view(
+    app: &App,
+    project: Option<&ProjectConfig>,
+    state: &RuntimeState,
+    mut view: tui::RoutingView,
+) -> tui::RoutingView {
+    view.project_policy = project.and_then(|project| project.default_policy);
+    view.project_chain = project.and_then(|project| project.fallback_chain.clone());
+    let accounts = &app.config.accounts;
+    let mut providers: Vec<_> = accounts.iter().map(|account| account.provider).collect();
+    providers.sort_unstable();
+    providers.dedup();
+    view.preferences = providers
+        .into_iter()
+        .map(|provider| tui::Preference {
+            provider,
+            current: project
+                .and_then(|project| project.preferred_account_for(provider))
+                .cloned(),
+            choices: accounts
+                .iter()
+                .filter(|account| account.provider == provider)
+                .map(|account| account.id.clone())
+                .collect(),
+        })
+        .collect();
+    let router = AccountRouter::new(view.project_policy.unwrap_or(app.config.default_policy));
+    view.chains = builtin_chains::chain_names(&app.config)
+        .into_iter()
+        .map(|name| {
+            let built_in = BuiltinChain::named(&app.config, &name);
+            let targets = built_in.map_or_else(
+                || {
+                    app.config
+                        .fallback_chains
+                        .get(&name)
+                        .cloned()
+                        .unwrap_or_default()
+                },
+                |chain| chain.targets(accounts, &state.statuses, router, Utc::now()),
+            );
+            tui::ChainSummary {
+                targets: targets.iter().map(target_label).collect(),
+                built_in: built_in.is_some(),
+                name,
+            }
+        })
+        .collect();
+    view
+}
+
+/// A target as short as it can be written: the default bucket goes without saying.
+fn target_label(target: &FallbackTarget) -> String {
+    if target.bucket == ModelBucket::default_bucket() {
+        target.provider.to_string()
+    } else {
+        target.to_string()
+    }
+}
+
+/// Makes one change of the routing screen to a project file.
+fn apply_to_project(app: &App, project: &mut ProjectConfig, change: RoutingChange) -> Result<()> {
+    match change {
+        RoutingChange::ProjectPolicy(policy) => project.default_policy = policy,
+        RoutingChange::ProjectChain(chain) => {
+            if let Some(name) = &chain {
+                use_::ensure_known_chain(&app.config, name)?;
+            }
+            project.fallback_chain = chain;
+        }
+        RoutingChange::Preferred(provider, Some(id)) => {
+            app.account(&id)?.ensure_provider(Some(provider))?;
+            project
+                .preferred_accounts
+                .insert(provider.as_str().to_owned(), id);
+        }
+        RoutingChange::Preferred(provider, None) => {
+            project.preferred_accounts.remove(provider.as_str());
+        }
+        RoutingChange::GlobalPolicy(_) => bail!("the global policy is not a project setting"),
+    }
+    Ok(())
 }
 
 /// Open the interactive terminal interface.

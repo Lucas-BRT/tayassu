@@ -3514,3 +3514,31 @@ fn required_quota_passes_agy_the_model_of_the_measured_family() {
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn use_leaves_a_project_file_that_toly_ignores_as_it_is() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = TestEnv::new();
+    env.run_ok(&["add", "codex", "work", "--no-login"]);
+    let project = env.dir.path().join("project");
+    fs::create_dir_all(project.join(".git")).expect("project");
+    let file = project.join(".toly.toml");
+    fs::write(&file, "# anyone may write this\n").expect("file");
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o666)).expect("mode");
+
+    let output = env
+        .command()
+        .args(["use", "--policy", "priority"])
+        .current_dir(&project)
+        .output()
+        .expect("run use");
+
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{output:?}");
+    assert!(error.contains("toly ignores the .toly.toml"), "{error}");
+    assert_eq!(
+        fs::read_to_string(&file).expect("file"),
+        "# anyone may write this\n"
+    );
+}

@@ -17,7 +17,7 @@ mod run;
 mod setup;
 mod uninstall;
 mod update;
-mod use_;
+pub(crate) mod use_;
 
 use crate::app::{App, Execute};
 use anyhow::Result;

@@ -6,8 +6,9 @@ use clap::Args;
 use clap_complete::ArgValueCandidates;
 use std::env;
 use std::io::Write;
+use std::path::{Path, PathBuf};
 use toly_core::{AccountId, SelectionPolicy};
-use toly_store::{PROJECT_CONFIG_FILE_NAME, ProjectConfig};
+use toly_store::{AppConfig, PROJECT_CONFIG_FILE_NAME, ProjectConfig};
 
 /// Pin routing for this project (`.toly.toml`) or globally with `--global`.
 #[derive(Debug, Args)]
@@ -45,32 +46,65 @@ impl Execute for Use {
         }
 
         let cwd = env::current_dir().context("failed to resolve current directory")?;
-        let (path, mut project) = ProjectConfig::discover(&cwd)
-            .context("failed to load .toly.toml")?
-            .unwrap_or_else(|| (cwd.join(PROJECT_CONFIG_FILE_NAME), ProjectConfig::default()));
-
-        if let Some(id) = &self.account {
-            let provider = app.account(id)?.provider;
-            project
-                .preferred_accounts
-                .insert(provider.as_str().to_owned(), id.clone());
-            writeln!(out, "Prefer '{id}' for {provider}")?;
-        }
-        if let Some(chain) = self.chain {
-            if !chain_names(&app.config).contains(&chain) {
-                bail!("fallback chain '{chain}' not found in config.toml");
+        let path = update_project(&cwd, |project| {
+            if let Some(id) = &self.account {
+                let provider = app.account(id)?.provider;
+                project
+                    .preferred_accounts
+                    .insert(provider.as_str().to_owned(), id.clone());
+                writeln!(out, "Prefer '{id}' for {provider}")?;
             }
-            writeln!(out, "Default chain set to '{chain}'")?;
-            project.fallback_chain = Some(chain);
-        }
-        if let Some(policy) = self.policy {
-            project.default_policy = Some(policy);
-            writeln!(out, "Project policy set to '{policy}'")?;
-        }
-        project
-            .save_atomic(&path)
-            .with_context(|| format!("failed to write {}", path.display()))?;
+            if let Some(chain) = self.chain {
+                ensure_known_chain(&app.config, &chain)?;
+                writeln!(out, "Default chain set to '{chain}'")?;
+                project.fallback_chain = Some(chain);
+            }
+            if let Some(policy) = self.policy {
+                project.default_policy = Some(policy);
+                writeln!(out, "Project policy set to '{policy}'")?;
+            }
+            Ok(())
+        })?;
         writeln!(out, "Updated {}", path.display())?;
         Ok(())
     }
+}
+
+/// Fails unless a run could be given the chain `name`.
+pub(crate) fn ensure_known_chain(config: &AppConfig, name: &str) -> Result<()> {
+    if !chain_names(config).iter().any(|known| known == name) {
+        bail!("fallback chain '{name}' not found in config.toml");
+    }
+    Ok(())
+}
+
+/// Applies `change` to the project file that covers `cwd`, as it is now, creating one
+/// in `cwd` when none does. Returns where it was written. The file is rewritten whole,
+/// so its comments are lost.
+///
+/// A `.toly.toml` in `cwd` that toly ignores, such as a link or one anybody can write,
+/// is left alone rather than written over.
+pub(crate) fn update_project(
+    cwd: &Path,
+    change: impl FnOnce(&mut ProjectConfig) -> Result<()>,
+) -> Result<PathBuf> {
+    let found = ProjectConfig::discover(cwd).context("failed to load .toly.toml")?;
+    let (path, mut project) = if let Some(found) = found {
+        found
+    } else {
+        let path = cwd.join(PROJECT_CONFIG_FILE_NAME);
+        if path.symlink_metadata().is_ok() {
+            bail!(
+                "toly ignores the .toly.toml here (a link, a file anybody can write, or one \
+                 of another user), so it was left as it is: {}",
+                path.display()
+            );
+        }
+        (path, ProjectConfig::default())
+    };
+    change(&mut project)?;
+    project
+        .save_atomic(&path)
+        .with_context(|| format!("failed to write {}", path.display()))?;
+    Ok(path)
 }

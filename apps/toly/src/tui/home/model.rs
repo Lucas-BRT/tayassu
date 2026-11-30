@@ -36,6 +36,8 @@ pub(super) enum Action {
     Add,
     /// Open the checklist of logins to import.
     Import,
+    /// Open the routing settings.
+    Routing,
     /// Put this text in the prompt.
     Search(String),
     /// Not in the interface yet: show the command that does it.
@@ -519,11 +521,7 @@ impl HomeModel {
             ),
             ("/login", "Authenticate an existing account", login),
             ("/probe", "Refresh quota windows", Action::Probe),
-            (
-                "/routing",
-                "Project pins and policy",
-                later("toly use <account>   or   toly where <provider>"),
-            ),
+            ("/routing", "Project pins and policy", Action::Routing),
             (
                 "/doctor",
                 "Check binaries, profiles and permissions",

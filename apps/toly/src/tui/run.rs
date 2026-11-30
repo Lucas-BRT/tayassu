@@ -13,6 +13,7 @@ use super::options::view::{DryRunFrame, OptionsFrame, dry_run_rows};
 use super::options::{DryRunState, OptionsData, OptionsEffect, OptionsState};
 use super::probe::{PendingProbe, ProbeJob, sync_dashboard_state};
 use super::refresh::Schedule;
+use super::routing::{RoutingChange, RoutingEffect, RoutingFrame, RoutingState, RoutingView};
 use super::terminal::TerminalGuard;
 use super::theme::Theme;
 use super::view::{fits_minimum, render_backdrop};
@@ -128,6 +129,23 @@ pub(crate) trait Host {
     /// Returns an error if one cannot be imported; those before it stay imported.
     fn import(&mut self, providers: Vec<ProviderKind>) -> Result<Vec<Imported>>;
 
+    /// The routing settings as they are on disk now.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a configuration file cannot be read.
+    fn routing(&mut self, state: &RuntimeState) -> Result<RoutingView>;
+
+    /// Saves one routing setting.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if it cannot be saved, leaving the file as it was.
+    fn set_routing(&mut self, change: RoutingChange) -> Result<()>;
+
+    /// The project line and the default policy, as [`Surroundings`] holds them.
+    fn describe_project(&self) -> (String, String);
+
     /// Where the profile of `account` is.
     fn profile_of(&self, account: &AccountConfig) -> String;
 
@@ -160,7 +178,9 @@ pub(crate) trait Host {
     fn probe_job(&self, only: Option<&AccountId>) -> ProbeJob;
 }
 
-/// What the interface shows that does not change while it is open.
+/// What the interface shows around its screens. Only a change of routing settings
+/// alters it while it is open.
+#[derive(Clone)]
 pub(crate) struct Surroundings<'a> {
     pub(crate) state_file: &'a Path,
     /// The line naming the project and its routing policy.
@@ -298,6 +318,7 @@ enum Screen {
     Options,
     DryRun,
     Summary,
+    Routing,
 }
 
 /// What a key asks of the event loop.
@@ -345,6 +366,8 @@ enum Manage {
     PreviewAdd(ProviderKind, Option<AccountId>),
     ReadImport,
     Import(Vec<ProviderKind>),
+    ReadRouting,
+    Route(RoutingChange),
 }
 
 /// What one frame shows, and what its keys act on.
@@ -409,6 +432,9 @@ struct Interface {
     /// Progress or result of a probe.
     status: String,
     home: HomeState,
+    routing: RoutingState,
+    /// The settings behind [`Surroundings`] changed.
+    redescribe: bool,
     accounts: AccountsState,
     /// The choices of the options screen, while it or the dry run is open.
     options: Option<OptionsState>,
@@ -446,6 +472,8 @@ impl Interface {
             status: String::new(),
             home: HomeState::default(),
             accounts: AccountsState::default(),
+            routing: RoutingState::default(),
+            redescribe: false,
             options: None,
             dry_run: DryRunState::default(),
             mascot: Mascot::new(options.motion, options.theme.color_mode()),
@@ -485,6 +513,11 @@ impl Interface {
                 }
                 match (self.screen, &self.ended) {
                     (Screen::Accounts, _) => accounts.render(frame, frame.area()),
+                    (Screen::Routing, _) => RoutingFrame {
+                        state: &self.routing,
+                        theme: &self.theme,
+                    }
+                    .render(frame, frame.area()),
                     (Screen::Summary, Some(ended)) => {
                         self.summary(ended, shown, elapsed).render(frame);
                     }
@@ -710,6 +743,11 @@ impl Interface {
                         let effect = self.accounts.start_add();
                         self.on_accounts_effect(effect, shown.data.accounts)
                     }
+                    HomeEffect::Routing => {
+                        self.screen = Screen::Routing;
+                        self.routing.open();
+                        Step::Manage(Manage::ReadRouting)
+                    }
                     HomeEffect::Import => {
                         self.screen = Screen::Accounts;
                         self.accounts.open(None);
@@ -735,6 +773,15 @@ impl Interface {
                 self.on_accounts_effect(effect, shown.data.accounts)
             }
             Screen::Options | Screen::DryRun => self.on_options_key(code, modifiers, shown),
+            Screen::Routing => match self.routing.handle_key(code, modifiers) {
+                RoutingEffect::None => Step::Stay,
+                RoutingEffect::Back => {
+                    self.screen = Screen::Home;
+                    Step::Stay
+                }
+                RoutingEffect::Quit => Step::Quit,
+                RoutingEffect::Save(change) => Step::Manage(Manage::Route(change)),
+            },
             Screen::Summary => self.on_summary_key(code, modifiers),
         }
     }
@@ -825,14 +872,46 @@ impl Interface {
         };
         match self.screen {
             Screen::Accounts => self.accounts.set_notice(notice),
-            Screen::Home | Screen::Options | Screen::DryRun | Screen::Summary => {
+            Screen::Home | Screen::Options | Screen::DryRun | Screen::Summary | Screen::Routing => {
                 self.home.set_notice(notice);
             }
         }
     }
 
-    fn manage(&mut self, host: &mut impl Host, change: Manage) {
+    /// Reads the surroundings again after the settings behind them changed.
+    fn describe(&mut self, host: &impl Host, surroundings: &mut Surroundings<'_>) {
+        if std::mem::take(&mut self.redescribe) {
+            (surroundings.project, surroundings.default_policy) = host.describe_project();
+        }
+    }
+
+    fn read_routing(&mut self, host: &mut impl Host, state: &RuntimeState) {
+        match host.routing(state) {
+            Ok(view) => self.routing.show(view),
+            Err(error) => self
+                .routing
+                .set_notice(format!("Could not read the settings: {error:#}")),
+        }
+    }
+
+    fn route(&mut self, host: &mut impl Host, state: &RuntimeState, change: RoutingChange) {
+        match host.set_routing(change) {
+            Ok(()) => {
+                self.routing.set_notice("Saved.");
+                self.redescribe = true;
+            }
+            Err(error) => self
+                .routing
+                .set_notice(format!("Could not save: {error:#}")),
+        }
+        // What is on disk is shown, saved or not.
+        self.read_routing(host, state);
+    }
+
+    fn manage(&mut self, host: &mut impl Host, state: &RuntimeState, change: Manage) {
         match change {
+            Manage::ReadRouting => self.read_routing(host, state),
+            Manage::Route(change) => self.route(host, state, change),
             Manage::SetEnabled(account, enabled) => self.set_enabled(host, &account, enabled),
             Manage::Edit(change) => self.edit(host, change),
             Manage::MeasureProfile(account) => self.measure_profile(host, &account),
@@ -913,11 +992,13 @@ pub(crate) fn run(
     let mut interface = Interface::new(options);
     let opened = Instant::now();
     let mut feed = Feed::new(surroundings.state_file, options.refresh);
+    let mut surroundings = surroundings.clone();
 
     loop {
         if crate::session::INTERRUPTS.pending() {
             break;
         }
+        interface.describe(host, &mut surroundings);
         feed.sync(runtime_state, &mut interface.status);
         let now = Utc::now();
         let elapsed = opened.elapsed();
@@ -948,7 +1029,7 @@ pub(crate) fn run(
             .filter(|_| matches!(interface.screen, Screen::Options | Screen::DryRun))
             .map(|options| Preview::new(options, host, runtime_state));
         let shown = Shown {
-            surroundings,
+            surroundings: &surroundings,
             routes: &routes,
             preview: preview.as_ref(),
             model: &model,
@@ -989,7 +1070,7 @@ pub(crate) fn run(
                     "Probing all accounts...".clone_into(&mut interface.status);
                 }
             }
-            Step::Manage(change) => interface.manage(host, change),
+            Step::Manage(change) => interface.manage(host, runtime_state, change),
             Step::Add(addition) => {
                 interface.add(&mut guard, host, &mut feed, runtime_state, *addition)?;
             }
@@ -1060,6 +1141,15 @@ mod tests {
             unimplemented!()
         }
         fn import(&mut self, _: Vec<ProviderKind>) -> Result<Vec<Imported>> {
+            unimplemented!()
+        }
+        fn routing(&mut self, _: &RuntimeState) -> Result<RoutingView> {
+            unimplemented!()
+        }
+        fn set_routing(&mut self, _: RoutingChange) -> Result<()> {
+            unimplemented!()
+        }
+        fn describe_project(&self) -> (String, String) {
             unimplemented!()
         }
         fn profile_of(&self, _: &AccountConfig) -> String {

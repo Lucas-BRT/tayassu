@@ -8,6 +8,7 @@ integration. Account ids such as `claude-work` are placeholders.
 - [Quota buckets](#quota-buckets)
 - [Fallback chains](#fallback-chains)
 - [Per-project settings](#per-project-settings)
+- [Routing in the dashboard](#routing-in-the-dashboard)
 - [Failover after a rate limit](#failover-after-a-rate-limit)
 - [Requiring measured quota](#requiring-measured-quota)
 - [Automatic routing](#automatic-routing)
@@ -176,6 +177,23 @@ toly searches from the current directory upwards and uses the first
 `.toly.toml` it finds. The search stops after a directory that contains
 `.git`. For safety, it also stops at a directory that is writable by everyone or
 not owned by you, and ignores a file with those properties.
+
+## Routing in the dashboard
+
+**Unreleased:** `/routing` on the home opens the routing screen, with two tabs
+(`tab` switches):
+
+- **settings:** this project's policy, saying whether it is its own or the global
+  one, its default chain, the preferred account of each provider, and the global
+  policy. `enter` lists the values; picking one saves it. A project setting can
+  also be cleared, which `toly use` cannot do.
+- **chains:** every chain and its targets, with the present order of the built-in
+  ones. It changes nothing.
+
+A project change goes to the `.toly.toml` that covers the directory, creating one
+there if there is none. Like `toly use`, it rewrites the file, so comments are
+lost. **Unreleased:** neither writes over a `.toly.toml` that toly ignores: a
+link, a file anybody can write, or one of another user.
 
 ## Failover after a rate limit
 

@@ -27,6 +27,8 @@ pub(super) enum HomeEffect {
     Add,
     /// Open the checklist of logins to import.
     Import,
+    /// Open the routing settings.
+    Routing,
     /// Open the run options.
     Options(OptionsStart),
     /// Run an agent, which takes the terminal.
@@ -181,6 +183,7 @@ impl HomeState {
             Action::Accounts(id) => HomeEffect::Accounts(id),
             Action::Add => HomeEffect::Add,
             Action::Import => HomeEffect::Import,
+            Action::Routing => HomeEffect::Routing,
             Action::Run(target) => HomeEffect::Run(target),
             Action::RunOn(id) => HomeEffect::RunOn(id),
             Action::Options(id) => HomeEffect::Options(OptionsStart::Account(id)),
