@@ -1,0 +1,234 @@
+//! One account: how it is set up, what it shares, its quota and what can be done.
+
+use super::view::AccountsFrame;
+use super::{DetailAction, QUOTA_PAGE_SIZE};
+use crate::tui::quota::{model_scopes, quota_view_lines, span};
+use ratatui::Frame;
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::text::Line;
+use ratatui::widgets::{Paragraph, Wrap};
+use toly_core::{AccountConfig, ProviderKind};
+
+/// Columns of the values after the names of the sharing lines.
+const VALUE_WIDTH: usize = 64;
+/// Most active cooldowns listed.
+const MAX_COOLDOWNS: usize = 2;
+
+/// `items` after `name`, continuing on further lines so that none is cut off.
+fn listed(name: &str, items: &[String]) -> Vec<String> {
+    let mut values: Vec<String> = Vec::new();
+    for item in items {
+        match values.last_mut() {
+            Some(line) if line.len() + item.len() + 2 <= VALUE_WIDTH => {
+                line.push_str(", ");
+                line.push_str(item);
+            }
+            _ => values.push(item.clone()),
+        }
+    }
+    values
+        .into_iter()
+        .enumerate()
+        .map(|(row, value)| {
+            let name = if row == 0 { name } else { "" };
+            format!("{name:<9}{value}")
+        })
+        .collect()
+}
+
+/// What the profile of `account` takes from the real home, in words.
+pub(super) fn sharing_lines(account: &AccountConfig) -> Vec<String> {
+    let custom = account.provider == ProviderKind::Custom;
+    let mode = if account.sharing.is_legacy() {
+        "older account: shares as when it was added (see toly doctor)"
+    } else if account.isolates_tools() {
+        match account.provider {
+            ProviderKind::Claude | ProviderKind::Codex | ProviderKind::Copilot => {
+                "isolated: only gh is separated, besides the provider login"
+            }
+            _ => "isolated: only the provider allowlist is shared",
+        }
+    } else if custom && account.login_paths.is_empty() {
+        "no login path declared: the home is not shared"
+    } else {
+        "default: everything is shared but the provider login"
+    };
+    let mut lines = vec![format!("sharing  {mode}")];
+    if custom && !account.login_paths.is_empty() {
+        lines.extend(listed("logins", &account.login_paths));
+    }
+    // See "What is not separated" in docs/safety.md.
+    let limit = match account.provider {
+        ProviderKind::Copilot => Some("may start signed in through the shared gh login or keyring"),
+        ProviderKind::Agy => Some("uses the keyring unless it honours the file store setting"),
+        ProviderKind::Opencode => {
+            Some("its keyring use and some API key variables are not blocked")
+        }
+        ProviderKind::Custom => Some("only the declared login paths are separated"),
+        ProviderKind::Claude | ProviderKind::Codex => None,
+    };
+    lines.extend(limit.map(|limit| format!("limit    {limit}")));
+    lines
+}
+
+impl AccountsFrame<'_> {
+    /// Who the account is, where its profile is and what it shares.
+    fn heading_lines(&self, account: &AccountConfig) -> Vec<Line<'static>> {
+        let status = self.data.status(account);
+        let sessions = status.map_or(0, |s| s.active_sessions);
+        let badge = toly_core::AccountStatus::classify(
+            account,
+            status,
+            &toly_core::ModelBucket::default_bucket(),
+            self.data.now,
+        )
+        .dashboard_badge();
+        let mut lines = vec![
+            Line::styled(
+                format!(
+                    "{}, {badge}, priority {}, \"{}\", {sessions} sessions",
+                    account.provider, account.priority, account.label
+                ),
+                self.theme.heading(),
+            ),
+            Line::raw(format!("profile  {}", (self.profile)(account))),
+        ];
+        lines.extend(sharing_lines(account).into_iter().map(Line::raw));
+        lines
+    }
+
+    /// Active cooldowns and the last failure.
+    fn trouble_lines(&self, account: &AccountConfig) -> Vec<Line<'static>> {
+        let status = self.data.status(account);
+        let now = self.data.now;
+        let cooldowns: Vec<_> = status
+            .into_iter()
+            .flat_map(|s| &s.cooldowns)
+            .filter(|cooldown| cooldown.is_active(now))
+            .collect();
+        let mut lines: Vec<_> = cooldowns
+            .iter()
+            .take(MAX_COOLDOWNS)
+            .map(|cooldown| {
+                let left = cooldown.remaining(now).map_or_else(String::new, span);
+                Line::styled(
+                    format!(
+                        "cooldown {} for {left}: {}",
+                        cooldown.bucket, cooldown.reason
+                    ),
+                    self.theme.warn(),
+                )
+            })
+            .collect();
+        if cooldowns.len() > MAX_COOLDOWNS {
+            lines.push(Line::styled(
+                format!("and {} more cooldowns", cooldowns.len() - MAX_COOLDOWNS),
+                self.theme.warn(),
+            ));
+        }
+        if let Some(failure) = status.and_then(|s| s.last_probe_error.as_ref()) {
+            lines.push(Line::styled(
+                format!("Probe error: {}", failure.message),
+                self.theme.danger(),
+            ));
+        }
+        lines
+    }
+
+    /// One page of the quota windows or of the model catalog, under its title.
+    fn render_quota(
+        &self,
+        frame: &mut Frame<'_>,
+        title: Rect,
+        quota: Rect,
+        account: &AccountConfig,
+    ) {
+        let status = self.data.status(account);
+        let now = self.data.now;
+        let entries = quota_view_lines(
+            Some(account.provider),
+            status,
+            now,
+            self.state.show_models,
+            self.state.scope_index,
+            self.theme,
+        );
+        let page = QUOTA_PAGE_SIZE.min(usize::from(quota.height)).max(1);
+        let last_page = entries.len().saturating_sub(1) / page;
+        self.state.last_quota_page.set(last_page);
+        let offset = self.state.quota_page.min(last_page) * page;
+        let end = (offset + page).min(entries.len());
+        let name = if self.state.show_models {
+            status
+                .and_then(|s| {
+                    let scopes = model_scopes(s);
+                    scopes
+                        .get(self.state.scope_index % scopes.len().max(1))
+                        .cloned()
+                })
+                .map_or_else(|| "MODELS".to_owned(), |scope| format!("MODELS: {scope}"))
+        } else {
+            "QUOTA".to_owned()
+        };
+        let checked = status.and_then(|s| s.last_probed_at).map_or_else(
+            || "never checked".to_owned(),
+            |at| format!("checked {} ago", span(now.signed_duration_since(at))),
+        );
+        frame.render_widget(
+            Paragraph::new(Line::styled(
+                format!(
+                    "{name}  {}-{end} of {}, {checked}",
+                    offset + 1,
+                    entries.len()
+                ),
+                self.theme.accent(),
+            )),
+            title,
+        );
+        let shown: Vec<_> = entries.into_iter().skip(offset).take(page).collect();
+        frame.render_widget(Paragraph::new(shown), quota);
+    }
+
+    fn menu_lines(&self, account: &AccountConfig) -> Vec<Line<'static>> {
+        DetailAction::ALL
+            .iter()
+            .enumerate()
+            .map(|(index, action)| {
+                let selected = index == self.state.action;
+                let marker = if selected { "> " } else { "  " };
+                let line = Line::raw(format!("{marker}{}", action.label(account.enabled)));
+                if selected {
+                    line.style(self.theme.selected())
+                } else {
+                    line
+                }
+            })
+            .collect()
+    }
+
+    pub(super) fn render_detail(&self, frame: &mut Frame<'_>, area: Rect, account: &AccountConfig) {
+        let head = self.heading_lines(account);
+        let tail = self.trouble_lines(account);
+        let rows = |count: usize| u16::try_from(count).unwrap_or_default();
+        let padded = Rect::new(
+            area.x + 2,
+            area.y,
+            area.width.saturating_sub(3),
+            area.height,
+        );
+        let [head_area, _, quota_title, quota, tail_area, _, actions] = Layout::vertical([
+            Constraint::Length(rows(head.len())),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Min(0),
+            Constraint::Length(rows(tail.len())),
+            Constraint::Length(1),
+            Constraint::Length(rows(DetailAction::ALL.len())),
+        ])
+        .areas(padded);
+        frame.render_widget(Paragraph::new(head), head_area);
+        self.render_quota(frame, quota_title, quota, account);
+        frame.render_widget(Paragraph::new(tail).wrap(Wrap { trim: false }), tail_area);
+        frame.render_widget(Paragraph::new(self.menu_lines(account)), actions);
+    }
+}

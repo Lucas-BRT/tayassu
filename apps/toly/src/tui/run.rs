@@ -1,9 +1,9 @@
 //! The `toly dash` event loop.
 
 use super::EVENT_POLL_MS;
+use super::accounts::{AccountsData, AccountsEffect, AccountsFrame, AccountsState};
 use super::home::{Departure, HomeData, HomeEffect, HomeFrame, HomeModel, HomeState};
 use super::probe::{PendingProbe, sync_dashboard_state};
-use super::state::{DashAction, DashboardState, FilterMode};
 use super::terminal::TerminalGuard;
 use super::theme::Theme;
 use super::view::{fits_minimum, render_backdrop};
@@ -15,11 +15,12 @@ use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers, MouseEv
 use ratatui::Terminal;
 use ratatui::backend::Backend;
 use ratatui::layout::Rect;
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use toly_core::{AccountConfig, AccountId, AccountStatus};
+use toly_core::{AccountConfig, AccountId};
 use toly_mascot::{Mascot, Motion};
 use toly_store::RuntimeState;
 use toly_store::{AnimationSetting, AppConfig};
@@ -55,16 +56,32 @@ impl UiOptions {
     }
 }
 
-/// What the interface shows besides the runtime state.
+/// What the interface asks of the program around it.
+pub(crate) trait Host {
+    /// The configured accounts.
+    fn accounts(&self) -> &[AccountConfig];
+
+    /// The agents of the project, the recommended one first, for a runtime state.
+    fn routes(&self, state: &RuntimeState) -> Vec<AgentRoute>;
+
+    /// Includes an account in routing or takes it out, saving the configuration.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the configuration cannot be read or saved.
+    fn set_enabled(&mut self, account: &AccountId, enabled: bool) -> Result<()>;
+
+    /// Where the profile of `account` is.
+    fn profile_of(&self, account: &AccountConfig) -> String;
+}
+
+/// What the interface shows that does not change while it is open.
 pub(crate) struct Surroundings<'a> {
-    pub(crate) accounts: &'a [AccountConfig],
     pub(crate) state_file: &'a Path,
     /// The line naming the project and its routing policy.
     pub(crate) project: String,
     /// A newer release known from the last update check.
     pub(crate) update: Option<String>,
-    /// The agents of the project, the recommended one first, for a runtime state.
-    pub(crate) routes: &'a dyn Fn(&RuntimeState) -> Vec<AgentRoute>,
 }
 
 /// The key a terminal event stands for. The wheel moves the selection like the arrows.
@@ -97,7 +114,7 @@ enum Screen {
 enum Step {
     Stay,
     Probe,
-    ClearCooldowns(AccountId),
+    SetEnabled(AccountId, bool),
     Quit,
     Leave(Departure),
 }
@@ -106,15 +123,19 @@ enum Step {
 #[derive(Clone, Copy)]
 struct Shown<'a> {
     model: &'a HomeModel,
-    accounts: &'a [AccountConfig],
-    statuses: &'a [AccountStatus],
+    data: AccountsData<'a>,
+    probed: Option<&'a HashSet<AccountId>>,
+    profile: &'a dyn Fn(&AccountConfig) -> String,
 }
 
 /// The open screen and what each screen remembers.
 struct Interface {
     screen: Screen,
-    ui: DashboardState,
+    theme: Theme,
+    /// Progress or result of a probe.
+    status: String,
     home: HomeState,
+    accounts: AccountsState,
     mascot: Mascot,
 }
 
@@ -122,12 +143,10 @@ impl Interface {
     fn new(options: UiOptions) -> Self {
         Self {
             screen: Screen::Home,
-            ui: DashboardState {
-                theme: options.theme,
-                status_message: String::new(),
-                ..DashboardState::default()
-            },
+            theme: options.theme,
+            status: String::new(),
             home: HomeState::default(),
+            accounts: AccountsState::default(),
             mascot: Mascot::new(options.motion, options.theme.color_mode()),
         }
     }
@@ -140,26 +159,32 @@ impl Interface {
         project: &str,
         elapsed: Duration,
     ) -> Result<(Rect, Duration)> {
+        let status = Some(self.status.as_str()).filter(|text| !text.is_empty());
         let home = HomeFrame {
             state: &self.home,
             model: shown.model,
-            theme: &self.ui.theme,
+            theme: &self.theme,
             mascot: self.mascot,
             project,
-            status: Some(self.ui.status_message.as_str()).filter(|text| !text.is_empty()),
+            status,
             elapsed,
+        };
+        let accounts = AccountsFrame {
+            state: &self.accounts,
+            data: shown.data,
+            theme: &self.theme,
+            probed: shown.probed,
+            profile: shown.profile,
+            status,
         };
         let area = terminal
             .draw(|frame| {
-                if !render_backdrop(frame, &self.ui.theme) {
+                if !render_backdrop(frame, &self.theme) {
                     return;
                 }
                 match self.screen {
                     Screen::Home => home.render(frame, frame.area()),
-                    Screen::Accounts => {
-                        self.ui
-                            .render_accounts(frame, shown.accounts, shown.statuses, Utc::now());
-                    }
+                    Screen::Accounts => accounts.render(frame, frame.area()),
                 }
             })
             .map_err(|error| anyhow::anyhow!("failed to draw TUI frame: {error}"))?
@@ -190,45 +215,27 @@ impl Interface {
                     HomeEffect::Quit => Step::Quit,
                     HomeEffect::Probe => Step::Probe,
                     HomeEffect::Accounts(account) => {
-                        self.ui
-                            .open_accounts(account.as_ref(), shown.accounts, shown.statuses);
+                        self.accounts.open(account);
                         self.screen = Screen::Accounts;
                         Step::Stay
                     }
                     HomeEffect::Leave(departure) => Step::Leave(departure),
                 }
             }
-            Screen::Accounts => self.on_accounts_key(code, modifiers, shown),
-        }
-    }
-
-    fn on_accounts_key(
-        &mut self,
-        code: KeyCode,
-        modifiers: KeyModifiers,
-        shown: Shown<'_>,
-    ) -> Step {
-        let visible = self
-            .ui
-            .visible_accounts(shown.accounts, shown.statuses, Utc::now());
-        match self.ui.handle_key(code, modifiers, visible.len()) {
-            DashAction::None => Step::Stay,
-            DashAction::NextProvider => {
-                self.ui.next_provider(shown.accounts);
-                Step::Stay
-            }
-            DashAction::Back => {
-                self.screen = Screen::Home;
-                Step::Stay
-            }
-            DashAction::Quit => Step::Quit,
-            DashAction::ProbeAll => Step::Probe,
-            DashAction::ClearSelectedCooldowns => self
-                .ui
-                .selected_visible_account(&visible)
-                .map_or(Step::Stay, |account| {
-                    Step::ClearCooldowns(account.id.clone())
-                }),
+            Screen::Accounts => match self.accounts.handle_key(code, modifiers, shown.data) {
+                AccountsEffect::None => Step::Stay,
+                AccountsEffect::Back => {
+                    self.screen = Screen::Home;
+                    Step::Stay
+                }
+                AccountsEffect::Quit => Step::Quit,
+                AccountsEffect::Probe => {
+                    self.accounts.show_progress();
+                    Step::Probe
+                }
+                AccountsEffect::Login(account) => Step::Leave(Departure::Login(account)),
+                AccountsEffect::SetEnabled(account, enabled) => Step::SetEnabled(account, enabled),
+            },
         }
     }
 
@@ -236,45 +243,15 @@ impl Interface {
     fn show_probe(&mut self, probe: &PendingProbe, now: DateTime<Utc>) {
         let tick =
             usize::try_from(now.timestamp_millis().unsigned_abs() / EVENT_POLL_MS).unwrap_or(0);
-        self.ui
-            .set_status(probe.status_line(SPINNER[tick % SPINNER.len()]));
-    }
-}
-
-impl DashboardState {
-    /// Opens the accounts screen, on `account` when one is named.
-    fn open_accounts(
-        &mut self,
-        account: Option<&AccountId>,
-        accounts: &[AccountConfig],
-        statuses: &[AccountStatus],
-    ) {
-        let Some(account) = account else {
-            return;
-        };
-        // Every account must be listed for the named one to be among them.
-        self.filter_mode = FilterMode::All;
-        self.provider_filter = None;
-        self.detail_scroll = 0;
-        self.scope_index = 0;
-        let visible = self.visible_accounts(accounts, statuses, Utc::now());
-        if let Some(index) = visible.iter().position(|entry| &entry.id == account) {
-            self.selected = index;
-        }
+        self.status = probe.status_line(SPINNER[tick % SPINNER.len()]);
     }
 
-    fn next_provider(&mut self, accounts: &[AccountConfig]) {
-        let mut providers: Vec<_> = accounts.iter().map(|account| account.provider).collect();
-        providers.sort_unstable_by_key(|kind| kind.as_str());
-        providers.dedup();
-        let next = providers
-            .iter()
-            .position(|kind| Some(*kind) == self.provider_filter)
-            .map_or(0, |index| index + 1);
-        self.provider_filter = providers.get(next).copied();
-        self.selected = 0;
-        self.detail_scroll = 0;
-        self.scope_index = 0;
+    fn after_toggle(&mut self, account: &AccountId, enabled: bool, result: Result<()>) {
+        self.accounts.set_notice(match result {
+            Ok(()) if enabled => format!("Enabled account '{account}'"),
+            Ok(()) => format!("Disabled account '{account}'"),
+            Err(error) => format!("Could not save: {error:#}"),
+        });
     }
 }
 
@@ -284,21 +261,19 @@ impl DashboardState {
 /// # Errors
 ///
 /// Returns an error if terminal initialization, drawing, or event polling fails.
-pub(crate) fn run<FProbe, FClear>(
+pub(crate) fn run<FProbe>(
+    host: &mut impl Host,
     surroundings: &Surroundings<'_>,
     runtime_state: &mut RuntimeState,
     options: UiOptions,
     on_probe_all: FProbe,
-    mut on_clear_cooldowns: FClear,
 ) -> Result<Option<Departure>>
 where
     FProbe: Fn(&mut RuntimeState, &mut dyn FnMut(&ProbeProgress<'_>)) -> Result<String>
         + Send
         + Sync
         + 'static,
-    FClear: FnMut(&mut RuntimeState, &AccountId) -> Result<String>,
 {
-    let accounts = surroundings.accounts;
     let state_file = surroundings.state_file;
     let mut guard = TerminalGuard::enter(options.mouse)?;
     let mut interface = Interface::new(options);
@@ -318,31 +293,35 @@ where
             runtime_state,
             state_file,
             &mut last_seen_mtime,
-            &mut interface.ui,
+            &mut interface.status,
         );
         let now = Utc::now();
         let elapsed = opened.elapsed();
         if let Some(probe) = &pending {
             interface.show_probe(probe, now);
         }
-        let visible = interface
-            .ui
-            .visible_accounts(accounts, &runtime_state.statuses, now);
-        interface.ui.clamp_selection(visible.len());
-        let routes = (surroundings.routes)(runtime_state);
-        let model = HomeModel::new(HomeData {
-            accounts,
+        let routes = host.routes(runtime_state);
+        let probed = pending.as_ref().map(|probe| &probe.done);
+        let data = AccountsData {
+            accounts: host.accounts(),
             statuses: &runtime_state.statuses,
+            now,
+        };
+        let model = HomeModel::new(HomeData {
+            accounts: data.accounts,
+            statuses: data.statuses,
             routes: &routes,
-            probed: pending.as_ref().map(|probe| &probe.done),
+            probed,
             update: surroundings.update.as_deref(),
             now,
         });
         interface.home.clamp(&model, elapsed);
+        let profile = |account: &AccountConfig| host.profile_of(account);
         let shown = Shown {
             model: &model,
-            accounts,
-            statuses: &runtime_state.statuses,
+            data,
+            probed,
+            profile: &profile,
         };
         let (area, wait) =
             interface.draw(&mut guard.terminal, shown, &surroundings.project, elapsed)?;
@@ -362,69 +341,24 @@ where
             }
             continue;
         }
-        let at = opened.elapsed();
-        let step = interface.on_key(code, modifiers, shown, at);
-        match step {
+        match interface.on_key(code, modifiers, shown, opened.elapsed()) {
             Step::Stay => {}
             Step::Quit => break,
             Step::Leave(departure) => return Ok(Some(departure)),
-            Step::Probe if pending.is_some() => {
-                interface.ui.set_status("Probe already in progress");
-            }
+            Step::Probe if pending.is_some() => {}
             Step::Probe => {
-                interface.ui.set_status("Probing all accounts...");
+                "Probing all accounts...".clone_into(&mut interface.status);
                 pending = Some(PendingProbe::start(
                     Arc::clone(&probe),
                     runtime_state.clone(),
                 ));
             }
-            Step::ClearCooldowns(_) if pending.is_some() => {
-                interface
-                    .ui
-                    .set_status("Wait for probe to finish before clearing cooldowns");
+            Step::SetEnabled(account, enabled) => {
+                let result = host.set_enabled(&account, enabled);
+                interface.after_toggle(&account, enabled, result);
             }
-            Step::ClearCooldowns(account) => match on_clear_cooldowns(runtime_state, &account) {
-                Ok(summary) => {
-                    last_seen_mtime = std::fs::metadata(state_file)
-                        .and_then(|m| m.modified())
-                        .ok();
-                    interface.ui.set_status(summary);
-                }
-                Err(err) => interface.ui.set_status(format!("Clear error: {err}")),
-            },
         }
     }
 
     Ok(None)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::tui::state::SortMode;
-    use toly_core::{ProbeFailure, ProviderKind};
-
-    #[test]
-    fn an_account_opened_by_name_is_selected_in_the_current_order() {
-        let accounts: Vec<AccountConfig> = ["first", "second"]
-            .into_iter()
-            .map(|id| AccountConfig::new(id.parse().expect("id"), ProviderKind::Codex, id))
-            .collect();
-        // Sorting by state moves the account that needs a login to the top.
-        let mut logged_out = AccountStatus::empty(accounts[1].id.clone());
-        logged_out.last_probe_error = Some(ProbeFailure::authentication("login expired"));
-        let statuses = [logged_out];
-        let mut ui = DashboardState {
-            sort_mode: SortMode::State,
-            ..DashboardState::default()
-        };
-
-        ui.open_accounts(Some(&accounts[1].id), &accounts, &statuses);
-
-        let visible = ui.visible_accounts(&accounts, &statuses, Utc::now());
-        assert_eq!(
-            ui.selected_visible_account(&visible).map(|a| &a.id),
-            Some(&accounts[1].id)
-        );
-    }
 }

@@ -1,4 +1,4 @@
-mod account_ops;
+pub(crate) mod account_ops;
 mod activate;
 mod add;
 mod auto;

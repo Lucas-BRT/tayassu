@@ -1,0 +1,481 @@
+use super::detail::sharing_lines;
+use super::*;
+use crate::tui::quota::{quota_view_lines, summarize_buckets};
+use crate::tui::theme::Theme;
+use chrono::TimeDelta;
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use std::collections::HashSet;
+use toly_core::{CooldownEntry, ProbeFailure, QuotaWindow, RemainingPercent, Sharing};
+
+/// Models in the catalog fixture, three pages of them.
+const MODELS: usize = QUOTA_PAGE_SIZE * 3;
+
+/// Accounts with their statuses at one instant.
+struct World {
+    accounts: Vec<AccountConfig>,
+    statuses: Vec<AccountStatus>,
+    now: DateTime<Utc>,
+}
+
+impl World {
+    fn new() -> Self {
+        Self {
+            accounts: Vec::new(),
+            statuses: Vec::new(),
+            now: Utc::now(),
+        }
+    }
+
+    fn account(mut self, id: &str, provider: ProviderKind) -> Self {
+        let account = AccountConfig::new(id.parse().expect("id"), provider, id);
+        let mut status = AccountStatus::empty(account.id.clone());
+        status.last_probed_at = Some(self.now);
+        self.accounts.push(account);
+        self.statuses.push(status);
+        self
+    }
+
+    fn status(&mut self) -> &mut AccountStatus {
+        self.statuses.last_mut().expect("an account")
+    }
+
+    fn window(mut self, name: &str, bucket: &str, left: Option<u8>) -> Self {
+        self.status().windows.push(QuotaWindow {
+            window_name: name.to_owned(),
+            bucket: bucket.parse().expect("bucket"),
+            remaining: left.map(|left| RemainingPercent::try_from(left).expect("percent")),
+            resets_at: None,
+        });
+        self
+    }
+
+    fn data(&self) -> AccountsData<'_> {
+        AccountsData {
+            accounts: &self.accounts,
+            statuses: &self.statuses,
+            now: self.now,
+        }
+    }
+
+    fn press(&self, state: &mut AccountsState, code: KeyCode) -> AccountsEffect {
+        state.handle_key(code, KeyModifiers::NONE, self.data())
+    }
+
+    fn order(&self, state: &AccountsState) -> Vec<&str> {
+        state
+            .visible(self.data())
+            .into_iter()
+            .map(|account| account.id.as_str())
+            .collect()
+    }
+
+    fn screen(&self, state: &AccountsState, probed: Option<&HashSet<AccountId>>) -> String {
+        let theme = Theme::default();
+        let profile = |account: &AccountConfig| format!("~/profiles/{}", account.id);
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("test terminal");
+        terminal
+            .draw(|frame| {
+                AccountsFrame {
+                    state,
+                    data: self.data(),
+                    theme: &theme,
+                    probed,
+                    profile: &profile,
+                    status: None,
+                }
+                .render(frame, frame.area());
+            })
+            .expect("draw");
+        terminal
+            .backend()
+            .buffer()
+            .content()
+            .chunks(80)
+            .map(|row| {
+                row.iter()
+                    .map(ratatui::buffer::Cell::symbol)
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// The line of the screen that holds `text`.
+    fn line_with(screen: &str, text: &str) -> String {
+        screen
+            .lines()
+            .find(|line| line.contains(text))
+            .unwrap_or_else(|| panic!("no `{text}` in:\n{screen}"))
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
+/// A ready account and, with a higher selection priority, one that needs a login.
+fn ready_and_logged_out() -> World {
+    let mut world = World::new()
+        .account("zeta", ProviderKind::Codex)
+        .window("300m", "default", Some(47))
+        .account("alpha", ProviderKind::Claude);
+    world.accounts[0].priority = 30;
+    world.accounts[1].priority = 10;
+    world
+        .status()
+        .set_probe_failure(ProbeFailure::authentication("alpha is not logged in"));
+    world
+}
+
+#[test]
+fn problems_come_first_and_the_view_can_be_sorted_and_filtered() {
+    let world = ready_and_logged_out();
+    let mut state = AccountsState::default();
+    assert_eq!(world.order(&state), ["alpha", "zeta"]);
+    world.press(&mut state, KeyCode::Char('s'));
+    assert_eq!(world.order(&state), ["zeta", "alpha"]);
+    world.press(&mut state, KeyCode::Char('s'));
+    assert_eq!(world.order(&state), ["alpha", "zeta"]);
+
+    world.press(&mut state, KeyCode::Char('f'));
+    assert_eq!(world.order(&state), ["alpha"]);
+    let screen = world.screen(&state, None);
+    assert!(
+        screen.contains("sort: priority   filter: problems"),
+        "{screen}"
+    );
+    assert!(screen.contains("1 failed"), "{screen}");
+    assert!(
+        screen.contains("Sign-in needed. Press l to log in."),
+        "{screen}"
+    );
+    assert!(!screen.contains("zeta"), "{screen}");
+
+    world.press(&mut state, KeyCode::Char('f'));
+    world.press(&mut state, KeyCode::Char('f'));
+    world.press(&mut state, KeyCode::Char('p'));
+    assert_eq!(world.order(&state), ["alpha"]);
+    world.press(&mut state, KeyCode::Char('p'));
+    assert_eq!(world.order(&state), ["zeta"]);
+    world.press(&mut state, KeyCode::Char('p'));
+    assert_eq!(world.order(&state).len(), 2);
+}
+
+#[test]
+fn the_selection_follows_its_account_when_the_order_changes() {
+    let mut world = ready_and_logged_out();
+    let mut state = AccountsState::default();
+    assert_eq!(world.order(&state), ["alpha", "zeta"]);
+    world.press(&mut state, KeyCode::Char('j'));
+    // A new login for one and a cooldown for the other swap the rows.
+    world.statuses[1].clear_probe_failure();
+    let resets_at = world.now + TimeDelta::hours(1);
+    world.statuses[0] = AccountStatus::empty(world.accounts[0].id.clone());
+    world.statuses[0].set_cooldown(CooldownEntry {
+        bucket: ModelBucket::default_bucket(),
+        resets_at,
+        reason: "probe".to_owned(),
+    });
+    assert_eq!(world.order(&state), ["zeta", "alpha"]);
+    assert_eq!(
+        world.press(&mut state, KeyCode::Char('l')),
+        AccountsEffect::Login("zeta".parse().expect("id"))
+    );
+}
+
+#[test]
+fn the_columns_hold_the_five_hour_and_weekly_quota_of_each_provider() {
+    let world = World::new()
+        .account("codex-a", ProviderKind::Codex)
+        .window("300m", "default", Some(72))
+        .window("10080m", "default", Some(58))
+        .account("claude-a", ProviderKind::Claude)
+        .window("current session", "default", Some(41))
+        .window("current week (all models)", "default", Some(80))
+        // A model's own weekly window does not stand for the account's.
+        .window("current week (opus only)", "opus", Some(2))
+        .account("agy-a", ProviderKind::Agy)
+        .window("5h", "gemini", Some(60))
+        .window("5h", "claude", Some(10))
+        .account("copilot-a", ProviderKind::Copilot)
+        .window("premium-interactions-unlimited", "default", None);
+    let screen = world.screen(&AccountsState::default(), None);
+    for (account, cells) in [
+        ("codex-a ", "72% 58%"),
+        ("claude-a ", "41% 80%"),
+        // Without a default window, the one that limits most is shown.
+        ("agy-a ", "10% -"),
+        ("copilot-a ", "unlimited -"),
+    ] {
+        let line = World::line_with(&screen, account);
+        assert!(line.contains(cells), "{line}");
+    }
+}
+
+#[test]
+fn a_reading_from_a_failed_probe_is_marked_as_old() {
+    let mut world =
+        World::new()
+            .account("codex-a", ProviderKind::Codex)
+            .window("5h", "default", Some(72));
+    world
+        .status()
+        .set_probe_failure(ProbeFailure::other("timed out"));
+    let screen = world.screen(&AccountsState::default(), None);
+    assert!(World::line_with(&screen, "> codex-a").contains("ERROR ~72%"));
+    assert!(screen.contains("Probe error: timed out"), "{screen}");
+}
+
+#[test]
+fn the_strip_keeps_every_bucket_cooldown_and_budget() {
+    let mut world =
+        World::new()
+            .account("agy-a", ProviderKind::Agy)
+            .window("5h", "gemini", Some(47));
+    let now = world.now;
+    world.status().set_cooldown(CooldownEntry {
+        bucket: "claude".parse().expect("bucket"),
+        resets_at: now + TimeDelta::minutes(90),
+        reason: "probe".to_owned(),
+    });
+    world.status().key_budget = Some(toly_core::KeyBudget {
+        remaining_usd: "12.50".to_owned(),
+        reset_interval: None,
+    });
+    let screen = world.screen(&AccountsState::default(), None);
+    for text in ["gemini:47%", "claude:unknown(1h30m)", "budget:$12.50"] {
+        assert!(screen.contains(text), "{text}: {screen}");
+    }
+    assert_eq!(
+        summarize_buckets(world.statuses.first(), now).len(),
+        3,
+        "nothing is hidden behind a count"
+    );
+
+    let mut state = AccountsState::default();
+    state.open(Some("agy-a".parse().expect("id")));
+    let detail = world.screen(&state, None);
+    assert!(
+        detail.contains("cooldown claude for 1h30m: probe"),
+        "{detail}"
+    );
+    assert!(detail.contains("5h gemini"), "{detail}");
+}
+
+#[test]
+fn quota_bars_show_threshold_colors() {
+    let world = World::new()
+        .account("a", ProviderKind::Codex)
+        .window("weekly", "critical", Some(9))
+        .window("weekly", "low", Some(24))
+        .window("weekly", "healthy", Some(25));
+    let theme = Theme::default();
+    let lines = quota_view_lines(None, world.statuses.first(), world.now, false, 0, &theme);
+    assert_eq!(lines[0].spans[1].style.fg, theme.danger().fg);
+    assert_eq!(lines[1].spans[1].style.fg, theme.warn().fg);
+    assert_eq!(lines[2].spans[1].style.fg, theme.leaf().fg);
+}
+
+#[test]
+fn windows_without_a_reading_say_why() {
+    let line = |world: &World| {
+        quota_view_lines(
+            Some(world.accounts[0].provider),
+            world.statuses.first(),
+            world.now,
+            false,
+            0,
+            &Theme::default(),
+        )[0]
+        .to_string()
+    };
+    let auth_only = World::new()
+        .account("codex-auth", ProviderKind::Codex)
+        .window("auth", "default", None);
+    assert_eq!(line(&auth_only), "Authenticated, quota unmeasured");
+    let shared_pool =
+        World::new()
+            .account("agy-pool", ProviderKind::Agy)
+            .window("weekly", "claude", Some(50));
+    assert!(line(&shared_pool).starts_with("week claude+gpt"));
+    let unlimited = World::new()
+        .account("copilot-a", ProviderKind::Copilot)
+        .window("premium-interactions-unlimited", "default", None);
+    assert!(line(&unlimited).ends_with("unlimited"));
+}
+
+#[test]
+fn the_detail_pages_quota_and_the_model_catalog() {
+    let mut world = World::new()
+        .account("open-a", ProviderKind::Opencode)
+        .window("auth", "gemini", None);
+    for index in 0..MODELS {
+        world.status().model_buckets.insert(
+            format!("model-{index}").parse().expect("model"),
+            "gemini".parse().expect("scope"),
+        );
+    }
+    let mut state = AccountsState::default();
+    world.press(&mut state, KeyCode::Enter);
+    world.press(&mut state, KeyCode::Char('m'));
+    // Paging follows the rows of the last frame, so there is one before each key.
+    world.screen(&state, None);
+    world.press(&mut state, KeyCode::PageDown);
+    let screen = world.screen(&state, None);
+    assert!(screen.contains("MODELS: gemini  6-10 of 15"), "{screen}");
+    // Paging past the end stays on the last page.
+    for _ in 0..5 {
+        world.screen(&state, None);
+        world.press(&mut state, KeyCode::PageDown);
+    }
+    assert!(world.screen(&state, None).contains("11-15 of 15"));
+}
+
+#[test]
+fn keys_enable_disable_log_in_and_probe() {
+    let mut world = ready_and_logged_out();
+    let alpha: AccountId = "alpha".parse().expect("id");
+    let mut state = AccountsState::default();
+    assert_eq!(
+        world.press(&mut state, KeyCode::Char(' ')),
+        AccountsEffect::SetEnabled(alpha.clone(), false)
+    );
+    assert_eq!(
+        world.press(&mut state, KeyCode::Char('r')),
+        AccountsEffect::Probe
+    );
+    world.accounts[1].enabled = false;
+    state.open(Some(alpha.clone()));
+    assert!(world.screen(&state, None).contains("Enable"));
+    world.press(&mut state, KeyCode::Char('j'));
+    assert_eq!(
+        world.press(&mut state, KeyCode::Enter),
+        AccountsEffect::SetEnabled(alpha.clone(), true)
+    );
+    world.press(&mut state, KeyCode::Char('k'));
+    assert_eq!(
+        world.press(&mut state, KeyCode::Enter),
+        AccountsEffect::Login(alpha)
+    );
+}
+
+#[test]
+fn manual_cooldown_clearing_is_gone_and_later_actions_name_their_command() {
+    let world = ready_and_logged_out();
+    let mut state = AccountsState::default();
+    assert_eq!(
+        world.press(&mut state, KeyCode::Char('c')),
+        AccountsEffect::None
+    );
+    world.press(&mut state, KeyCode::Char('a'));
+    assert!(
+        state
+            .notice
+            .as_deref()
+            .expect("notice")
+            .contains("toly add")
+    );
+    world.press(&mut state, KeyCode::Enter);
+    world.press(&mut state, KeyCode::Up);
+    world.press(&mut state, KeyCode::Enter);
+    assert_eq!(
+        state.notice.as_deref(),
+        Some("Not in the interface yet. Run: toly rm alpha")
+    );
+}
+
+#[test]
+fn escape_goes_back_one_screen_at_a_time() {
+    let world = ready_and_logged_out();
+    let mut state = AccountsState::default();
+    world.press(&mut state, KeyCode::Enter);
+    state.show_progress();
+    assert_eq!(world.press(&mut state, KeyCode::Esc), AccountsEffect::None);
+    assert!(state.detail.is_some() && !state.progress);
+    assert_eq!(world.press(&mut state, KeyCode::Esc), AccountsEffect::None);
+    assert!(state.detail.is_none());
+    assert_eq!(world.press(&mut state, KeyCode::Esc), AccountsEffect::Back);
+}
+
+#[test]
+fn a_long_list_scrolls_to_keep_the_selection_in_view() {
+    let world = (0..12).fold(World::new(), |world, index| {
+        world.account(&format!("account-{index:02}"), ProviderKind::Codex)
+    });
+    let mut state = AccountsState::default();
+    world.press(&mut state, KeyCode::End);
+    let screen = world.screen(&state, None);
+    assert!(screen.contains("> account-11"), "{screen}");
+    assert!(!screen.contains("account-03 "), "{screen}");
+}
+
+#[test]
+fn the_detail_says_what_an_account_shares() {
+    let account = |provider| AccountConfig::new("a".parse().expect("id"), provider, "A");
+    let mut shared = account(ProviderKind::Claude);
+    shared.sharing = Sharing::Allowlist;
+    assert_eq!(
+        sharing_lines(&shared),
+        ["sharing  default: everything is shared but the provider login"]
+    );
+    shared.isolate_tools = true;
+    assert!(sharing_lines(&shared)[0].contains("only gh is separated"));
+    let mut older = account(ProviderKind::Codex);
+    older.sharing = Sharing::Legacy;
+    assert!(sharing_lines(&older)[0].contains("older account"));
+
+    let mut custom = account(ProviderKind::Custom);
+    custom.sharing = Sharing::Allowlist;
+    assert!(sharing_lines(&custom)[0].contains("the home is not shared"));
+    custom.login_paths = vec![".tool/auth".to_owned()];
+    let lines = sharing_lines(&custom);
+    assert_eq!(lines[1], "logins   .tool/auth");
+    assert!(lines[2].starts_with("limit"));
+
+    // Many paths go on further lines, none of which is wider than the screen.
+    custom.login_paths = (0..6)
+        .map(|i| format!(".config/tool-{i}/auth.json"))
+        .collect();
+    let lines = sharing_lines(&custom);
+    for path in &custom.login_paths {
+        assert!(lines.iter().any(|line| line.contains(path)), "{lines:?}");
+    }
+    assert!(lines.iter().all(|line| line.len() <= 75), "{lines:?}");
+}
+
+#[test]
+fn paging_a_crowded_detail_skips_no_line() {
+    const WINDOWS: usize = 12;
+    let mut world = World::new().account("agy-a", ProviderKind::Agy);
+    for index in 0..WINDOWS {
+        world = world.window("weekly", &format!("bucket-{index:02}"), Some(50));
+    }
+    // Cooldowns and a failure leave fewer rows for the quota.
+    let resets_at = world.now + TimeDelta::hours(1);
+    for bucket in ["one", "two", "three"] {
+        world.status().set_cooldown(CooldownEntry {
+            bucket: bucket.parse().expect("bucket"),
+            resets_at,
+            reason: "probe".to_owned(),
+        });
+    }
+    world
+        .status()
+        .set_probe_failure(ProbeFailure::other("timed out"));
+    let mut state = AccountsState::default();
+    world.press(&mut state, KeyCode::Enter);
+
+    let mut seen = HashSet::new();
+    let mut pages = Vec::new();
+    for _ in 0..WINDOWS {
+        let screen = world.screen(&state, None);
+        seen.extend((0..WINDOWS).filter(|i| screen.contains(&format!("week bucket-{i:02}"))));
+        pages.push(screen);
+        world.press(&mut state, KeyCode::PageDown);
+    }
+    assert_eq!(seen.len(), WINDOWS, "{}", pages[0]);
+    // One step back from past the end already shows the page before the last.
+    let last = pages.last().expect("a page").clone();
+    world.press(&mut state, KeyCode::PageUp);
+    assert_ne!(world.screen(&state, None), last);
+}

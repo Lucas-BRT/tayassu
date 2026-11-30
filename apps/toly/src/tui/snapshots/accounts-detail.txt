@@ -1,0 +1,24 @@
+╭ Accounts > claude-work ────────────────────────────────────────── 2 accounts ╮
+│  claude, READY, priority 50, "Work", 0 sessions                              │
+│  profile  ~/.local/share/toly/profiles/claude/claude-work                    │
+│  sharing  default: everything is shared but the provider login               │
+│                                                                              │
+│  QUOTA  1-1 of 1, checked 0m ago                                             │
+│  5h                 █████████░░░░░░░░░░░ 47% left                            │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│  > Log in again                                                              │
+│    Disable                                                                   │
+│    Edit label and priority                                                   │
+│    Remove...                                                                 │
+│                                                                              │
+│                                                                              │
+│──────────────────────────────────────────────────────────────────────────────│
+│ j/k choose  enter select  r probe  m models  g scope  ? help  esc back       │
+╰──────────────────────────────────────────────────────────────────────────────╯
