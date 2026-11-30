@@ -8,6 +8,7 @@ mod decision;
 mod doctor;
 mod legacy;
 mod legacy_integrations;
+mod observer;
 mod opencode_usage;
 mod probing;
 mod quota_rpc;

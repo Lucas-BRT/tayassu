@@ -161,7 +161,10 @@ codex = "codex-b"
     /// What `toly where` prints for `request`: the account it names, if any.
     fn where_account(app: &mut App, request: &RunRequest) -> Option<String> {
         let mut out = Vec::new();
-        if app.run_agent(request, &mut out).is_err() {
+        if app
+            .run_agent(request, &mut crate::observer::Unattended, &mut out)
+            .is_err()
+        {
             return None;
         }
         String::from_utf8(out)

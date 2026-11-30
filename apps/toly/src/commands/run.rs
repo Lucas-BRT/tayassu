@@ -1,4 +1,5 @@
 use crate::app::{App, Execute};
+use crate::observer::Unattended;
 use crate::routing::RunRequest;
 use crate::shell::{
     chain_candidates, model_candidates, run_account_candidates, run_target_candidates,
@@ -106,6 +107,7 @@ impl Execute for Run {
                 failover: !self.no_failover,
                 args: self.args,
             },
+            &mut Unattended,
             &mut out,
         )?
         .exit_process_if_failed();
@@ -138,6 +140,7 @@ impl Execute for Where {
                 failover: false,
                 args: Vec::new(),
             },
+            &mut Unattended,
             &mut out,
         )?
         .exit_process_if_failed();

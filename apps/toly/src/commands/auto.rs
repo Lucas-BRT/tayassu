@@ -1,4 +1,5 @@
 use crate::app::{App, Execute};
+use crate::observer::Unattended;
 use crate::probing::probe_accounts;
 use crate::routing::RunRequest;
 use crate::shell::chain_candidates;
@@ -180,6 +181,7 @@ impl Execute for Auto {
                         failover: false,
                         args,
                     },
+                    &mut Unattended,
                     &mut out,
                 )?;
                 exit.exit_process_if_failed();

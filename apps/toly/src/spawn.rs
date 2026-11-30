@@ -266,7 +266,7 @@ pub fn spawn_interactive(
     cmd.args(args);
     apply_runtime_spawn_env(&mut cmd, account, profile, paths);
 
-    let exit_status = INTERRUPTS.during_child(|| cmd.status()).with_context(|| {
+    let exit_status = cmd.status().with_context(|| {
         format!(
             "failed to spawn '{}' for account '{}'",
             executable.display(),
@@ -301,16 +301,14 @@ pub fn spawn_capturing_stderr(
         .stderr(Stdio::piped());
     apply_runtime_spawn_env(&mut cmd, account, profile, paths);
 
-    INTERRUPTS.during_child(|| {
-        let child = cmd.spawn().with_context(|| {
-            format!(
-                "failed to spawn '{}' for account '{}'",
-                executable.display(),
-                account.id
-            )
-        })?;
-        tee_until_exit(child, executable)
-    })
+    let child = cmd.spawn().with_context(|| {
+        format!(
+            "failed to spawn '{}' for account '{}'",
+            executable.display(),
+            account.id
+        )
+    })?;
+    tee_until_exit(child, executable)
 }
 
 /// Waits for `child`, forwarding its stderr and keeping the tail of it.

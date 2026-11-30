@@ -1,6 +1,9 @@
 use crate::app::App;
 use crate::commands::login::Login;
-use crate::decision::{RoutingDecision, Selection, SelectionReason, SkipCause, SkippedAccount};
+use crate::decision::{
+    RoutingDecision, RunPlan, Selection, SelectionReason, SkipCause, SkippedAccount,
+};
+use crate::observer::{NoFailover, RunObserver};
 use crate::probing::probe_accounts;
 use crate::session::{INTERRUPTS, SessionGuard, any_sessions_stale, prune_all_sessions};
 use crate::spawn::{AgentExit, account_executable, spawn_capturing_stderr};
@@ -72,7 +75,8 @@ impl App {
     pub(crate) fn run_agent(
         &mut self,
         req: &RunRequest,
-        out: &mut impl Write,
+        observer: &mut dyn RunObserver,
+        mut out: &mut dyn Write,
     ) -> Result<AgentExit> {
         let cwd = env::current_dir().context("failed to resolve current directory")?;
         let project_cfg = ProjectConfig::discover(&cwd)
@@ -107,8 +111,8 @@ impl App {
             }
             let mut command = process::Command::new(executable);
             command.args(&req.args);
-            let status = INTERRUPTS
-                .during_child(|| command.status())
+            let status = command
+                .status()
                 .with_context(|| format!("failed to launch {name}"))?;
             return Ok(status.into());
         }
@@ -122,7 +126,8 @@ impl App {
         };
 
         if req.dry_run {
-            self.preview_run(req, project_cfg.as_ref(), &cwd, out, effective_policy)?;
+            self.plan_run(req, project_cfg.as_ref(), &cwd, &self.state)?
+                .write_to(&mut out, req)?;
             return Ok(AgentExit::SUCCESS);
         }
         self.prune_stale_sessions()?;
@@ -136,17 +141,25 @@ impl App {
                 let _ = writeln!(io::stderr(), "toly: interrupted; no agent was launched");
                 bail!("interrupted before launch");
             }
-            let Selection {
-                account,
-                bucket,
-                reason,
-            } = match (selected, failed_accounts.last()) {
+            let selection = match (selected, failed_accounts.last()) {
                 (Err(error), Some((_, exit))) => {
                     let _ = writeln!(io::stderr(), "toly: no fallback account: {error:#}");
+                    observer.no_failover(NoFailover::NoAccount(format!("{error:#}")));
                     return Ok(*exit);
                 }
                 (result, _) => result?,
             };
+            if let Some((_, exit)) = failed_accounts.last()
+                && !observer.confirm_failover(&selection)?
+            {
+                return Ok(*exit);
+            }
+            observer.launching(&selection);
+            let Selection {
+                account,
+                bucket,
+                reason,
+            } = selection;
 
             // Recorded before the profile is touched, so `rm` cannot delete it from under us.
             let session_guard = SessionGuard::acquire(&self.paths, &account)?;
@@ -186,15 +199,23 @@ impl App {
             };
 
             if let Some(cooldown) = rate_limit_hit {
-                self.record_rate_limit(&account.id, cooldown)?;
+                self.record_rate_limit(&account.id, cooldown.clone())?;
+                observer.rate_limited(&account.id, &cooldown);
 
-                if req.failover
-                    && attempt < max_attempts
-                    && !matches!(reason, SelectionReason::Forced | SelectionReason::Resume)
-                {
-                    drop(session_guard);
-                    failed_accounts.push((account.id.clone(), exit));
-                    continue;
+                match reason {
+                    SelectionReason::Forced => observer.no_failover(NoFailover::ForcedAccount),
+                    SelectionReason::Resume => {
+                        observer.no_failover(NoFailover::ResumedConversation);
+                    }
+                    _ if !req.failover => observer.no_failover(NoFailover::TurnedOff),
+                    _ if attempt >= max_attempts => {
+                        observer.no_failover(NoFailover::NoAttemptLeft);
+                    }
+                    _ => {
+                        drop(session_guard);
+                        failed_accounts.push((account.id.clone(), exit));
+                        continue;
+                    }
                 }
             }
 
@@ -370,55 +391,45 @@ impl App {
         Ok(())
     }
 
-    fn preview_run(
+    /// What `req` would launch, from the accounts configured and the quota in `state`.
+    /// Nothing is fetched, written or launched.
+    pub(crate) fn plan_run(
         &self,
         req: &RunRequest,
         project_cfg: Option<&ProjectConfig>,
         cwd: &Path,
-        out: &mut impl Write,
-        policy: SelectionPolicy,
-    ) -> Result<()> {
-        let decision = self.routing_decision(req, project_cfg, cwd, policy)?;
-        // Nothing is fetched here: say so when the request would have fetched quota.
-        let quota_note = req
-            .require_quota
-            .then_some("last recorded measurement (dry-run)");
-        decision.write_to(out, quota_note)?;
+        state: &RuntimeState,
+    ) -> Result<RunPlan> {
+        let decision = self.routing_decision(req, project_cfg, cwd, state)?;
         let Selection {
             account, bucket, ..
         } = &decision.selection;
-        writeln!(out, "target: {}:{bucket}", account.provider)?;
         let executable = account_executable(account, &self.paths.home_dir);
-        writeln!(out, "executable: {}", executable.display())?;
         let adapter = AdapterRegistry.adapter_for(account.provider);
-        let profile = adapter.build_environment(account, &self.paths.profiles_dir);
-        for (key, value) in &profile.env_vars {
-            writeln!(out, "env: {key}={value}")?;
-        }
+        let environment = adapter
+            .build_environment(account, &self.paths.profiles_dir)
+            .env_vars;
         let arguments = req.arguments_for(account.provider, bucket)?;
-        if !arguments.is_empty() {
-            writeln!(out, "args: {arguments:?}")?;
-        }
-        Ok(())
+        Ok(RunPlan {
+            decision,
+            executable,
+            environment,
+            arguments,
+        })
     }
 
-    /// Decides which account `req` would use from the recorded state, and why not the others.
+    /// Decides which account `req` would use from `state`, and why not the others.
     fn routing_decision(
         &self,
         req: &RunRequest,
         project_cfg: Option<&ProjectConfig>,
         cwd: &Path,
-        policy: SelectionPolicy,
+        state: &RuntimeState,
     ) -> Result<RoutingDecision> {
+        let policy = self.effective_policy(req, project_cfg);
         let router = AccountRouter::new(policy).require_quota(req.require_quota);
-        let selection = self.resolve_run_target(
-            req,
-            project_cfg,
-            cwd,
-            router,
-            &self.config.accounts,
-            &self.state,
-        )?;
+        let selection =
+            self.resolve_run_target(req, project_cfg, cwd, router, &self.config.accounts, state)?;
         let chain = (selection.reason == SelectionReason::Chain)
             .then(|| Self::chain_name(req, project_cfg).map(str::to_owned))
             .flatten();
@@ -442,7 +453,7 @@ impl App {
                 skipped.push(SkippedAccount::outside_targets(other.id.clone()));
             }
             for target in matching {
-                let status = self.state.status_for(&other.id);
+                let status = state.status_for(&other.id);
                 let cause = router
                     .unavailability(other, status, &target.bucket, now)
                     .map_or(SkipCause::Outranked, SkipCause::Unavailable);
@@ -671,15 +682,19 @@ mod tests {
     use crate::session::install_ctrlc_handler;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
+    use std::thread;
+    use std::time::{Duration, Instant};
     use tempfile::TempDir;
     use toly_store::XdgPaths;
 
     /// Executable file mode of the fake agent.
     const SCRIPT_MODE: u32 = 0o755;
+    /// Longest wait for a signal sent to the test process to be recorded.
+    const SIGNAL_DEADLINE: Duration = Duration::from_secs(5);
     /// Exit status of a fake agent that fails.
     const AGENT_FAILURE_CODE: i32 = 7;
 
-    /// An application over temporary directories with one account whose agent is a script.
+    /// An application over temporary directories whose accounts run a script as the agent.
     struct Host {
         dir: TempDir,
         app: App,
@@ -687,6 +702,11 @@ mod tests {
 
     impl Host {
         fn new(agent: &str) -> Self {
+            Self::with_accounts(&["work"], agent)
+        }
+
+        /// Accounts of one provider, preferred in the order given.
+        fn with_accounts(ids: &[&str], agent: &str) -> Self {
             let dir = TempDir::new().expect("temp dir");
             let paths = XdgPaths::under(dir.path());
             fs::create_dir_all(&paths.home_dir).expect("create fake home");
@@ -694,11 +714,14 @@ mod tests {
             fs::write(&script, format!("#!/bin/sh\n{agent}\n")).expect("write agent");
             fs::set_permissions(&script, fs::Permissions::from_mode(SCRIPT_MODE))
                 .expect("make executable");
-            let mut account =
-                AccountConfig::new("work".parse().expect("id"), ProviderKind::Codex, "Codex");
-            account.binary_override = Some(script.display().to_string());
             let mut config = AppConfig::default();
-            config.upsert_account(account);
+            for (priority, id) in (1..).zip(ids) {
+                let mut account =
+                    AccountConfig::new(account_id(id), ProviderKind::Codex, (*id).to_owned());
+                account.binary_override = Some(script.display().to_string());
+                account.priority = priority;
+                config.upsert_account(account);
+            }
             config.save_atomic(&paths.config_file).expect("save config");
             Self {
                 dir,
@@ -710,43 +733,215 @@ mod tests {
             }
         }
 
+        /// A run of the first account, named explicitly.
         fn run(&mut self) -> AgentExit {
-            let request = RunRequest {
-                account: Some("work".parse().expect("id")),
-                provider: None,
-                chain: None,
-                model: None,
-                policy: None,
-                dry_run: false,
-                require_quota: false,
-                failover: false,
-                args: Vec::new(),
-            };
+            let mut request = automatic();
+            request.account = Some(account_id("work"));
+            self.follow(&request, &mut Recorder::default())
+        }
+
+        fn follow(&mut self, request: &RunRequest, observer: &mut Recorder) -> AgentExit {
             self.app
-                .run_agent(&request, &mut Vec::new())
+                .run_agent(request, observer, &mut Vec::new())
                 .expect("run agent")
         }
 
         fn recorded_sessions(&self) -> u32 {
             RuntimeState::load(&self.app.paths.state_file)
                 .expect("load state")
-                .status_for(&"work".parse().expect("id"))
+                .status_for(&account_id("work"))
                 .map_or(0, |status| status.active_sessions)
+        }
+    }
+
+    fn account_id(id: &str) -> AccountId {
+        id.parse().expect("id")
+    }
+
+    /// What `toly run codex` asks for.
+    fn automatic() -> RunRequest {
+        RunRequest {
+            account: None,
+            provider: Some(ProviderKind::Codex),
+            chain: None,
+            model: None,
+            policy: None,
+            dry_run: false,
+            require_quota: false,
+            failover: true,
+            args: Vec::new(),
+        }
+    }
+
+    /// Writes down what a run reports, and answers the failover question.
+    #[derive(Default)]
+    struct Recorder {
+        events: Vec<String>,
+        refuse_failover: bool,
+    }
+
+    impl RunObserver for Recorder {
+        fn launching(&mut self, selection: &Selection) {
+            self.events.push(format!("launch {}", selection.account.id));
+        }
+
+        fn rate_limited(&mut self, account: &AccountId, _cooldown: &CooldownEntry) {
+            self.events.push(format!("limit {account}"));
+        }
+
+        fn confirm_failover(&mut self, next: &Selection) -> Result<bool> {
+            self.events.push(format!("ask {}", next.account.id));
+            Ok(!self.refuse_failover)
+        }
+
+        fn no_failover(&mut self, reason: NoFailover) {
+            self.events.push(match reason {
+                NoFailover::NoAccount(_) => "stop: no account".to_owned(),
+                other => format!("stop: {other:?}"),
+            });
+        }
+    }
+
+    /// A fake agent that hits a rate limit on the accounts matched by `limited`.
+    fn limited_on(limited: &str) -> String {
+        format!(
+            "case \"$CODEX_HOME\" in {limited}) \
+             echo 'Error 429: usage limit reached, try again in 45 minutes' >&2; \
+             exit {AGENT_FAILURE_CODE};; esac"
+        )
+    }
+
+    #[test]
+    fn a_normal_exit_reports_one_launch_and_nothing_else() {
+        let mut host = Host::with_accounts(&["work", "spare"], "exit 0");
+        let mut seen = Recorder::default();
+
+        assert_eq!(host.follow(&automatic(), &mut seen), AgentExit::SUCCESS);
+
+        assert_eq!(seen.events, ["launch work"]);
+    }
+
+    #[test]
+    fn an_ordinary_error_is_neither_a_limit_nor_a_failover() {
+        let mut host =
+            Host::with_accounts(&["work", "spare"], &format!("exit {AGENT_FAILURE_CODE}"));
+        let mut seen = Recorder::default();
+
+        let exit = host.follow(&automatic(), &mut seen);
+
+        assert_eq!(exit, AgentExit::from_code(AGENT_FAILURE_CODE));
+        assert_eq!(seen.events, ["launch work"]);
+    }
+
+    #[test]
+    fn a_rate_limit_asks_before_the_other_account_is_launched() {
+        let mut host = Host::with_accounts(&["work", "spare"], &limited_on("*/work*"));
+        let mut seen = Recorder::default();
+
+        assert_eq!(host.follow(&automatic(), &mut seen), AgentExit::SUCCESS);
+
+        assert_eq!(
+            seen.events,
+            ["launch work", "limit work", "ask spare", "launch spare"]
+        );
+    }
+
+    #[test]
+    fn a_refused_failover_launches_nothing_and_keeps_the_agent_status() {
+        let mut host = Host::with_accounts(&["work", "spare"], &limited_on("*/work*"));
+        let mut seen = Recorder {
+            refuse_failover: true,
+            ..Recorder::default()
+        };
+
+        let exit = host.follow(&automatic(), &mut seen);
+
+        assert_eq!(exit, AgentExit::from_code(AGENT_FAILURE_CODE));
+        assert_eq!(seen.events, ["launch work", "limit work", "ask spare"]);
+        assert!(!host.dir.path().join("profiles/codex/spare").exists());
+        assert_eq!(host.recorded_sessions(), 0);
+    }
+
+    #[test]
+    fn a_rate_limit_without_another_account_says_why_it_stopped() {
+        let mut host = Host::new(&limited_on("*"));
+        let mut seen = Recorder::default();
+
+        let exit = host.follow(&automatic(), &mut seen);
+
+        assert_eq!(exit, AgentExit::from_code(AGENT_FAILURE_CODE));
+        assert_eq!(
+            seen.events,
+            ["launch work", "limit work", "stop: no account"]
+        );
+    }
+
+    #[test]
+    fn a_second_rate_limit_ends_the_run() {
+        let mut host = Host::with_accounts(&["work", "spare", "third"], &limited_on("*"));
+        let mut seen = Recorder::default();
+
+        let exit = host.follow(&automatic(), &mut seen);
+
+        assert_eq!(exit, AgentExit::from_code(AGENT_FAILURE_CODE));
+        assert_eq!(
+            seen.events,
+            [
+                "launch work",
+                "limit work",
+                "ask spare",
+                "launch spare",
+                "limit spare",
+                "stop: NoAttemptLeft"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_forced_account_and_a_resumed_conversation_never_move() {
+        let mut forced = automatic();
+        forced.account = Some(account_id("work"));
+        let mut resumed = automatic();
+        resumed.args = vec!["--continue".to_owned()];
+        let mut turned_off = automatic();
+        turned_off.failover = false;
+
+        for (request, reason) in [
+            (forced, "stop: ForcedAccount"),
+            (resumed, "stop: ResumedConversation"),
+            (turned_off, "stop: TurnedOff"),
+        ] {
+            let mut host = Host::with_accounts(&["work", "spare"], &limited_on("*"));
+            let cwd = env::current_dir().expect("current directory");
+            host.app
+                .state
+                .record_cwd_account(&cwd, ProviderKind::Codex, account_id("work"));
+            let mut seen = Recorder::default();
+
+            let exit = host.follow(&request, &mut seen);
+
+            assert_eq!(exit, AgentExit::from_code(AGENT_FAILURE_CODE), "{reason}");
+            assert_eq!(seen.events, ["launch work", "limit work", reason]);
         }
     }
 
     /// The agent stands in for a terminal, which signals it and `toly` together.
     /// Installing the handler is process-wide; nextest runs each test in its own process.
     #[test]
-    fn a_host_can_dismiss_a_ctrl_c_received_while_the_agent_ran() {
+    fn a_host_can_forget_a_ctrl_c_received_while_the_agent_ran() {
         install_ctrlc_handler();
-        // The wait lets the handler thread run before the agent exits.
-        let mut host = Host::new("kill -INT $PPID\nsleep 0.5");
+        let mut host = Host::new("kill -INT $PPID");
 
         assert_eq!(host.run(), AgentExit::SUCCESS);
 
-        assert!(INTERRUPTS.pending(), "the CLI must still see the press");
-        INTERRUPTS.dismiss_child_interrupts();
+        // A test does not run on the main thread, which may be the one that takes a
+        // signal sent to the process, so the record can trail the agent's exit here.
+        let deadline = Instant::now() + SIGNAL_DEADLINE;
+        while !INTERRUPTS.pending() {
+            assert!(Instant::now() < deadline, "the CLI must see the press");
+            thread::yield_now();
+        }
+        INTERRUPTS.clear();
         assert!(!INTERRUPTS.pending(), "the host must not end");
     }
 
