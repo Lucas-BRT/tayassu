@@ -1,6 +1,7 @@
 use crate::agents::AgentRoute;
 use crate::app::{App, Execute};
 use crate::commands::add::{self, NewAccount};
+use crate::commands::import::{self, ImportCandidate, Imported};
 use crate::commands::login::Login;
 use crate::commands::{account_ops, rm};
 use crate::decision::RunPlan;
@@ -110,6 +111,14 @@ impl tui::Host for DashHost<'_> {
 
     fn add_account(&mut self, new: NewAccount) -> Result<AccountId> {
         add::register(self.app, new, &mut io::sink()).map(|account| account.id)
+    }
+
+    fn import_candidates(&self) -> Vec<ImportCandidate> {
+        import::candidates(self.app)
+    }
+
+    fn import(&mut self, providers: Vec<ProviderKind>) -> Result<Vec<Imported>> {
+        import::import_only(self.app, providers, &mut io::sink())
     }
 
     fn plan(&self, request: &RunRequest, state: &RuntimeState) -> Result<RunPlan> {

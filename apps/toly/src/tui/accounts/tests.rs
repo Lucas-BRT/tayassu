@@ -1,6 +1,7 @@
 use super::detail::sharing_lines;
 use super::*;
 use crate::commands::add::NewAccount;
+use crate::commands::import::{ImportCandidate, ImportSource};
 use crate::tui::quota::{quota_view_lines, summarize_buckets};
 use crate::tui::theme::Theme;
 use chrono::TimeDelta;
@@ -841,4 +842,98 @@ fn typed_into_form(world: &World, state: &mut AccountsState, text: &str) {
     for letter in text.chars() {
         world.press(state, KeyCode::Char(letter));
     }
+}
+
+fn candidate(
+    provider: ProviderKind,
+    source: ImportSource,
+    replaces_login: bool,
+) -> ImportCandidate {
+    ImportCandidate {
+        provider,
+        id: format!("{provider}-host").parse().expect("id"),
+        source,
+        replaces_login,
+    }
+}
+
+fn importing(world: &World) -> AccountsState {
+    let mut state = AccountsState::default();
+    assert_eq!(
+        world.press(&mut state, KeyCode::Char('i')),
+        AccountsEffect::ReadImport
+    );
+    state.set_import_candidates(vec![
+        candidate(ProviderKind::Claude, ImportSource::Files(2), false),
+        candidate(ProviderKind::Codex, ImportSource::Files(1), true),
+        candidate(ProviderKind::Copilot, ImportSource::Registered, false),
+        candidate(ProviderKind::Agy, ImportSource::Nothing, false),
+        candidate(ProviderKind::Opencode, ImportSource::Export, false),
+    ]);
+    state
+}
+
+#[test]
+fn the_import_list_marks_only_what_brings_a_login_and_replaces_none() {
+    let world = ready_and_logged_out();
+    let mut state = importing(&world);
+
+    let screen = world.screen(&state, None);
+
+    let line = |text| World::line_with(&screen, text);
+    assert!(
+        line("claude ").contains("[x] claude found 2 files"),
+        "{screen}"
+    );
+    assert!(
+        line("codex ").contains("[ ] codex replaces the login saved here"),
+        "{screen}"
+    );
+    assert!(
+        line("copilot ").contains("copilot already registered"),
+        "{screen}"
+    );
+    assert!(!line("copilot ").contains('['), "{screen}");
+    assert!(
+        line("agy ").contains("[ ] agy no login to copy"),
+        "{screen}"
+    );
+    assert!(
+        line("opencode ").contains("[x] opencode the CLI exports"),
+        "{screen}"
+    );
+    assert_eq!(
+        world.press(&mut state, KeyCode::Enter),
+        AccountsEffect::Import(vec![ProviderKind::Claude, ProviderKind::Opencode])
+    );
+    assert!(state.import.is_none());
+}
+
+#[test]
+fn an_empty_choice_imports_nothing_and_a_registered_one_cannot_be_marked() {
+    let world = ready_and_logged_out();
+    let mut state = importing(&world);
+    world.press(&mut state, KeyCode::Char(' '));
+    press_all(&world, &mut state, &[KeyCode::Up, KeyCode::Char(' ')]);
+    // Two up from the last line is the registered one.
+    press_all(
+        &world,
+        &mut state,
+        &[KeyCode::Up, KeyCode::Up, KeyCode::Char(' ')],
+    );
+
+    assert_eq!(
+        world.press(&mut state, KeyCode::Enter),
+        AccountsEffect::None
+    );
+
+    assert!(
+        state
+            .notice
+            .as_deref()
+            .expect("why")
+            .contains("Mark at least one")
+    );
+    assert_eq!(world.press(&mut state, KeyCode::Esc), AccountsEffect::None);
+    assert!(state.import.is_none());
 }

@@ -16,7 +16,7 @@
 │          Add an account                                                      │
 │                                                                              │
 │                                                                              │
-│ Not in the interface yet. Run: toly import                                   │
+│                                                                              │
 │                                                                              │
 │ ~/Projects/demo, main, policy most-quota (project)                           │
 │──────────────────────────────────────────────────────────────────────────────│

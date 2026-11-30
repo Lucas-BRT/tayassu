@@ -27,6 +27,7 @@ const LIST_KEYS: &[(&str, &str)] = &[
     ("f", "filter by state"),
     ("p", "filter by provider"),
     ("a", "add an account"),
+    ("i", "import installed CLIs"),
     ("? or esc", "close this help"),
     ("q or esc", "back to the home"),
     ("ctrl+c", "quit"),
@@ -69,6 +70,7 @@ impl AccountsFrame<'_> {
             .and_then(|id| self.data.accounts.iter().find(|a| &a.id == id));
         let title = match detail {
             _ if self.state.add.is_some() => " Accounts > add ".to_owned(),
+            _ if self.state.import.is_some() => " Accounts > import ".to_owned(),
             _ if self.state.progress => " Accounts > probe ".to_owned(),
             Some(account) => format!(" Accounts > {} ", account.id),
             None => " Accounts ".to_owned(),
@@ -89,6 +91,9 @@ impl AccountsFrame<'_> {
         let keys: &[(&str, &str)] = if self.state.progress {
             self.render_progress(frame, body);
             &[("esc", "back, the probe continues")]
+        } else if let Some(list) = &self.state.import {
+            self.render_import(frame, body, list);
+            &[("space", "mark"), ("enter", "import"), ("esc", "cancel")]
         } else if let Some(form) = &self.state.add {
             self.render_add(frame, body, form);
             &[("tab", "next line"), ("enter", "add"), ("esc", "cancel")]

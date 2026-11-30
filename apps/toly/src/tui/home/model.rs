@@ -34,6 +34,8 @@ pub(super) enum Action {
     Accounts(Option<AccountId>),
     /// Open the form that adds an account.
     Add,
+    /// Open the checklist of logins to import.
+    Import,
     /// Put this text in the prompt.
     Search(String),
     /// Not in the interface yet: show the command that does it.
@@ -336,11 +338,7 @@ impl<'a> HomeData<'a> {
     fn suggestions(&self, readings: &[Reading<'_>], logins: &[Entry]) -> Vec<Entry> {
         if readings.is_empty() {
             return vec![
-                Entry::new(
-                    "Import installed CLIs",
-                    "",
-                    Action::Equivalent("toly import".to_owned()),
-                ),
+                Entry::new("Import installed CLIs", "", Action::Import),
                 Entry::new("Add an account", "", Action::Add),
             ];
         }
@@ -517,7 +515,7 @@ impl HomeModel {
             (
                 "/import",
                 "Copy credentials from installed CLIs",
-                later("toly import"),
+                Action::Import,
             ),
             ("/login", "Authenticate an existing account", login),
             ("/probe", "Refresh quota windows", Action::Probe),

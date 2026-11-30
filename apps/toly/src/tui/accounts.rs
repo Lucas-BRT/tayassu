@@ -4,6 +4,7 @@ mod add;
 mod add_view;
 mod detail;
 mod edit;
+mod import;
 mod list;
 mod progress;
 mod remove;
@@ -11,6 +12,7 @@ mod remove;
 mod tests;
 mod view;
 
+use crate::commands::import::ImportCandidate;
 use crate::tui::quota::account_state;
 use chrono::{DateTime, Utc};
 use crossterm::event::{KeyCode, KeyModifiers};
@@ -187,6 +189,9 @@ pub(super) enum AccountsEffect {
     /// Read what the add form says about the account it would add.
     PreviewAdd(ProviderKind, Option<AccountId>),
     Add(Addition),
+    /// Look for the installed CLIs to import.
+    ReadImport,
+    Import(Vec<ProviderKind>),
 }
 
 /// The accounts and what is known about them at one instant.
@@ -237,6 +242,8 @@ pub(super) struct AccountsState {
     removal: Option<remove::RemoveForm>,
     /// The open form that adds an account.
     add: Option<add::AddForm>,
+    /// The open checklist of logins to import.
+    import: Option<import::ImportList>,
     /// Answer to the last choice.
     notice: Option<String>,
 }
@@ -249,6 +256,7 @@ impl AccountsState {
         self.edit = None;
         self.removal = None;
         self.add = None;
+        self.import = None;
         self.notice = None;
         if let Some(account) = account {
             self.open_detail(account);
@@ -489,6 +497,47 @@ impl AccountsState {
         self.open_detail(account);
     }
 
+    /// Opens the checklist of logins to import.
+    pub(super) fn start_import(&mut self) -> AccountsEffect {
+        self.detail = None;
+        self.notice = None;
+        self.import = Some(import::ImportList::default());
+        AccountsEffect::ReadImport
+    }
+
+    /// A key given to the open checklist, which every key is while it is open.
+    fn handle_import_key(&mut self, code: KeyCode) -> AccountsEffect {
+        let Some(list) = &mut self.import else {
+            return AccountsEffect::None;
+        };
+        match list.handle_key(code) {
+            import::Picked::Open => {
+                self.notice = None;
+                AccountsEffect::None
+            }
+            import::Picked::Refused(why) => {
+                self.notice = Some(why.to_owned());
+                AccountsEffect::None
+            }
+            import::Picked::Cancelled => {
+                self.import = None;
+                self.notice = None;
+                AccountsEffect::None
+            }
+            import::Picked::Import(providers) => {
+                self.import = None;
+                AccountsEffect::Import(providers)
+            }
+        }
+    }
+
+    /// Shows what was found in the open checklist.
+    pub(super) fn set_import_candidates(&mut self, candidates: Vec<ImportCandidate>) {
+        if let Some(list) = &mut self.import {
+            list.found(candidates);
+        }
+    }
+
     /// Shows the progress of a probe over the current screen.
     pub(super) fn show_progress(&mut self) {
         self.progress = true;
@@ -516,6 +565,9 @@ impl AccountsState {
         }
         if self.edit.is_some() {
             return self.handle_edit_key(code);
+        }
+        if self.import.is_some() {
+            return self.handle_import_key(code);
         }
         if self.add.is_some() {
             return self.handle_add_key(code);
@@ -584,6 +636,7 @@ impl AccountsState {
             }
             KeyCode::Char('p') => self.next_provider(data.accounts),
             KeyCode::Char('a') => return self.start_add(),
+            KeyCode::Char('i') => return self.start_import(),
             _ => {}
         }
         AccountsEffect::None

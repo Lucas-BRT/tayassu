@@ -307,12 +307,8 @@ fn without_accounts_the_commands_to_get_one_are_shown() {
     assert_eq!(model.summary, "no accounts");
     assert_eq!(labels(&model), ["Import installed CLIs", "Add an account"]);
     let mut home = HomeState::default();
-    assert_eq!(press(&mut home, &model, KeyCode::Enter), HomeEffect::None);
-    assert_eq!(
-        home.notice.as_deref(),
-        Some("Not in the interface yet. Run: toly import")
-    );
     assert_snapshot("home-empty", &screen(&home, &model));
+    assert_eq!(press(&mut home, &model, KeyCode::Enter), HomeEffect::Import);
 }
 
 #[test]

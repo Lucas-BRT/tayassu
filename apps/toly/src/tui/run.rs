@@ -18,6 +18,7 @@ use super::theme::Theme;
 use super::view::{fits_minimum, render_backdrop};
 use crate::agents::{AgentRoute, AgentTarget};
 use crate::commands::add::NewAccount;
+use crate::commands::import::{ImportCandidate, Imported};
 use crate::decision::RunPlan;
 use crate::observer::RunObserver;
 use crate::routing::RunRequest;
@@ -116,6 +117,16 @@ pub(crate) trait Host {
     ///
     /// Returns an error if the account cannot be added.
     fn add_account(&mut self, new: NewAccount) -> Result<AccountId>;
+
+    /// The installed CLIs whose logins could be imported.
+    fn import_candidates(&self) -> Vec<ImportCandidate>;
+
+    /// Imports the CLIs of `providers`, keeping their original logins.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if one cannot be imported; those before it stay imported.
+    fn import(&mut self, providers: Vec<ProviderKind>) -> Result<Vec<Imported>>;
 
     /// Where the profile of `account` is.
     fn profile_of(&self, account: &AccountConfig) -> String;
@@ -294,16 +305,46 @@ enum Screen {
 enum Step {
     Stay,
     Probe,
-    SetEnabled(AccountId, bool),
-    Edit(AccountChange),
-    MeasureProfile(AccountId),
-    Remove(Removal),
-    PreviewAdd(ProviderKind, Option<AccountId>),
+    Manage(Manage),
     Add(Box<Addition>),
     Quit,
     /// Run an agent: what it is called and what is asked.
     Launch(Box<(String, RunRequest)>),
     Login(AccountId),
+}
+
+/// What an import did, naming the accounts that still have to be signed in.
+fn import_notice(imported: &[Imported]) -> String {
+    let names = |needs_login: Option<bool>| {
+        imported
+            .iter()
+            .filter(|account| needs_login.is_none_or(|needs| account.needs_login == needs))
+            .map(|account| account.id.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    if imported.is_empty() {
+        return "Nothing was imported.".to_owned();
+    }
+    let signed_out = names(Some(true));
+    if signed_out.is_empty() {
+        format!("Imported {}.", names(None))
+    } else {
+        format!("Imported {}. Log in: {signed_out}.", names(None))
+    }
+}
+
+/// A change to the accounts, or something to read for one, done without leaving the
+/// interface.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Manage {
+    SetEnabled(AccountId, bool),
+    Edit(AccountChange),
+    MeasureProfile(AccountId),
+    Remove(Removal),
+    PreviewAdd(ProviderKind, Option<AccountId>),
+    ReadImport,
+    Import(Vec<ProviderKind>),
 }
 
 /// What one frame shows, and what its keys act on.
@@ -629,11 +670,19 @@ impl Interface {
             }
             AccountsEffect::Login(account) => Step::Login(account),
             AccountsEffect::Run(id) => run_on(id, accounts),
-            AccountsEffect::SetEnabled(account, enabled) => Step::SetEnabled(account, enabled),
-            AccountsEffect::Edit(change) => Step::Edit(change),
-            AccountsEffect::MeasureProfile(account) => Step::MeasureProfile(account),
-            AccountsEffect::Remove(removal) => Step::Remove(removal),
-            AccountsEffect::PreviewAdd(provider, id) => Step::PreviewAdd(provider, id),
+            AccountsEffect::SetEnabled(account, enabled) => {
+                Step::Manage(Manage::SetEnabled(account, enabled))
+            }
+            AccountsEffect::Edit(change) => Step::Manage(Manage::Edit(change)),
+            AccountsEffect::MeasureProfile(account) => {
+                Step::Manage(Manage::MeasureProfile(account))
+            }
+            AccountsEffect::Remove(removal) => Step::Manage(Manage::Remove(removal)),
+            AccountsEffect::PreviewAdd(provider, id) => {
+                Step::Manage(Manage::PreviewAdd(provider, id))
+            }
+            AccountsEffect::ReadImport => Step::Manage(Manage::ReadImport),
+            AccountsEffect::Import(providers) => Step::Manage(Manage::Import(providers)),
             AccountsEffect::Add(addition) => Step::Add(Box::new(addition)),
         }
     }
@@ -659,6 +708,12 @@ impl Interface {
                         self.screen = Screen::Accounts;
                         self.accounts.open(None);
                         let effect = self.accounts.start_add();
+                        self.on_accounts_effect(effect, shown.data.accounts)
+                    }
+                    HomeEffect::Import => {
+                        self.screen = Screen::Accounts;
+                        self.accounts.open(None);
+                        let effect = self.accounts.start_import();
                         self.on_accounts_effect(effect, shown.data.accounts)
                     }
                     HomeEffect::Accounts(account) => {
@@ -774,6 +829,31 @@ impl Interface {
                 self.home.set_notice(notice);
             }
         }
+    }
+
+    fn manage(&mut self, host: &mut impl Host, change: Manage) {
+        match change {
+            Manage::SetEnabled(account, enabled) => self.set_enabled(host, &account, enabled),
+            Manage::Edit(change) => self.edit(host, change),
+            Manage::MeasureProfile(account) => self.measure_profile(host, &account),
+            Manage::Remove(removal) => self.remove(host, &removal),
+            Manage::PreviewAdd(provider, id) => {
+                let preview = host.add_preview(provider, id.as_ref());
+                self.accounts.set_add_preview(preview);
+            }
+            Manage::ReadImport => {
+                self.accounts
+                    .set_import_candidates(host.import_candidates());
+            }
+            Manage::Import(providers) => self.import(host, providers),
+        }
+    }
+
+    fn import(&mut self, host: &mut impl Host, providers: Vec<ProviderKind>) {
+        self.accounts.set_notice(match host.import(providers) {
+            Ok(imported) => import_notice(&imported),
+            Err(error) => format!("Could not import: {error:#}"),
+        });
     }
 
     fn set_enabled(&mut self, host: &mut impl Host, account: &AccountId, enabled: bool) {
@@ -909,14 +989,7 @@ pub(crate) fn run(
                     "Probing all accounts...".clone_into(&mut interface.status);
                 }
             }
-            Step::SetEnabled(account, enabled) => interface.set_enabled(host, &account, enabled),
-            Step::Edit(change) => interface.edit(host, change),
-            Step::MeasureProfile(account) => interface.measure_profile(host, &account),
-            Step::Remove(removal) => interface.remove(host, &removal),
-            Step::PreviewAdd(provider, id) => {
-                let preview = host.add_preview(provider, id.as_ref());
-                interface.accounts.set_add_preview(preview);
-            }
+            Step::Manage(change) => interface.manage(host, change),
             Step::Add(addition) => {
                 interface.add(&mut guard, host, &mut feed, runtime_state, *addition)?;
             }
@@ -981,6 +1054,12 @@ mod tests {
             unimplemented!()
         }
         fn add_account(&mut self, _: NewAccount) -> Result<AccountId> {
+            unimplemented!()
+        }
+        fn import_candidates(&self) -> Vec<ImportCandidate> {
+            unimplemented!()
+        }
+        fn import(&mut self, _: Vec<ProviderKind>) -> Result<Vec<Imported>> {
             unimplemented!()
         }
         fn profile_of(&self, _: &AccountConfig) -> String {
@@ -1064,5 +1143,23 @@ mod tests {
             Err("no account has quota left".to_owned())
         );
         assert!(preview(true).launchable().is_ok());
+    }
+
+    #[test]
+    fn the_import_notice_names_the_accounts_still_to_sign_in() {
+        let imported = |id: &str, needs_login| Imported {
+            id: id.parse().expect("id"),
+            needs_login,
+        };
+
+        assert_eq!(import_notice(&[]), "Nothing was imported.");
+        assert_eq!(
+            import_notice(&[imported("claude-host", false)]),
+            "Imported claude-host."
+        );
+        assert_eq!(
+            import_notice(&[imported("claude-host", false), imported("agy-host", true)]),
+            "Imported claude-host, agy-host. Log in: agy-host."
+        );
     }
 }
