@@ -747,6 +747,19 @@ impl AccountStatus {
         self.cooldowns.push(entry);
     }
 
+    /// Copies from `other` the rate limits detected by agent runs, keeping the later reset.
+    pub fn adopt_passive_cooldowns(&mut self, other: &Self) {
+        for entry in &other.cooldowns {
+            let is_news = entry.reason.starts_with(PASSIVE_COOLDOWN_REASON_PREFIX)
+                && !self.cooldowns.iter().any(|known| {
+                    known.bucket == entry.bucket && known.resets_at >= entry.resets_at
+                });
+            if is_news {
+                self.set_cooldown(entry.clone());
+            }
+        }
+    }
+
     /// Removes any recorded cooldown for `bucket`. Returns `true` if an entry was removed.
     pub fn clear_cooldown(&mut self, bucket: &ModelBucket) -> bool {
         let before = self.cooldowns.len();

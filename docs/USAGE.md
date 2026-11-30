@@ -126,9 +126,31 @@ tayassu where agy agy-marilia
 | `--model NAME`  | Model bucket to evaluate cooldowns against (default `default`).     |
 | `--policy NAME` | Override the selection policy (`priority`, `most-quota`, `soonest-reset`). Default is `most-quota`. |
 | `--dry-run`     | Print the selected account and environment without spawning.        |
+| `--require-quota` | Fetch quota now and launch only an account with measured quota remaining. |
 | `--no-failover` | Do not retry on the next account after a rate limit (failover is on by default). |
 
 Arguments after `--` are passed verbatim to the underlying CLI.
+
+#### `--require-quota`
+
+Quota is fetched before the first launch and again before every failover launch,
+because the previous agent may have run for hours. Each fetch reloads the
+account list from `config.toml` and probes the accounts routing could still
+pick, leaving out those that already failed in this run.
+
+- Selection uses only what that fetch measured. A recorded reading is never
+  accepted, however recent, including one that a background probe saves while
+  the fetch is running. Rate limits recorded by other sessions still apply.
+- An account whose probe fails is not selected.
+- Resuming a conversation probes its account even if it is disabled.
+- If the fetch as a whole fails (for example, a result cannot be saved), nothing
+  is launched. During a failover, tayassu then exits with the status of the agent
+  that already ran, as when there is no fallback account.
+- If tayassu receives `Ctrl-C` before a launch, during the fetch or earlier in
+  the run, it launches nothing more and exits with status 130.
+
+`auto run` always requires quota and never fails over. `--dry-run` does not
+probe: it uses the last recorded measurement and says so.
 
 ### `tayassu use`
 
