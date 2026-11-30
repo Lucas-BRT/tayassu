@@ -33,6 +33,8 @@ pub(super) enum HomeEffect {
     Settings,
     /// Open the checks of binaries, profiles and permissions.
     Doctor,
+    /// Open the update and uninstall screen.
+    Maintenance,
     /// Open the run options.
     Options(OptionsStart),
     /// Run an agent, which takes the terminal.
@@ -190,6 +192,7 @@ impl HomeState {
             Action::Routing => HomeEffect::Routing,
             Action::Settings => HomeEffect::Settings,
             Action::Doctor => HomeEffect::Doctor,
+            Action::Maintenance => HomeEffect::Maintenance,
             Action::Run(target) => HomeEffect::Run(target),
             Action::RunOn(id) => HomeEffect::RunOn(id),
             Action::Options(id) => HomeEffect::Options(OptionsStart::Account(id)),

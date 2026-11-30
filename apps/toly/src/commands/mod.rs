@@ -15,8 +15,8 @@ mod providers;
 mod rm;
 mod run;
 mod setup;
-mod uninstall;
-mod update;
+pub(crate) mod uninstall;
+pub(crate) mod update;
 pub(crate) mod use_;
 
 use crate::app::{App, Execute};

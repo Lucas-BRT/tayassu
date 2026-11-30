@@ -42,6 +42,8 @@ pub(super) enum Action {
     Settings,
     /// Open the checks of binaries, profiles and permissions.
     Doctor,
+    /// Open the update and uninstall screen.
+    Maintenance,
     /// Put this text in the prompt.
     Search(String),
     /// Not in the interface yet: show the command that does it.
@@ -540,11 +542,11 @@ impl HomeModel {
             (
                 "/update",
                 "Update toly or provider CLIs",
-                later("toly update   or   toly providers --help"),
+                Action::Maintenance,
             ),
             ("/help", "Keys of this screen", Action::Help),
             ("/quit", "Leave toly", Action::Quit),
-            ("/uninstall", "Remove toly", later("toly uninstall")),
+            ("/uninstall", "Remove toly", Action::Maintenance),
         ]
         .into_iter()
         .map(|(name, description, action)| Entry {

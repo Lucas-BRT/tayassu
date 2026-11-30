@@ -4,6 +4,7 @@ use crate::artifacts::{
 };
 use crate::session::ActiveSessions;
 use crate::systemd::DEFAULT_PROBE_INTERVAL_MINUTES;
+use crate::tui::UninstallPlan;
 use anyhow::{Context, Result, bail, ensure};
 use clap::Args;
 use std::io::{self, BufRead, Write};
@@ -40,6 +41,31 @@ impl Uninstall {
             items.push(Box::new(UserData));
         }
         items
+    }
+
+    /// What a run of the command would remove, without and then with `--purge`,
+    /// changing nothing.
+    pub(crate) fn plan(app: &App) -> Result<UninstallPlan> {
+        let mut plan = UninstallPlan::default();
+        let mut command = Self {
+            yes: false,
+            dry_run: true,
+            purge: true,
+        };
+        let all = command.artifacts();
+        command.purge = false;
+        let kept_data = command.artifacts().len();
+        for (at, artifact) in all.iter().enumerate() {
+            let list = if at < kept_data {
+                &mut plan.removes
+            } else {
+                &mut plan.purge_also
+            };
+            for item in artifact.planned_removals(app)? {
+                list.push(format!("{}: {item}", artifact.label()));
+            }
+        }
+        Ok(plan)
     }
 
     /// Fails, naming each affected account, if any `toly run` session is live.

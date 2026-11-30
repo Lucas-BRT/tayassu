@@ -6,6 +6,7 @@ use crate::release::{
     replace_binary_atomically, verify_sha256,
 };
 use crate::systemd::{Systemctl, SystemdUnits};
+use crate::tui::ReleaseCheck;
 use anyhow::{Context, Result, bail};
 use clap::Args;
 use std::env;
@@ -136,12 +137,31 @@ impl Update {
         Ok(())
     }
 
+    /// The update of the dashboard: to the release the user was shown and confirmed.
+    pub(crate) fn to(tag: String) -> Self {
+        Self {
+            check: false,
+            version: Some(tag),
+            pre: false,
+            dry_run: false,
+        }
+    }
+
     fn resolve_release(&self, source: &dyn ReleaseSource) -> Result<Release> {
         match &self.version {
             Some(tag) => source.by_tag(tag),
             None => source.latest(self.pre),
         }
     }
+}
+
+/// The newest release of `source` next to the running version.
+pub(crate) fn check_latest(source: &dyn ReleaseSource) -> Result<ReleaseCheck> {
+    let release = source.latest(false)?;
+    Ok(ReleaseCheck {
+        is_newer: release.version > current_version()?,
+        latest: release.tag,
+    })
 }
 
 #[cfg(test)]
@@ -175,6 +195,14 @@ mod tests {
                 .cloned()
                 .with_context(|| format!("missing fake blob {url}"))
         }
+    }
+
+    #[test]
+    fn the_newest_release_is_compared_with_the_running_version() {
+        let newer = check_latest(&fake_registry()).expect("check");
+
+        assert_eq!(newer.latest, "v99.0.0");
+        assert!(newer.is_newer);
     }
 
     #[test]

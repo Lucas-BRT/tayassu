@@ -428,6 +428,18 @@ warnings. Under the list the selected finding is shown in full, with what can be
 done about it when there is a sure answer. `r` checks again. The screen changes
 nothing.
 
+## Update and uninstall in the dashboard
+
+**Unreleased:** `/update` or `/uninstall` on the home opens one screen. It looks
+for a newer release only when you ask, in the background. When there is one,
+"update now" asks first, starting on "Cancel", and installs the release it showed
+the way [`toly update`](commands.md#update) does. If the program was replaced the
+dashboard closes, so start `toly` again.
+
+The dashboard does not uninstall. It lists what `toly uninstall` would remove,
+and what `--purge` would delete besides; to uninstall, run the command. Agent CLIs
+are updated with `toly providers update`.
+
 ## Pause, edit or remove an account
 
 ```bash

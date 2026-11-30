@@ -4,6 +4,7 @@ mod accounts;
 mod doctor;
 mod home;
 mod launch;
+mod maintenance;
 mod options;
 mod probe;
 mod quota;
@@ -20,9 +21,10 @@ mod theme;
 mod view;
 
 pub(crate) use accounts::{AddPreview, FolderSize};
+pub(crate) use maintenance::{ReleaseCheck, UninstallPlan, UpdateOutcome};
 pub(crate) use probe::ProbeJob;
 pub(crate) use routing::{ChainSummary, Preference, RoutingChange, RoutingView, is_chain_name};
-pub(crate) use run::{Host, Surroundings, UiOptions, run};
+pub(crate) use run::{Host, ReleaseCheckJob, Surroundings, UiOptions, run};
 pub(crate) use settings::{PreferenceChange, Preferences};
 pub(crate) use terminal::log_writer;
 

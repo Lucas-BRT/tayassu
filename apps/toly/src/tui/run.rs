@@ -10,6 +10,10 @@ use super::home::{HomeData, HomeEffect, HomeFrame, HomeModel, HomeState, Options
 use super::launch::flow::{Handoff, Look, run_session, take_back};
 use super::launch::view::SummaryFrame;
 use super::launch::{SessionEnd, SummaryAction, SummaryState};
+use super::maintenance::{
+    MaintenanceEffect, MaintenanceFrame, MaintenanceState, ReleaseCheck, UninstallPlan,
+    UpdateOutcome,
+};
 use super::options::view::{DryRunFrame, OptionsFrame, dry_run_rows};
 use super::options::{DryRunState, OptionsData, OptionsEffect, OptionsState};
 use super::probe::{PendingProbe, ProbeJob, sync_dashboard_state};
@@ -38,6 +42,7 @@ use ratatui::layout::Rect;
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::Path;
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant, SystemTime};
 use toly_core::{AccountConfig, AccountId, AccountStatus, ProviderKind, StatusLookup};
 use toly_mascot::{Mascot, Motion};
@@ -173,6 +178,19 @@ pub(crate) trait Host {
     /// Returns an error if the configuration cannot be read.
     fn doctor(&mut self) -> Result<Vec<CheckItem>>;
 
+    /// A search for the newest release, to be run away from the interface.
+    fn release_check_job(&self) -> ReleaseCheckJob;
+
+    /// Updates toly to the release `tag`, writing to the terminal as it is.
+    fn update(&mut self, tag: &str) -> UpdateOutcome;
+
+    /// What uninstalling would remove, changing nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if what is installed cannot be inspected.
+    fn uninstall_plan(&self) -> Result<UninstallPlan>;
+
     /// Where the profile of `account` is.
     fn profile_of(&self, account: &AccountConfig) -> String;
 
@@ -204,6 +222,9 @@ pub(crate) trait Host {
     /// A probe of one account, or of all of them.
     fn probe_job(&self, only: Option<&AccountId>) -> ProbeJob;
 }
+
+/// A search for the newest release.
+pub(crate) type ReleaseCheckJob = Box<dyn FnOnce() -> Result<ReleaseCheck> + Send>;
 
 /// What the interface shows around its screens. Only a change of routing settings
 /// alters it while it is open.
@@ -348,6 +369,7 @@ enum Screen {
     Routing,
     Settings,
     Doctor,
+    Maintenance,
 }
 
 /// What a key asks of the event loop.
@@ -357,6 +379,8 @@ enum Step {
     Probe,
     Manage(Manage),
     Add(Box<Addition>),
+    /// Install the release with this tag, which takes the terminal.
+    Update(String),
     Quit,
     /// Run an agent: what it is called and what is asked.
     Launch(Box<(String, RunRequest)>),
@@ -400,6 +424,8 @@ enum Manage {
     ReadPreferences,
     Prefer(PreferenceChange),
     Check,
+    SearchRelease,
+    ReadUninstallPlan,
 }
 
 /// What one frame shows, and what its keys act on.
@@ -467,6 +493,9 @@ struct Interface {
     routing: RoutingState,
     settings: SettingsState,
     doctor: DoctorState,
+    maintenance: MaintenanceState,
+    /// The release search that has not ended.
+    searching: Option<Receiver<Result<ReleaseCheck, String>>>,
     /// A saved preference changed how the interface looks or behaves.
     restyled: Option<UiOptions>,
     /// The settings behind [`Surroundings`] changed.
@@ -512,6 +541,8 @@ impl Interface {
             settings: SettingsState::default(),
             restyled: None,
             doctor: DoctorState::default(),
+            maintenance: MaintenanceState::default(),
+            searching: None,
             redescribe: false,
             options: None,
             dry_run: DryRunState::default(),
@@ -560,6 +591,12 @@ impl Interface {
                     (Screen::Doctor, _) => DoctorFrame {
                         state: &self.doctor,
                         theme: &self.theme,
+                    }
+                    .render(frame, frame.area()),
+                    (Screen::Maintenance, _) => MaintenanceFrame {
+                        state: &self.maintenance,
+                        theme: &self.theme,
+                        version: env!("CARGO_PKG_VERSION"),
                     }
                     .render(frame, frame.area()),
                     (Screen::Routing, _) => RoutingFrame {
@@ -769,6 +806,59 @@ impl Interface {
         }
     }
 
+    /// What the event loop is asked for by the home.
+    fn on_home_effect(&mut self, effect: HomeEffect, shown: Shown<'_>) -> Step {
+        match effect {
+            HomeEffect::None => Step::Stay,
+            HomeEffect::Quit => Step::Quit,
+            HomeEffect::Probe => Step::Probe,
+            HomeEffect::Add => {
+                self.screen = Screen::Accounts;
+                self.accounts.open(None);
+                let effect = self.accounts.start_add();
+                self.on_accounts_effect(effect, shown.data.accounts)
+            }
+            HomeEffect::Maintenance => {
+                self.screen = Screen::Maintenance;
+                self.maintenance.open();
+                Step::Stay
+            }
+            HomeEffect::Doctor => {
+                self.screen = Screen::Doctor;
+                self.doctor.open();
+                Step::Manage(Manage::Check)
+            }
+            HomeEffect::Settings => {
+                self.screen = Screen::Settings;
+                self.settings.open();
+                Step::Manage(Manage::ReadPreferences)
+            }
+            HomeEffect::Routing => {
+                self.screen = Screen::Routing;
+                self.routing.open();
+                Step::Manage(Manage::ReadRouting)
+            }
+            HomeEffect::Import => {
+                self.screen = Screen::Accounts;
+                self.accounts.open(None);
+                let effect = self.accounts.start_import();
+                self.on_accounts_effect(effect, shown.data.accounts)
+            }
+            HomeEffect::Accounts(account) => {
+                self.accounts.open(account);
+                self.screen = Screen::Accounts;
+                Step::Stay
+            }
+            HomeEffect::Run(target) => launch_of(&target),
+            HomeEffect::RunOn(id) => run_on(id, shown.data.accounts),
+            HomeEffect::Options(start) => {
+                self.open_options(start, shown);
+                Step::Stay
+            }
+            HomeEffect::Login(account) => Step::Login(account),
+        }
+    }
+
     fn on_key(
         &mut self,
         code: KeyCode,
@@ -779,53 +869,10 @@ impl Interface {
         match self.screen {
             Screen::Home => {
                 let animate = self.mascot.motion.animates();
-                match self
+                let effect = self
                     .home
-                    .handle_key(code, modifiers, shown.model, elapsed, animate)
-                {
-                    HomeEffect::None => Step::Stay,
-                    HomeEffect::Quit => Step::Quit,
-                    HomeEffect::Probe => Step::Probe,
-                    HomeEffect::Add => {
-                        self.screen = Screen::Accounts;
-                        self.accounts.open(None);
-                        let effect = self.accounts.start_add();
-                        self.on_accounts_effect(effect, shown.data.accounts)
-                    }
-                    HomeEffect::Doctor => {
-                        self.screen = Screen::Doctor;
-                        self.doctor.open();
-                        Step::Manage(Manage::Check)
-                    }
-                    HomeEffect::Settings => {
-                        self.screen = Screen::Settings;
-                        self.settings.open();
-                        Step::Manage(Manage::ReadPreferences)
-                    }
-                    HomeEffect::Routing => {
-                        self.screen = Screen::Routing;
-                        self.routing.open();
-                        Step::Manage(Manage::ReadRouting)
-                    }
-                    HomeEffect::Import => {
-                        self.screen = Screen::Accounts;
-                        self.accounts.open(None);
-                        let effect = self.accounts.start_import();
-                        self.on_accounts_effect(effect, shown.data.accounts)
-                    }
-                    HomeEffect::Accounts(account) => {
-                        self.accounts.open(account);
-                        self.screen = Screen::Accounts;
-                        Step::Stay
-                    }
-                    HomeEffect::Run(target) => launch_of(&target),
-                    HomeEffect::RunOn(id) => run_on(id, shown.data.accounts),
-                    HomeEffect::Options(start) => {
-                        self.open_options(start, shown);
-                        Step::Stay
-                    }
-                    HomeEffect::Login(account) => Step::Login(account),
-                }
+                    .handle_key(code, modifiers, shown.model, elapsed, animate);
+                self.on_home_effect(effect, shown)
             }
             Screen::Accounts => {
                 let effect = self.accounts.handle_key(code, modifiers, shown.data);
@@ -858,6 +905,17 @@ impl Interface {
                 }
                 DoctorEffect::Quit => Step::Quit,
                 DoctorEffect::Check => Step::Manage(Manage::Check),
+            },
+            Screen::Maintenance => match self.maintenance.handle_key(code, modifiers) {
+                MaintenanceEffect::None => Step::Stay,
+                MaintenanceEffect::Back => {
+                    self.screen = Screen::Home;
+                    Step::Stay
+                }
+                MaintenanceEffect::Quit => Step::Quit,
+                MaintenanceEffect::Check => Step::Manage(Manage::SearchRelease),
+                MaintenanceEffect::ReadPlan => Step::Manage(Manage::ReadUninstallPlan),
+                MaintenanceEffect::Update(tag) => Step::Update(tag),
             },
             Screen::Summary => self.on_summary_key(code, modifiers),
         }
@@ -955,10 +1013,62 @@ impl Interface {
             | Screen::Summary
             | Screen::Routing
             | Screen::Settings
-            | Screen::Doctor => {
+            | Screen::Doctor
+            | Screen::Maintenance => {
                 self.home.set_notice(notice);
             }
         }
+    }
+
+    fn search_release(&mut self, host: &impl Host) {
+        let job = host.release_check_job();
+        let (sender, receiver) = channel();
+        std::thread::spawn(move || {
+            // Nobody may be waiting for it anymore.
+            let _ = sender.send(job().map_err(|error| format!("{error:#}")));
+        });
+        self.searching = Some(receiver);
+    }
+
+    /// Takes in the release search once it ends.
+    fn receive_release(&mut self) {
+        let Some(searching) = &self.searching else {
+            return;
+        };
+        let found = match searching.try_recv() {
+            Ok(found) => found,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err("the search stopped".to_owned()),
+        };
+        self.searching = None;
+        self.maintenance.searched(found);
+    }
+
+    /// Updates toly on the shell screen. `true` when the interface has to close, because
+    /// the program behind it was replaced.
+    fn update(
+        &mut self,
+        guard: &mut TerminalGuard,
+        host: &mut impl Host,
+        tag: &str,
+    ) -> Result<bool> {
+        guard.release();
+        let outcome = host.update(tag);
+        if outcome.replaced {
+            // What it printed stays on the shell screen, with what went wrong after it.
+            if let Err(error) = outcome.result {
+                crate::notice::tell(format_args!(
+                    "toly was replaced, but the update did not finish: {error:#}"
+                ));
+            }
+            return Ok(true);
+        }
+        take_back(guard)?;
+        self.maintenance.set_notice(match outcome.result {
+            Ok(()) => "Nothing was replaced.".to_owned(),
+            Err(error) => format!("Could not update: {error:#}"),
+        });
+        Ok(false)
     }
 
     fn check(&mut self, host: &mut impl Host) {
@@ -1051,6 +1161,13 @@ impl Interface {
     fn manage(&mut self, host: &mut impl Host, state: &RuntimeState, change: Manage) {
         match change {
             Manage::Check => self.check(host),
+            Manage::SearchRelease => self.search_release(host),
+            Manage::ReadUninstallPlan => match host.uninstall_plan() {
+                Ok(plan) => self.maintenance.show_plan(plan),
+                Err(error) => self
+                    .maintenance
+                    .set_notice(format!("Could not look: {error:#}")),
+            },
             Manage::ReadPreferences => self.read_preferences(host),
             Manage::Prefer(change) => self.prefer(host, change),
             Manage::ReadRouting => self.read_routing(host, state),
@@ -1141,6 +1258,7 @@ pub(crate) fn run(
         if crate::session::INTERRUPTS.pending() {
             break;
         }
+        interface.receive_release();
         interface.restyle(&mut guard, &mut feed)?;
         interface.describe(host, &mut surroundings);
         feed.sync(runtime_state, &mut interface.status);
@@ -1201,6 +1319,11 @@ pub(crate) fn run(
         match interface.on_key(code, modifiers, shown, opened.elapsed()) {
             Step::Stay => {}
             Step::Quit => break,
+            Step::Update(tag) => {
+                if interface.update(&mut guard, host, &tag)? {
+                    break;
+                }
+            }
             Step::Launch(launch) => {
                 let (asked, request) = *launch;
                 let handoff = Handoff::planned(host, runtime_state, asked, request);
@@ -1300,6 +1423,15 @@ mod tests {
             unimplemented!()
         }
         fn set_preference(&mut self, _: PreferenceChange) -> Result<UiOptions> {
+            unimplemented!()
+        }
+        fn release_check_job(&self) -> ReleaseCheckJob {
+            unimplemented!()
+        }
+        fn update(&mut self, _: &str) -> UpdateOutcome {
+            unimplemented!()
+        }
+        fn uninstall_plan(&self) -> Result<UninstallPlan> {
             unimplemented!()
         }
         fn doctor(&mut self) -> Result<Vec<CheckItem>> {

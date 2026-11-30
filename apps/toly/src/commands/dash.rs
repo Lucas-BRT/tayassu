@@ -4,12 +4,13 @@ use crate::builtin_chains::{self, BuiltinChain};
 use crate::commands::add::{self, NewAccount};
 use crate::commands::import::{self, ImportCandidate, Imported};
 use crate::commands::login::Login;
-use crate::commands::{account_ops, rm, use_};
+use crate::commands::{account_ops, rm, uninstall, update, use_};
 use crate::decision::RunPlan;
 use crate::doctor::{CheckItem, DoctorReport};
 use crate::folder_size;
 use crate::observer::RunObserver;
 use crate::probing::probe_accounts;
+use crate::release::GitHubReleases;
 use crate::routing::RunRequest;
 use crate::spawn::AgentExit;
 use crate::tui::{self, RoutingChange};
@@ -20,6 +21,7 @@ use std::collections::BTreeSet;
 use std::env;
 use std::fs;
 use std::io::{self, Write};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use toly_core::{
     AccountConfig, AccountId, AccountRouter, FallbackTarget, ModelBucket, ProviderKind,
@@ -132,6 +134,30 @@ impl tui::Host for DashHost<'_> {
 
     fn import(&mut self, providers: Vec<ProviderKind>) -> Result<Vec<Imported>> {
         import::import_only(self.app, providers, &mut io::sink())
+    }
+
+    fn release_check_job(&self) -> tui::ReleaseCheckJob {
+        Box::new(|| update::check_latest(&GitHubReleases::new()))
+    }
+
+    fn update(&mut self, tag: &str) -> tui::UpdateOutcome {
+        // The path names the replaced file afterwards, so it is read before.
+        let program = env::current_exe().ok();
+        let identity = |path: &PathBuf| fs::metadata(path).ok().map(|file| file.ino());
+        let before = program.as_ref().and_then(identity);
+        let result = update::Update::to(tag.to_owned()).execute(self.app, &mut io::stdout());
+        tui::UpdateOutcome {
+            replaced: program.as_ref().and_then(identity) != before,
+            result,
+        }
+    }
+
+    fn uninstall_plan(&self) -> Result<tui::UninstallPlan> {
+        let mut plan = uninstall::Uninstall::plan(self.app)?;
+        for item in plan.removes.iter_mut().chain(&mut plan.purge_also) {
+            *item = shorten_home(item, &self.app.paths.home_dir);
+        }
+        Ok(plan)
     }
 
     fn doctor(&mut self) -> Result<Vec<CheckItem>> {
