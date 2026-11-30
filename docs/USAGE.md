@@ -156,6 +156,15 @@ tayassu probe --notify
 Runs each provider's non-interactive usage check and records cooldowns. With
 `--notify`, `notify-send` is used when a previously active cooldown clears.
 
+Accounts are probed in parallel. Each result is saved to `state.json` and then
+printed as soon as its provider answers, so lines follow completion order, not
+configuration order. `run --require-quota` and `auto run` still wait for every
+result before selecting an account.
+
+If one result cannot be saved, the others are still saved and the command fails
+at the end. `Ctrl-C` keeps the results already printed; probes stopped by it are
+not recorded as account failures.
+
 ### `tayassu doctor`
 
 `--strict` exits non-zero on warnings as well as errors.
