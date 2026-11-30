@@ -55,6 +55,14 @@ The README animation is generated, not edited by hand. It needs Python 3 and
 tools/generate-mascot-gif.py
 ```
 
+## CI
+
+CI runs for pushes to `develop` and `main` and for pull requests against them.
+A draft pull request skips its jobs; marking it ready runs them. GitHub counts a
+skipped job as a passed required check, so before merging, wait until the run that
+started when the pull request became ready has finished. A branch pushed without a
+pull request runs nothing.
+
 ## Releases
 
 After promoting `develop` to `main` through a pull request, tag the release

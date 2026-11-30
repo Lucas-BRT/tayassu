@@ -7,6 +7,8 @@ on:
     branches: [develop, main]
   pull_request:
     branches: [develop, main]
+    # A draft runs nothing; marking it ready starts the run.
+    types: [opened, synchronize, reopened, ready_for_review]
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -23,6 +25,9 @@ env:
 jobs:
   check:
     name: Format, clippy, and tests
+    # Only pull requests can be drafts. A job skipped here still satisfies a required
+    # check, so wait for the run that marking a pull request ready starts.
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
