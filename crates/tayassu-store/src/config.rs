@@ -1,5 +1,6 @@
 use crate::atomic::{FileLock, Persistable, StorageFormat};
 use crate::error::StoreError;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -130,13 +131,95 @@ impl AppConfig {
     }
 
     /// Inserts or replaces an account configuration by its [`AccountId`].
-    pub fn upsert_account(&mut self, account: AccountConfig) {
-        self.accounts.retain(|existing| existing.id != account.id);
-        self.accounts.push(account);
+    ///
+    /// A replaced account keeps its position and, unless `account` sets them, its
+    /// connection time and shade: replacing is not connecting again.
+    pub fn upsert_account(&mut self, mut account: AccountConfig) {
+        match self.find_account_mut(&account.id) {
+            Some(existing) => {
+                account.connected_at = account.connected_at.or(existing.connected_at);
+                account.shade = account.shade.or(existing.shade);
+                *existing = account;
+            }
+            None => self.accounts.push(account),
+        }
+    }
+
+    /// Registers a new account as connected at `now`, giving it the least used shade of its
+    /// provider. `shades_in` says how many shades each provider has.
+    ///
+    /// An id that is already registered is only replaced, as by [`Self::upsert_account`].
+    pub fn connect_account(
+        &mut self,
+        mut account: AccountConfig,
+        now: DateTime<Utc>,
+        shades_in: impl Fn(ProviderKind) -> usize,
+    ) {
+        self.assign_missing_shades(&shades_in);
+        if self.find_account(&account.id).is_none() {
+            account.connected_at = Some(now);
+            account.shade = Some(self.least_used_shade(account.provider, &shades_in));
+        }
+        self.upsert_account(account);
+    }
+
+    /// Accounts from the first connected to the last. The first is the main one.
+    ///
+    /// Accounts without a connection time predate that record and come first, in file order,
+    /// the closest there is to the order in which they were connected.
+    #[must_use]
+    pub fn accounts_by_connection(&self) -> Vec<&AccountConfig> {
+        let mut accounts: Vec<_> = self.accounts.iter().collect();
+        accounts.sort_by_key(|account| account.connected_at);
+        accounts
+    }
+
+    /// Gives every account without a shade one, in connection order, so that it no longer
+    /// depends on which other accounts exist.
+    pub fn assign_missing_shades(&mut self, shades_in: impl Fn(ProviderKind) -> usize) {
+        let mut order: Vec<_> = (0..self.accounts.len()).collect();
+        order.sort_by_key(|&index| self.accounts[index].connected_at);
+        for index in order {
+            if self.accounts[index].shade.is_none() {
+                let shade = self.least_used_shade(self.accounts[index].provider, &shades_in);
+                self.accounts[index].shade = Some(shade);
+            }
+        }
+    }
+
+    /// The lowest of the shades worn by the fewest companions of `provider`. The main
+    /// account does not use one up: it keeps the natural coat.
+    fn least_used_shade(
+        &self,
+        provider: ProviderKind,
+        shades_in: impl Fn(ProviderKind) -> usize,
+    ) -> u8 {
+        let main = self.accounts_by_connection().first().map(|main| &main.id);
+        let wearers = |shade: u8| {
+            self.accounts
+                .iter()
+                .filter(|account| {
+                    Some(&account.id) != main
+                        && account.provider == provider
+                        && account.shade == Some(shade)
+                })
+                .count()
+        };
+        let shades = u8::try_from(shades_in(provider)).unwrap_or(u8::MAX);
+        (0..shades)
+            .min_by_key(|&shade| wearers(shade))
+            .unwrap_or_default()
     }
 
     /// Removes an account configuration by `id`. Returns `true` if removed.
-    pub fn remove_account(&mut self, id: &AccountId) -> bool {
+    ///
+    /// Shades are settled first, so the remaining accounts keep theirs.
+    pub fn remove_account(
+        &mut self,
+        id: &AccountId,
+        shades_in: impl Fn(ProviderKind) -> usize,
+    ) -> bool {
+        self.assign_missing_shades(shades_in);
         let before = self.accounts.len();
         self.accounts.retain(|existing| &existing.id != id);
         self.accounts.len() < before

@@ -2955,3 +2955,36 @@ fn ctrl_c_during_an_agent_ends_the_cli_after_the_agent() {
         assert!(state.contains("\"active_sessions\": 0"), "{state}");
     }
 }
+
+#[test]
+fn add_records_the_connection_and_later_commands_keep_it() {
+    let env = TestEnv::new();
+    for id in ["first", "second", "third"] {
+        env.run_ok(&["add", "codex", id, "--no-login"]);
+    }
+    let config = env.dir.path().join("config/tayassu/config.toml");
+    let record = |id: &str| {
+        let raw = fs::read_to_string(&config).expect("read config");
+        let section = raw
+            .split("[[accounts]]")
+            .find(|section| section.contains(&format!("id = \"{id}\"")))
+            .unwrap_or_else(|| panic!("no account {id}: {raw}"))
+            .to_owned();
+        section
+            .lines()
+            .filter(|line| line.starts_with("connected_at = ") || line.starts_with("shade = "))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let third = record("third");
+    assert_eq!(third.len(), 2, "{third:?}");
+    // `second` and `third` are companions of `first`, so they wear different shades.
+    assert_eq!(record("second")[1], "shade = 0");
+    assert_eq!(third[1], "shade = 1");
+
+    env.run_ok(&["edit", "third", "--priority", "1"]);
+    env.run_ok(&["disable", "third"]);
+    env.run_ok(&["rm", "second"]);
+
+    assert_eq!(record("third"), third);
+}

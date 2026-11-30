@@ -2,11 +2,13 @@ use crate::app::{App, Execute};
 use crate::shell::provider_candidates;
 use crate::spawn::transfer_opencode_auth;
 use anyhow::{Context, Result};
+use chrono::Utc;
 use clap::Args;
 use clap_complete::ArgValueCandidates;
 use std::env;
 use std::io::Write;
 use tayassu_core::{AccountConfig, DEFAULT_ACCOUNT_PRIORITY, ProviderKind};
+use tayassu_mascot::Coat;
 use tayassu_providers::{
     AdapterRegistry, DiscoveredAgent, FAKE_HOME_SUBDIR, HostDiscovery, IsolationStrategy,
     MigrationMode, ProfileEnvironment,
@@ -112,7 +114,8 @@ impl Import {
                 .with_context(|| format!("failed to import {}", agent.provider))?;
 
             if existing.is_none() {
-                app.config.upsert_account(account);
+                app.config
+                    .connect_account(account, Utc::now(), Coat::shade_count);
                 app.save_config()?;
             }
 

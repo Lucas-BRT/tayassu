@@ -1,4 +1,5 @@
 use crate::error::CoreError;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::str::FromStr;
@@ -239,6 +240,12 @@ pub struct AccountConfig {
     /// Mirror the real `$HOME` into a fake-HOME profile (except harness-owned roots).
     #[serde(default = "default_enabled")]
     pub mirror_home: bool,
+    /// When the account was registered; `None` for accounts older than this record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connected_at: Option<DateTime<Utc>>,
+    /// Which shade of its provider's color family the account's armadillo wears.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shade: Option<u8>,
 }
 
 const fn default_priority() -> u8 {
@@ -263,6 +270,8 @@ impl AccountConfig {
             enabled: true,
             shared_home_links: Vec::new(),
             mirror_home: true,
+            connected_at: None,
+            shade: None,
         }
     }
 

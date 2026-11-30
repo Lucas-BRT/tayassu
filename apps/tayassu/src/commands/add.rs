@@ -2,10 +2,12 @@ use super::login::Login;
 use crate::app::{App, Execute};
 use crate::shell::provider_candidates;
 use anyhow::{Context, Result, bail};
+use chrono::Utc;
 use clap::Args;
 use clap_complete::ArgValueCandidates;
 use std::io::Write;
 use tayassu_core::{AccountConfig, AccountId, DEFAULT_ACCOUNT_PRIORITY, ProviderKind};
+use tayassu_mascot::Coat;
 use tayassu_providers::AdapterRegistry;
 
 /// Register an account, prepare its isolated profile and log in.
@@ -63,7 +65,9 @@ impl Execute for Add {
                 .prepare(&locked.paths.home_dir)
                 .with_context(|| format!("failed to prepare profile for {id}"))?;
 
-            locked.config.upsert_account(account.clone());
+            locked
+                .config
+                .connect_account(account.clone(), Utc::now(), Coat::shade_count);
             locked.save_config()?;
             writeln!(
                 out,

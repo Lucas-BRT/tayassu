@@ -54,6 +54,8 @@ mirror_home = false
 | `mirror_home` | `true` | For `agy`, `opencode` and `custom`: [link your home directory into the profile](safety.md#what-is-shared). |
 | `shared_home_links` | `[]` | For `agy`, `opencode` and `custom`: extra paths, relative to your home, to link into the profile. They are added to the built-in ones. |
 | `opencode_copilot_account` | none | [Link an OpenCode account to a Copilot account](advanced.md#opencode-specifics). |
+| `connected_at` | set by `add` and `import` | **Unreleased:** when the account was registered. Accounts are ordered by it and the first one is the main one. Accounts without it come first, in file order. |
+| `shade` | assigned by tayassu | **Unreleased:** colour shade for the planned account mascot; no visible effect yet. |
 
 ## .tayassu.toml
 

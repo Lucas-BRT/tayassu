@@ -1884,6 +1884,7 @@ dependencies = [
  "sha2",
  "tar",
  "tayassu-core",
+ "tayassu-mascot",
  "tayassu-providers",
  "tayassu-store",
  "tempfile",
