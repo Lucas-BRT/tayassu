@@ -124,10 +124,19 @@ tayassu dash
 | `f` | Cycle the filter: all, problems, ready. |
 | `m` | Switch between quota windows and models. |
 | `g` | Cycle the model scope. |
+| `Home` / `End` | **Unreleased.** Select the first or last account. |
+| `?` | **Unreleased.** Show or close the list of keys. |
 | `PgUp` / `PgDn` | Page through the details of the selected account. |
 | `r` | Probe every account, including disabled ones. |
 | `c` | Clear all cooldowns of the selected account. |
-| `q`, `Esc`, `Ctrl-C` | Quit. |
+| `q`, `Esc`, `Ctrl-C` | Quit. With the list of keys open, `q` and `Esc` only close it. |
+
+**Unreleased:** the dashboard needs a terminal of at least 80x24 and shows a notice
+below that. It uses the Mata theme, dark or light according to the
+[`theme` setting](configuration.md#top-level-keys). It uses 256 colours when the
+terminal does not announce 24-bit colour, and none when `NO_COLOR` is set. It
+needs no special font. `animations` controls the mascot, and `mouse` lets the
+wheel move the selection.
 
 **Unreleased:** during a probe, each account is refreshed as soon as its provider
 answers, and the footer shows how many have finished.
