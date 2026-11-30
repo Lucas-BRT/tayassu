@@ -125,7 +125,7 @@ impl Default for ModelBucket {
 }
 
 /// Supported AI CLI agent providers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ProviderKind {
     /// Antigravity CLI (`agy`).

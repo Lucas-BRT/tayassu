@@ -124,6 +124,10 @@ pub struct AppConfig {
     /// Named cross-provider fallback chains (e.g. `claude = ["agy:claude", "claude:default"]`).
     #[serde(default)]
     pub fallback_chains: BTreeMap<String, Vec<FallbackTarget>>,
+    /// The names one model has in each CLI, one model per entry, used to carry a model
+    /// over when a run moves to another provider.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub model_equivalents: Vec<BTreeMap<ProviderKind, String>>,
     /// Configured subscription accounts.
     #[serde(default)]
     pub accounts: Vec<AccountConfig>,
@@ -140,6 +144,7 @@ impl Default for AppConfig {
             statusline_bridge: false,
             refresh: RefreshSettings::default(),
             fallback_chains: BTreeMap::new(),
+            model_equivalents: Vec::new(),
             accounts: Vec::new(),
         }
     }
@@ -151,6 +156,23 @@ impl Persistable for AppConfig {
 }
 
 impl AppConfig {
+    /// The name on `to` of the model `from` calls `model`, from the first entry that
+    /// names it on both. A name that is empty or reads as an option is not used.
+    #[must_use]
+    pub fn model_equivalent(
+        &self,
+        from: ProviderKind,
+        model: &str,
+        to: ProviderKind,
+    ) -> Option<&str> {
+        self.model_equivalents
+            .iter()
+            .filter(|names| names.get(&from).is_some_and(|name| name == model))
+            .find_map(|names| names.get(&to))
+            .map(String::as_str)
+            .filter(|name| !name.is_empty() && !name.starts_with('-'))
+    }
+
     /// Loads `config.toml` from `path`, returning an empty default config if the file does not exist.
     ///
     /// # Errors

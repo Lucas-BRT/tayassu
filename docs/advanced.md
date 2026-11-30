@@ -194,8 +194,10 @@ fails over to one, they are rewritten. That also holds for the temporary chain o
 `auto run`, whose first provider is the one with the best account priority. A
 named account gets the arguments as you wrote them. Only four things are carried:
 the prompt, answering without the interface (such as `claude -p` or
-`codex exec`), plan mode, and a model, which needs a name configured for the
-target. There is no setting for those names yet, so a model is never carried.
+`codex exec`), plan mode, and a model, which needs
+[a name configured](configuration.md#model-names-on-other-providers) for the
+target. Without one the model counts as left behind. The interface of OpenCode
+takes no model, so one is carried to it only for `opencode run`.
 
 - When everything is carried, the run goes on as usual; at launch toly prints the
   rewritten command.

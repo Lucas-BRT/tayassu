@@ -338,9 +338,9 @@ impl App {
         project_cfg: Option<&ProjectConfig>,
         next: &Selection,
     ) -> Result<Option<Carried>> {
-        Ok(self
-            .written_for(req, project_cfg)?
-            .and_then(|from| Carried::between(from, next.account.provider, &req.args)))
+        Ok(self.written_for(req, project_cfg)?.and_then(|from| {
+            Carried::between(&self.config, from, next.account.provider, &req.args)
+        }))
     }
 
     /// Sets up the status line bridge for one launch, returning the arguments to use.
@@ -662,7 +662,12 @@ impl App {
                 if target.provider != planned
                     && handovers.iter().all(|known| known.to != target.provider)
                 {
-                    handovers.extend(Carried::between(from, target.provider, &req.args));
+                    handovers.extend(Carried::between(
+                        &self.config,
+                        from,
+                        target.provider,
+                        &req.args,
+                    ));
                 }
             }
         }

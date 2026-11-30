@@ -49,6 +49,40 @@ mod tests {
     }
 
     #[test]
+    fn model_names_are_read_from_their_entries_in_both_directions() {
+        let config: AppConfig = toml::from_str(
+            r#"
+            [[model_equivalents]]
+            claude = "opus"
+            agy = "pro"
+
+            [[model_equivalents]]
+            claude = "opus"
+            codex = "big"
+
+            [[model_equivalents]]
+            claude = "haiku"
+            codex = "--yolo"
+            "#,
+        )
+        .expect("config");
+        let (claude, codex, agy) = (ProviderKind::Claude, ProviderKind::Codex, ProviderKind::Agy);
+
+        assert_eq!(config.model_equivalent(claude, "opus", codex), Some("big"));
+        assert_eq!(config.model_equivalent(codex, "big", claude), Some("opus"));
+        assert_eq!(config.model_equivalent(claude, "opus", agy), Some("pro"));
+        assert_eq!(config.model_equivalent(codex, "big", agy), None);
+        assert_eq!(config.model_equivalent(claude, "Opus", codex), None);
+        assert_eq!(config.model_equivalent(claude, "haiku", codex), None);
+
+        let saved = toml::to_string(&config).expect("toml");
+        let loaded: AppConfig = toml::from_str(&saved).expect("saved config");
+        assert_eq!(loaded, config);
+        let typo = "[[model_equivalents]]\nclaud = \"opus\"";
+        assert!(toml::from_str::<AppConfig>(typo).is_err());
+    }
+
+    #[test]
     fn config_round_trips_atomically() {
         let dir = TempDir::new().expect("temp dir");
         let paths = XdgPaths::under(dir.path());

@@ -4,6 +4,7 @@ use crate::question;
 use anyhow::Result;
 use toly_core::{AccountId, ProviderKind};
 use toly_providers::{LossKind, Translation, translate};
+use toly_store::AppConfig;
 
 /// Characters an argument may have and still be shown without quotes.
 const PLAIN: &str = "-_./:=,@+";
@@ -18,14 +19,20 @@ pub(crate) struct Carried {
 }
 
 impl Carried {
-    /// What `args`, written for `from`, become on `to`; `None` when they pass as they
-    /// are.
-    pub(crate) fn between(from: ProviderKind, to: ProviderKind, args: &[String]) -> Option<Self> {
+    /// What `args`, written for `from`, become on `to`, naming models as `config`
+    /// does; `None` when they pass as they are.
+    pub(crate) fn between(
+        config: &AppConfig,
+        from: ProviderKind,
+        to: ProviderKind,
+        args: &[String],
+    ) -> Option<Self> {
         (from != to && !args.is_empty()).then(|| Self {
             from,
             to,
-            // No model names are configured yet, so none is carried.
-            translation: translate(from, to, args, &|_| None),
+            translation: translate(from, to, args, &|model| {
+                config.model_equivalent(from, model, to).map(str::to_owned)
+            }),
         })
     }
 
@@ -147,9 +154,14 @@ impl HandoverQuestion {
 mod tests {
     use super::*;
 
+    /// What `args` of Claude become on `to` without any model name.
+    fn between(to: ProviderKind, args: &[String]) -> Option<Carried> {
+        Carried::between(&AppConfig::default(), ProviderKind::Claude, to, args)
+    }
+
     fn carried(args: &[&str]) -> Carried {
         let args: Vec<_> = args.iter().map(|arg| (*arg).to_owned()).collect();
-        Carried::between(ProviderKind::Claude, ProviderKind::Codex, &args).expect("another CLI")
+        between(ProviderKind::Codex, &args).expect("another CLI")
     }
 
     fn question(args: &[&str]) -> String {
@@ -185,16 +197,29 @@ mod tests {
     }
 
     #[test]
+    fn a_configured_model_name_is_carried_and_shown() {
+        let mut config = AppConfig::default();
+        config.model_equivalents.push(
+            [
+                (ProviderKind::Claude, "opus".to_owned()),
+                (ProviderKind::Codex, "big".to_owned()),
+            ]
+            .into(),
+        );
+        let args = ["--model".to_owned(), "opus".to_owned()];
+
+        let carried = Carried::between(&config, ProviderKind::Claude, ProviderKind::Codex, &args)
+            .expect("another CLI");
+
+        assert!(!carried.drops_something(), "{carried:?}");
+        assert_eq!(carried.command(), "codex --model big");
+    }
+
+    #[test]
     fn one_provider_or_no_arguments_need_no_handover() {
         let args = vec!["-p".to_owned()];
-        assert_eq!(
-            Carried::between(ProviderKind::Codex, ProviderKind::Codex, &args),
-            None
-        );
-        assert_eq!(
-            Carried::between(ProviderKind::Claude, ProviderKind::Codex, &[]),
-            None
-        );
+        assert_eq!(between(ProviderKind::Claude, &args), None);
+        assert_eq!(between(ProviderKind::Codex, &[]), None);
         assert!(!carried(&["--", "hi"]).drops_something());
     }
 }
