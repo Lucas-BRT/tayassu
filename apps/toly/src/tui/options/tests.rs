@@ -4,7 +4,7 @@ use crate::app::App;
 use crate::cli::Cli;
 use crate::commands::Command;
 use crate::decision::{RoutingDecision, RunPlan, Selection, SelectionReason, SkippedAccount};
-use crate::tui::snapshots::assert_snapshot;
+use crate::tui::snapshots::{assert_centred, assert_snapshot};
 use crate::tui::theme::Theme;
 use crate::tui::view::render_backdrop;
 use chrono::{DateTime, Utc};
@@ -402,4 +402,32 @@ fn the_dry_run_explains_the_choice_and_what_would_be_launched() {
             .render(frame);
         }),
     );
+}
+
+#[test]
+fn the_options_and_the_dry_run_stay_in_the_middle_of_a_large_terminal() {
+    let fixture = Fixture::new();
+    let state = fixture.open();
+    let planned = Ok(plan());
+    assert_centred(1..21, |frame, theme| {
+        OptionsFrame {
+            state: &state,
+            data: fixture.data(),
+            theme,
+            plan: &planned,
+            default_policy: "most-quota (project)",
+            now: now(),
+        }
+        .render(frame);
+    });
+    let rows = dry_run_rows(&plan(), false);
+    assert_centred(1..21, |frame, theme| {
+        DryRunFrame {
+            theme,
+            rows: &rows,
+            scroll: 0,
+            back: false,
+        }
+        .render(frame);
+    });
 }

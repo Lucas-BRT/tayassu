@@ -4,7 +4,7 @@ use super::HomeState;
 use super::herd::{self, HERD_ROWS, Herd, PAGE_COMPANIONS};
 use super::model::{Entry, HomeModel};
 use crate::tui::theme::Theme;
-use crate::tui::view::render_keys;
+use crate::tui::view::{render_keys, stage};
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::text::{Line, Span};
@@ -20,6 +20,8 @@ const LABEL_WIDTH: usize = 29;
 const PROMPT_ROWS: u16 = 3;
 /// Rows for the answer to a choice or the progress of a probe.
 const NOTICE_ROWS: u16 = 2;
+/// Rows above the project line at the minimum size, which larger terminals centre.
+const STAGE_ROWS: u16 = 19;
 /// Rows of the project line, the rule above the footer and the footer.
 const BOTTOM_ROWS: u16 = 3;
 
@@ -85,12 +87,15 @@ impl HomeFrame<'_> {
         } else {
             NOTICE_ROWS
         };
-        let [body, notice, bottom] = Layout::vertical([
-            Constraint::Min(0),
-            Constraint::Length(notice_rows),
-            Constraint::Length(BOTTOM_ROWS),
-        ])
-        .areas(inner);
+        let [content, bottom] =
+            Layout::vertical([Constraint::Min(0), Constraint::Length(BOTTOM_ROWS)]).areas(inner);
+        let mut middle = stage(content, STAGE_ROWS);
+        if self.state.typing {
+            // The prompt stays where the screen starts, and the matches get every row below.
+            middle.height = content.bottom().saturating_sub(middle.y);
+        }
+        let [body, notice] =
+            Layout::vertical([Constraint::Min(0), Constraint::Length(notice_rows)]).areas(middle);
         if self.state.typing {
             self.render_search(frame, body);
         } else {

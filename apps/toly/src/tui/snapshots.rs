@@ -103,6 +103,49 @@ fn render(
     format!("{}\n", lines.join("\n"))
 }
 
+/// A terminal much larger than the minimum.
+const LARGE: (u16, u16) = (160, 45);
+/// Blank columns on each side of a minimum screen centred in [`LARGE`].
+const CENTRE_COLUMNS: usize = 40;
+/// Blank rows above a minimum screen centred in [`LARGE`], give or take the rounding.
+const CENTRE_ROWS: std::ops::RangeInclusive<usize> = 9..=12;
+
+/// Asserts that the `rows` of a screen at the minimum size, inside its side borders, are
+/// drawn unchanged in the middle of a large terminal.
+pub(super) fn assert_centred(
+    rows: std::ops::Range<usize>,
+    render: impl Fn(&mut ratatui::Frame<'_>, &Theme),
+) {
+    let theme = Theme::default();
+    let cells = |(columns, height): (u16, u16)| -> Vec<Vec<String>> {
+        let mut terminal = Terminal::new(TestBackend::new(columns, height)).expect("test terminal");
+        terminal
+            .draw(|frame| {
+                assert!(render_backdrop(frame, &theme));
+                render(frame, &theme);
+            })
+            .expect("draw");
+        terminal
+            .backend()
+            .buffer()
+            .content()
+            .chunks(usize::from(columns))
+            .map(|row| row.iter().map(|cell| cell.symbol().to_owned()).collect())
+            .collect()
+    };
+    let (small, large) = (cells(MINIMUM), cells(LARGE));
+    let inside = 1..usize::from(MINIMUM.0) - 1;
+    let found = CENTRE_ROWS.into_iter().any(|top| {
+        rows.clone().all(|row| {
+            let at = row + top;
+            let columns = inside.start + CENTRE_COLUMNS..inside.end + CENTRE_COLUMNS;
+            large[at][columns] == small[row][inside.clone()]
+        })
+    });
+    let drawn: Vec<String> = large.iter().map(|row| row.concat()).collect();
+    assert!(found, "not centred:\n{}", drawn.join("\n"));
+}
+
 pub(super) fn assert_snapshot(name: &str, actual: &str) {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("src/tui/snapshots")
@@ -138,6 +181,31 @@ fn the_detail_of_an_account() {
     let mut state = AccountsState::default();
     state.open(Some("claude-work".parse().expect("id")));
     assert_snapshot("accounts-detail", &screen(&state, MINIMUM));
+}
+
+#[test]
+fn the_progress_of_a_probe_stays_in_the_middle_of_a_large_terminal() {
+    let now: DateTime<Utc> = NOW.parse().expect("instant");
+    let (accounts, statuses) = fixture(now);
+    let done = HashSet::from([accounts[0].id.clone()]);
+    let mut state = AccountsState::default();
+    state.show_progress();
+    let profile = |_: &AccountConfig| String::new();
+    assert_centred(1..19, |frame, theme| {
+        AccountsFrame {
+            state: &state,
+            data: AccountsData {
+                accounts: &accounts,
+                statuses: &statuses,
+                now,
+            },
+            theme,
+            probed: Some(&done),
+            profile: &profile,
+            status: None,
+        }
+        .render(frame, frame.area());
+    });
 }
 
 #[test]

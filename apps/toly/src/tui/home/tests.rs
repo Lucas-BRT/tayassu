@@ -2,7 +2,7 @@ use super::model::{Action, MAX_SUGGESTIONS};
 use super::*;
 use crate::agents::{AgentRoute, AgentTarget};
 use crate::decision::{Selection, SelectionReason};
-use crate::tui::snapshots::assert_snapshot;
+use crate::tui::snapshots::{assert_centred, assert_snapshot};
 use crate::tui::theme::Theme;
 use crate::tui::view::render_backdrop;
 use chrono::{DateTime, TimeDelta, Utc};
@@ -568,4 +568,29 @@ fn o_opens_the_options_of_the_selected_run_line_and_is_a_letter_in_the_prompt() 
         HomeEffect::None
     );
     assert_eq!(home.query, "o");
+}
+
+#[test]
+fn the_home_stays_in_the_middle_of_a_large_terminal() {
+    for world in [two_accounts(), many_accounts(12), World::default()] {
+        let model = world.model();
+        let mut searching = HomeState::default();
+        type_text(&mut searching, &model, "run");
+        for home in [HomeState::default(), searching] {
+            // A search keeps the prompt where it was and lists below it.
+            let rows = if home.typing { 1..5 } else { 1..18 };
+            assert_centred(rows, |frame, theme| {
+                HomeFrame {
+                    state: &home,
+                    model: &model,
+                    theme,
+                    mascot: Mascot::new(Motion::Off, ColorMode::TrueColor),
+                    project: PROJECT,
+                    status: None,
+                    elapsed: Duration::ZERO,
+                }
+                .render(frame, frame.area());
+            });
+        }
+    }
 }
