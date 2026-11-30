@@ -1,0 +1,11 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+
+# Keys left out here come from the settings made in the CodeRabbit web interface.
+inheritance: true
+
+reviews:
+  auto_review:
+    enabled: true
+    # Patterns added to the default branch, which is always reviewed.
+    base_branches:
+      - "^develop$"
