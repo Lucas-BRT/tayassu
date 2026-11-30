@@ -6,6 +6,7 @@ mod launch;
 mod options;
 mod probe;
 mod quota;
+mod refresh;
 mod run;
 #[cfg(test)]
 mod snapshots;

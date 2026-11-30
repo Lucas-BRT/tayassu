@@ -45,6 +45,27 @@ sharing = "allowlist"
 | `mouse` | `false` | **Unreleased:** let the mouse wheel move the selection in the dashboard. Capturing the mouse takes over the terminal's own text selection. |
 | `fallback_chains` | none | Named lists of `provider:bucket` targets. A chain called `auto` is used by [`auto run`](advanced.md#automatic-routing). |
 
+### refresh
+
+**Unreleased:** how often the dashboard
+[refreshes by itself](everyday-use.md#automatic-refresh).
+
+```toml
+[refresh]
+claude = 1800  # seconds
+opencode = 0   # never refresh this provider
+```
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `enabled` | `true` | `false` turns automatic refresh off. |
+| `claude` | `600` | Seconds between readings of a `claude` account. Frequent requests to its usage endpoint may be rejected. |
+| `agy`, `codex`, `copilot`, `opencode` | `300` | The same for these providers. |
+
+`0` turns a provider off, and values from 1 to 59 count as 60. An unknown key in
+this table is an error. Each reading starts the provider CLI, so shorter
+intervals use more CPU, battery and network.
+
 ### Account keys
 
 | Key | Default | Meaning |
