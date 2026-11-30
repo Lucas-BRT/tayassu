@@ -2,6 +2,7 @@ use crate::error::ProviderError;
 use crate::isolation::{
     DEFAULT_SHARED_HOME_LINKS, IsolationStrategy, JsonKeyMerge, ProfileEnvironment, SharedLink,
 };
+use crate::provider::{AuthFlow, CredentialTransfer, HostToken, LaunchRules, Provider};
 use chrono::{DateTime, Local, NaiveDateTime, TimeDelta, Utc};
 use serde::Deserialize;
 use std::collections::BTreeSet;
@@ -374,6 +375,35 @@ const OPENCODE_LOGIN_CAVEAT: &str = "tayassu cannot block the system keyring; ch
 
 /// What `tayassu` cannot separate for custom CLIs.
 const CUSTOM_LOGIN_CAVEAT: &str = "tayassu does not know where this tool keeps its login; shared paths, the system keyring and environment variables can still carry one, so check the signed-in account";
+
+/// Token `agy` receives from the host `gh` CLI, unless the environment already has one.
+const AGY_HOST_TOKEN: HostToken = HostToken {
+    variable: "GH_TOKEN",
+    unless_set: &["GH_TOKEN", "GITHUB_TOKEN"],
+    program: "gh",
+    args: &["auth", "token"],
+};
+
+/// Quota families of `agy` paired with the model id that draws on each.
+const AGY_FAMILY_MODELS: &[(&str, &str)] = &[
+    ("claude", "claude-sonnet-5-5-medium"),
+    ("gemini", "gemini-4-carbon-medium"),
+];
+
+/// Claude quota buckets that are also model aliases.
+const CLAUDE_MODEL_ALIASES: &[&str] = &["opus", "sonnet", "haiku"];
+
+/// Argument telling Codex to run without its daemon.
+const CODEX_NO_DAEMON_ARG: &str = "--no-daemon";
+
+/// How `opencode` credentials, which are not only files, move into a profile.
+const OPENCODE_CREDENTIAL_TRANSFER: CredentialTransfer = CredentialTransfer {
+    export_args: &["auth", "export"],
+    import_args: &["auth", "import"],
+};
+
+/// `opencode` subcommand that takes the options of a non-interactive run.
+const OPENCODE_RUN_SUBCOMMAND: &str = "run";
 
 /// First port of the range used for per-account `opencode` managed services (host default is 49374).
 const OPENCODE_SERVICE_PORT_BASE: u16 = 50_000;
@@ -751,14 +781,9 @@ pub struct ProbeOutput {
 }
 
 /// Contract implemented by each AI CLI provider adapter.
-pub trait ProviderAdapter: Send + Sync {
+pub trait ProviderAdapter: Provider {
     /// Static metadata specification for this provider.
     fn spec(&self) -> &'static ProviderSpec;
-
-    /// Provider kind handled by this adapter.
-    fn kind(&self) -> ProviderKind {
-        self.spec().kind
-    }
 
     /// Isolation strategy used for accounts of this provider.
     fn isolation(&self, account: &AccountConfig) -> IsolationStrategy {
@@ -996,6 +1021,40 @@ impl AgyAdapter {
     }
 }
 
+impl Provider for AgyAdapter {
+    fn kind(&self) -> ProviderKind {
+        AGY_SPEC.kind
+    }
+
+    fn auth_flow(&self) -> Option<&dyn AuthFlow> {
+        Some(self)
+    }
+
+    fn launch_rules(&self) -> Option<&dyn LaunchRules> {
+        Some(self)
+    }
+}
+
+impl AuthFlow for AgyAdapter {
+    fn login_is_left_by_interrupting(&self) -> bool {
+        true
+    }
+
+    /// `agy` uses the user's GitHub login for its tools.
+    fn host_token(&self) -> Option<HostToken> {
+        Some(AGY_HOST_TOKEN)
+    }
+}
+
+impl LaunchRules for AgyAdapter {
+    fn model_for_bucket(&self, bucket: &ModelBucket) -> Option<String> {
+        AGY_FAMILY_MODELS
+            .iter()
+            .find(|(family, _)| bucket.as_str() == *family)
+            .map(|(_, model)| (*model).to_owned())
+    }
+}
+
 impl ProviderAdapter for AgyAdapter {
     fn spec(&self) -> &'static ProviderSpec {
         &AGY_SPEC
@@ -1119,6 +1178,24 @@ struct ClaudeAuthStatus {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ClaudeAdapter;
 
+impl Provider for ClaudeAdapter {
+    fn kind(&self) -> ProviderKind {
+        CLAUDE_SPEC.kind
+    }
+
+    fn launch_rules(&self) -> Option<&dyn LaunchRules> {
+        Some(self)
+    }
+}
+
+impl LaunchRules for ClaudeAdapter {
+    fn model_for_bucket(&self, bucket: &ModelBucket) -> Option<String> {
+        CLAUDE_MODEL_ALIASES
+            .contains(&bucket.as_str())
+            .then(|| bucket.as_str().to_owned())
+    }
+}
+
 impl ProviderAdapter for ClaudeAdapter {
     fn spec(&self) -> &'static ProviderSpec {
         &CLAUDE_SPEC
@@ -1181,6 +1258,29 @@ impl ProviderAdapter for ClaudeAdapter {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct CodexAdapter;
 
+impl Provider for CodexAdapter {
+    fn kind(&self) -> ProviderKind {
+        CODEX_SPEC.kind
+    }
+
+    fn launch_rules(&self) -> Option<&dyn LaunchRules> {
+        Some(self)
+    }
+}
+
+impl LaunchRules for CodexAdapter {
+    /// Republishes the link to a running Codex daemon, which the CLI needs unless told
+    /// not to use one.
+    fn before_launch(&self, profile: &ProfileEnvironment, args: &[String]) {
+        #[cfg(target_os = "linux")]
+        if !args.iter().any(|arg| arg == CODEX_NO_DAEMON_ARG) {
+            crate::codex_daemon::restore_missing_link(&profile.profile_dir);
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = (profile, args);
+    }
+}
+
 impl ProviderAdapter for CodexAdapter {
     fn spec(&self) -> &'static ProviderSpec {
         &CODEX_SPEC
@@ -1233,6 +1333,12 @@ impl ProviderAdapter for CodexAdapter {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct CopilotAdapter;
 
+impl Provider for CopilotAdapter {
+    fn kind(&self) -> ProviderKind {
+        COPILOT_SPEC.kind
+    }
+}
+
 impl ProviderAdapter for CopilotAdapter {
     fn spec(&self) -> &'static ProviderSpec {
         &COPILOT_SPEC
@@ -1264,6 +1370,45 @@ impl ProviderAdapter for CopilotAdapter {
 /// Adapter for `OpenCode` CLI (`opencode`).
 #[derive(Debug, Default, Clone, Copy)]
 pub struct OpencodeAdapter;
+
+impl Provider for OpencodeAdapter {
+    fn kind(&self) -> ProviderKind {
+        OPENCODE_SPEC.kind
+    }
+
+    fn auth_flow(&self) -> Option<&dyn AuthFlow> {
+        Some(self)
+    }
+
+    fn launch_rules(&self) -> Option<&dyn LaunchRules> {
+        Some(self)
+    }
+}
+
+impl AuthFlow for OpencodeAdapter {
+    fn credential_transfer(&self) -> Option<CredentialTransfer> {
+        Some(OPENCODE_CREDENTIAL_TRANSFER)
+    }
+}
+
+impl LaunchRules for OpencodeAdapter {
+    /// Every `OpenCode` bucket is a model id.
+    fn model_for_bucket(&self, bucket: &ModelBucket) -> Option<String> {
+        Some(bucket.as_str().to_owned())
+    }
+
+    /// The option belongs after the `run` subcommand.
+    fn model_option_index(&self, args: &[String]) -> usize {
+        usize::from(
+            args.first()
+                .is_some_and(|arg| arg == OPENCODE_RUN_SUBCOMMAND),
+        )
+    }
+
+    fn host_configuration_name(&self) -> Option<&'static str> {
+        Some("OpenCode")
+    }
+}
 
 impl ProviderAdapter for OpencodeAdapter {
     fn spec(&self) -> &'static ProviderSpec {
@@ -1354,6 +1499,12 @@ fn opencode_service_port(account_id: &str) -> u16 {
 /// Generic adapter for custom subscription-authenticated CLIs.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct CustomAdapter;
+
+impl Provider for CustomAdapter {
+    fn kind(&self) -> ProviderKind {
+        CUSTOM_SPEC.kind
+    }
+}
 
 impl ProviderAdapter for CustomAdapter {
     fn spec(&self) -> &'static ProviderSpec {

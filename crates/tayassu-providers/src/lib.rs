@@ -1,10 +1,13 @@
 //! Provider adapters and Linux profile isolation for `tayassu`.
 
 pub mod adapter;
+#[cfg(target_os = "linux")]
+mod codex_daemon;
 pub mod error;
 pub mod isolation;
 pub mod migration;
 pub mod mirror;
+pub mod provider;
 mod quota_snapshot;
 
 pub use adapter::{
@@ -21,6 +24,7 @@ pub use isolation::{
 pub use migration::{
     DiscoveredAgent, HostDiscovery, MigrationFile, MigrationMode, MigrationSummary,
 };
+pub use provider::{AuthFlow, CredentialTransfer, HostToken, LaunchRules, Provider};
 pub use quota_snapshot::parse_quota_snapshot;
 
 #[cfg(test)]

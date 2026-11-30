@@ -14,16 +14,12 @@ use tayassu_core::{
     AccountConfig, AccountId, AccountRouter, AccountStatus, CooldownEntry, FallbackTarget,
     ModelBucket, ProviderKind, SelectionPolicy,
 };
-use tayassu_providers::AdapterRegistry;
+use tayassu_providers::{AdapterRegistry, LaunchRules};
 use tayassu_store::{AppConfig, ProjectConfig, RuntimeState};
 use tracing::{info, warn};
 
 /// Maximum attempts allowed when `--failover` is enabled (primary + 1 fallback account).
 const MAX_FAILOVER_ATTEMPTS: usize = 2;
-
-/// Agy CLI model IDs used when selecting a measured quota family.
-const AGY_CLAUDE_MODEL: &str = "claude-sonnet-5-5-medium";
-const AGY_GEMINI_MODEL: &str = "gemini-4-carbon-medium";
 
 /// CLI flags indicating the user is resuming an existing conversation in the current directory.
 const RESUME_FLAGS: &[&str] = &["-c", "--continue", "-r", "--resume", "--conversation"];
@@ -42,16 +38,14 @@ pub(super) struct RunRequest {
 
 impl RunRequest {
     fn arguments_for(&self, provider: ProviderKind, bucket: &ModelBucket) -> Result<Vec<String>> {
-        let use_model = self.require_quota
-            && match provider {
-                ProviderKind::Opencode => true,
-                ProviderKind::Agy => matches!(bucket.as_str(), "claude" | "gemini"),
-                ProviderKind::Claude => matches!(bucket.as_str(), "opus" | "sonnet" | "haiku"),
-                _ => false,
-            };
-        if !use_model {
+        let adapter = AdapterRegistry.adapter_for(provider);
+        let selected = adapter
+            .launch_rules()
+            .filter(|_| self.require_quota)
+            .and_then(|rules| Some((rules, rules.model_for_bucket(bucket)?)));
+        let Some((rules, model)) = selected else {
             return Ok(self.args.clone());
-        }
+        };
         anyhow::ensure!(
             !self.args.iter().any(|arg| arg == "-m"
                 || arg == "--model"
@@ -60,15 +54,8 @@ impl RunRequest {
             "an explicit agent model conflicts with the model selected by --require-quota"
         );
         let mut args = self.args.clone();
-        let index = usize::from(
-            provider == ProviderKind::Opencode && args.first().is_some_and(|arg| arg == "run"),
-        );
-        let model = match (provider, bucket.as_str()) {
-            (ProviderKind::Agy, "claude") => AGY_CLAUDE_MODEL,
-            (ProviderKind::Agy, "gemini") => AGY_GEMINI_MODEL,
-            _ => bucket.as_str(),
-        };
-        args.splice(index..index, ["--model".to_owned(), model.to_owned()]);
+        let index = rules.model_option_index(&args);
+        args.splice(index..index, ["--model".to_owned(), model]);
         Ok(args)
     }
 }
@@ -92,8 +79,11 @@ impl App {
             .context("failed to load .tayassu.toml")?
             .map(|(_, cfg)| cfg);
 
-        let provider = ProviderKind::Opencode;
-        if req.provider == Some(provider)
+        if let Some(provider) = req.provider
+            && let Some(name) = AdapterRegistry
+                .adapter_for(provider)
+                .launch_rules()
+                .and_then(LaunchRules::host_configuration_name)
             && req.account.is_none()
             && req.chain.is_none()
             && !req.require_quota
@@ -109,9 +99,9 @@ impl App {
                     &self.paths.home_dir,
                     env::var_os("PATH").as_deref(),
                 )
-                .context("OpenCode executable not found")?;
+                .with_context(|| format!("{name} executable not found"))?;
             if req.dry_run {
-                writeln!(out, "selection: native OpenCode configuration")?;
+                writeln!(out, "selection: native {name} configuration")?;
                 writeln!(out, "executable: {}", executable.display())?;
                 return Ok(AgentExit::SUCCESS);
             }
@@ -119,7 +109,7 @@ impl App {
             command.args(&req.args);
             let status = INTERRUPTS
                 .during_child(|| command.status())
-                .context("failed to launch OpenCode")?;
+                .with_context(|| format!("failed to launch {name}"))?;
             return Ok(status.into());
         }
 
@@ -179,11 +169,8 @@ impl App {
             let executable = account_executable(&account, &self.paths.home_dir);
             info!(account = %account.id, executable = %executable.display(), "launching agent CLI");
             let arguments = req.arguments_for(account.provider, &bucket)?;
-            #[cfg(target_os = "linux")]
-            if account.provider == ProviderKind::Codex
-                && !arguments.iter().any(|arg| arg == "--no-daemon")
-            {
-                crate::codex_daemon::restore_missing_link(&env_profile.profile_dir);
+            if let Some(rules) = adapter.launch_rules() {
+                rules.before_launch(&env_profile, &arguments);
             }
             let outcome = spawn_capturing_stderr(
                 &account,
