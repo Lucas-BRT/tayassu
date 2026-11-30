@@ -5,8 +5,10 @@ provider's terms.
 
 ## What is isolated
 
-Each account has its own profile directory, so logging in to one account does not
-replace another.
+Each account has its own profile directory, and tayassu points the provider CLI
+at it, so that the CLI keeps each account's login there. Where a CLI actually
+stores secrets is decided by the CLI; tayassu cannot control a CLI that uses a
+system-wide store. [Custom CLIs](advanced.md#custom-providers) need extra care.
 
 | Provider | How its profile is selected |
 | --- | --- |
@@ -36,8 +38,10 @@ profile.
   links the rest of your real home into the profile, so tools find your files. It
   leaves out the directories where supported providers keep their credentials and
   state, tayassu's own data and configuration, `~/.cache` and `~/.local/state`.
-  Writing or deleting through a link changes **your real files**.
-  `mirror_home = false` turns this off for an account; a shorter list of built-in
+  Writing or deleting through a link changes **your real files**. The list of
+  excluded directories covers only the supported providers: a login that a
+  **custom** CLI, or any other tool, keeps elsewhere in your home is linked, and
+  therefore shared. `mirror_home = false` turns this off for an account; a shorter list of built-in
   links remains, including `.gitconfig`, `.ssh`, `.config/gh`, `.cargo`,
   `.rustup` and some provider tool and skill directories.
 - **Agent settings:** items such as skills, instruction files, plugins and MCP

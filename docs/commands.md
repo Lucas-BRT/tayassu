@@ -221,8 +221,9 @@ and probe units are refreshed afterwards; see
 `tayassu providers update [PROVIDER] [--dry-run]`
 
 Runs each installed CLI's own updater with your real home directory: `agy
-update`, `claude update`, `copilot update` and `opencode upgrade`. tayassu has no
-updater command for Codex or custom CLIs; update them the way you installed them.
+update`, `claude update`, `copilot update` and `opencode upgrade`, including the
+executables set as `binary_override`. tayassu has no updater command for Codex or
+custom CLIs; update them the way you installed them.
 
 ## uninstall
 

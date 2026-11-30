@@ -19,7 +19,8 @@ usage limits, and do not want to log out and back in to switch.
 
 ## What it does
 
-- Gives each account its own profile, so logins do not overwrite each other.
+- Gives each account its own profile, so you can stay logged in to several.
+  ([Custom CLIs need extra care](docs/advanced.md#custom-providers).)
 - Shows quota, cooldowns and login state in a table or a terminal dashboard.
 - Picks an account by policy, with fallback chains and per-project preferences.
 - Retries once on another account when it detects a rate limit.

@@ -290,7 +290,7 @@ older version still has the old behaviour:
 - 0.6.1 does not contain the fix.
 
 In both cases, after such an update, set your interval again and restart the
-timer:
+timer (replace `30` with your own number of minutes):
 
 ```bash
 tayassu setup --interval-minutes 30
@@ -364,7 +364,19 @@ tayassu add custom my-agent --binary /opt/my-agent/bin/my-agent --no-login
 tayassu run custom my-agent
 ```
 
-A custom account gets an isolated `HOME`. tayassu has no knowledge of the tool:
+A custom account runs with its own `HOME`, but tayassu does not know where your
+tool keeps its login.
+
+> **Warning:** by default the rest of your real home is
+> [linked into the profile](safety.md#what-is-shared). If the tool already keeps
+> its login or state under your home, **every custom account shares it**. To keep
+> accounts apart, add `mirror_home = false` to each such account in
+> `config.toml` right after `add`, before you log in. tayassu removes the links it
+> created the next time it prepares the profile. A tool that keeps its login
+> elsewhere, such as the system keyring or a fixed path outside `HOME`, is not
+> separated at all.
+
+tayassu also has no other knowledge of the tool:
 
 - `login` just starts the binary with no arguments;
 - it cannot be probed, so a probe records an `ERROR` state, and `--require-quota`
