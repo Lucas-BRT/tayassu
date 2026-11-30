@@ -10,7 +10,7 @@ use crate::observer::{NoFailover, RunObserver};
 use crate::paid_usage::PaidQuestion;
 use crate::probing::probe_accounts;
 use crate::session::{Console, INTERRUPTS, SessionGuard, any_sessions_stale, prune_all_sessions};
-use crate::spawn::{AgentExit, account_executable, spawn_capturing_stderr};
+use crate::spawn::{AgentExit, spawn_capturing_stderr};
 use crate::statusline;
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
@@ -22,6 +22,7 @@ use toly_core::{
     AccountConfig, AccountId, AccountRouter, AccountStatus, CooldownEntry, FallbackTarget,
     ModelBucket, ProviderKind, SelectionPolicy,
 };
+use toly_providers::process::{account_executable, prepare_profile};
 use toly_providers::{AdapterRegistry, LaunchRules, resumes_conversation};
 use toly_store::{AppConfig, ProjectConfig, RuntimeState};
 use tracing::{debug, info, warn};
@@ -491,7 +492,12 @@ impl App {
         if needs_auth && interactive {
             self.redirect_to_login(account, "account requires authentication")?;
         }
-        crate::spawn::prepare_profile(account, &self.paths, &Console)
+        Ok(prepare_profile(
+            account,
+            &self.paths.profiles_dir,
+            &self.paths.home_dir,
+            &Console,
+        )?)
     }
 
     fn redirect_to_login(&mut self, account: &AccountConfig, reason: &str) -> Result<()> {

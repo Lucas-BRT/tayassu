@@ -1,5 +1,4 @@
 use crate::quota_rpc;
-use crate::spawn::{account_executable, run_bounded_output};
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -12,7 +11,7 @@ use toly_core::{
     AccountConfig, AccountId, KeyBudget, MAX_REMAINING_PERCENT, ModelBucket, ProviderKind,
     QuotaWindow, RemainingPercent,
 };
-use toly_providers::process::Caller;
+use toly_providers::process::{Caller, account_executable, run_bounded_output};
 use toly_providers::{AdapterRegistry, ProbeOutput, ProfileEnvironment};
 use toly_store::XdgPaths;
 

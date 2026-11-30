@@ -2,12 +2,13 @@ use crate::app::{App, Execute};
 use crate::probing::probe_accounts;
 use crate::session::Console;
 use crate::shell::account_candidates;
-use crate::spawn::{account_executable, spawn_interactive};
+use crate::spawn::spawn_interactive;
 use anyhow::Result;
 use clap::Args;
 use clap_complete::ArgValueCandidates;
 use std::io::Write;
 use toly_core::{AccountConfig, AccountId};
+use toly_providers::process::{account_executable, prepare_profile};
 use toly_providers::{AdapterRegistry, AuthFlow};
 
 /// Exit status emitted when an interactive child exits via `Ctrl-C` (`SIGINT`).
@@ -25,7 +26,12 @@ impl Login {
     /// Prepares the profile of `account`, runs its interactive login flow, and refreshes state.
     pub fn run(app: &mut App, account: &AccountConfig, out: &mut dyn Write) -> Result<()> {
         let adapter = AdapterRegistry.adapter_for(account.provider);
-        let env_profile = crate::spawn::prepare_profile(account, &app.paths, &Console)?;
+        let env_profile = prepare_profile(
+            account,
+            &app.paths.profiles_dir,
+            &app.paths.home_dir,
+            &Console,
+        )?;
         writeln!(
             out,
             "Logging in '{}' ({}) using isolated profile {}",

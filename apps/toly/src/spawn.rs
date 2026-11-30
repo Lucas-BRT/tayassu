@@ -1,14 +1,14 @@
 use crate::session::Console;
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, bail};
 use std::collections::VecDeque;
 use std::env;
-use std::io::{self, Read, Seek, Write};
-use std::path::{Path, PathBuf};
-use std::process::{self, Child, Command as ProcessCommand, ExitStatus, Output, Stdio};
+use std::io::{self, Read, Write};
+use std::path::Path;
+use std::process::{self, Child, Command as ProcessCommand, ExitStatus, Stdio};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use toly_core::{AccountConfig, ProviderKind};
-use toly_providers::process::Caller;
+use toly_providers::process::run_bounded_output;
 use toly_providers::{
     AdapterRegistry, AuthFlow, CredentialTransfer, ENV_HOME, ENV_XDG_CACHE_HOME,
     ENV_XDG_CONFIG_HOME, ENV_XDG_DATA_HOME, ENV_XDG_STATE_HOME, HostDiscovery, HostToken,
@@ -27,9 +27,6 @@ const MAX_CAPTURED_STDERR_BYTES: usize = 64 * 1024;
 
 /// Chunk size in bytes used when forwarding child stderr to the user's terminal.
 const STDERR_READ_CHUNK_BYTES: usize = 4096;
-
-/// Poll interval while waiting for bounded non-interactive probe commands.
-const BOUNDED_POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 /// Timeout when asking a host program for a token before starting a provider CLI.
 const HOST_TOKEN_QUERY_TIMEOUT: Duration = Duration::from_secs(2);
@@ -94,61 +91,6 @@ pub fn apply_real_host_env(cmd: &mut ProcessCommand, home_dir: &Path) {
         .env(ENV_XDG_CACHE_HOME, home_dir.join(".cache"));
 }
 
-/// Runs `command` non-interactively with a strict wall-clock `timeout`, `max_bytes` cap per stream,
-/// and early cancellation on `SIGINT`.
-pub fn run_bounded_output(
-    command: &mut ProcessCommand,
-    timeout: Duration,
-    max_bytes: u64,
-    label: &str,
-    caller: &dyn Caller,
-) -> Result<Output> {
-    let mut stdout = tempfile::tempfile()?;
-    let mut stderr = tempfile::tempfile()?;
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(stdout.try_clone()?)
-        .stderr(stderr.try_clone()?)
-        .spawn()
-        .with_context(|| format!("failed to start {label}"))?;
-    let deadline = Instant::now() + timeout;
-    let status = loop {
-        if caller.cancelled() {
-            let _ = child.kill();
-            let _ = child.wait();
-            bail!("{label} interrupted");
-        }
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < deadline => thread::sleep(BOUNDED_POLL_INTERVAL),
-            result => {
-                let _ = child.kill();
-                let _ = child.wait();
-                result.with_context(|| format!("failed waiting for {label}"))?;
-                bail!("{label} timed out after {}s", timeout.as_secs());
-            }
-        }
-    };
-
-    let mut output = Output {
-        status,
-        stdout: Vec::new(),
-        stderr: Vec::new(),
-    };
-    for (file, buffer) in [
-        (&mut stdout, &mut output.stdout),
-        (&mut stderr, &mut output.stderr),
-    ] {
-        file.rewind()?;
-        let size = file.take(max_bytes + 1).read_to_end(buffer)?;
-        ensure!(
-            size as u64 <= max_bytes,
-            "{label} output exceeded {max_bytes}-byte capture limit"
-        );
-    }
-    Ok(output)
-}
-
 /// Moves credentials through a pipe from the export command on the real host to the
 /// import command in the isolated profile.
 pub fn transfer_credentials(
@@ -196,29 +138,6 @@ pub fn transfer_credentials(
         bail!("`{import}` exited with {status}");
     }
     Ok(())
-}
-
-pub fn prepare_profile(
-    account: &AccountConfig,
-    paths: &XdgPaths,
-    caller: &dyn Caller,
-) -> Result<ProfileEnvironment> {
-    let adapter = AdapterRegistry.adapter_for(account.provider);
-    let profile = adapter.build_environment(account, &paths.profiles_dir);
-    let notices = profile
-        .prepare(&paths.home_dir)
-        .with_context(|| format!("failed to prepare profile for {}", account.id))?;
-    for message in &notices {
-        caller.notice(message);
-    }
-    Ok(profile)
-}
-
-pub fn account_executable(account: &AccountConfig, home_dir: &Path) -> PathBuf {
-    let executable = account.executable();
-    HostDiscovery
-        .resolve_executable(executable, home_dir, env::var_os("PATH").as_deref())
-        .unwrap_or_else(|| PathBuf::from(executable))
 }
 
 fn apply_runtime_spawn_env(

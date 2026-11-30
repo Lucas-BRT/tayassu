@@ -2,7 +2,6 @@ use crate::claude_usage;
 use crate::opencode_usage::{self, copilot_probe_mutex};
 use crate::quota_rpc;
 use crate::session::{Console, INTERRUPTS};
-use crate::spawn::{account_executable, run_bounded_output};
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use std::collections::BTreeSet;
@@ -14,7 +13,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 use toly_core::{AccountConfig, AccountId, AccountStatus, ModelBucket, ProbeFailure};
-use toly_providers::process::Caller;
+use toly_providers::process::{Caller, account_executable, prepare_profile, run_bounded_output};
 use toly_providers::{
     AdapterRegistry, ProbeOutput, ProviderError, QuotaServer, QuotaSource, StructuredReading,
 };
@@ -494,7 +493,7 @@ pub(crate) fn run_single_probe(
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     });
 
-    let env_profile = crate::spawn::prepare_profile(account, paths, caller)?;
+    let env_profile = prepare_profile(account, &paths.profiles_dir, &paths.home_dir, caller)?;
 
     let executable = account_executable(account, &paths.home_dir);
     let Some(source) = source else {

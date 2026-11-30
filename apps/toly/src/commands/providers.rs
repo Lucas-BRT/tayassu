@@ -1,5 +1,5 @@
 use crate::app::{App, Execute};
-use crate::spawn::{account_executable, apply_real_host_env};
+use crate::spawn::apply_real_host_env;
 use anyhow::{Context, Result};
 use clap::{Args, Subcommand};
 use std::collections::BTreeSet;
@@ -8,6 +8,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::Command as ProcessCommand;
 use toly_core::ProviderKind;
+use toly_providers::process::account_executable;
 use toly_providers::{AdapterRegistry, HostDiscovery};
 use tracing::warn;
 
