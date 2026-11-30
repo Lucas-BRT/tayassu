@@ -6,6 +6,7 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
+use toly_mascot::{Appearance, Mascot};
 
 /// Smallest terminal the interface is drawn in.
 pub(super) const MIN_COLUMNS: u16 = 80;
@@ -172,4 +173,11 @@ pub(super) fn render_footer(
         })
         .collect();
     frame.render_widget(Paragraph::new(Line::from(spans)), footer);
+}
+
+/// Whether armadillos are drawn. As text only, the screens say each state themselves,
+/// next to where the drawing would be: the mascot's own word names its posture, which
+/// several states share.
+pub(super) fn draws_armadillos(mascot: Mascot) -> bool {
+    mascot.appearance == Appearance::Armadillo
 }

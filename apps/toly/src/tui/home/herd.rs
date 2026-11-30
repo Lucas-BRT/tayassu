@@ -2,6 +2,7 @@
 
 use super::model::Member;
 use crate::tui::theme::Theme;
+use crate::tui::view::draws_armadillos;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
@@ -161,9 +162,12 @@ impl Herd<'_> {
         }
         let left = area.x + area.width.saturating_sub(self.width()) / 2;
         let main_area = Rect::new(left, area.y, MAIN_COLUMNS, SPRITE_ROWS);
-        self.mascot
-            .widget(&Self::armadillo(0, main), main.coat, self.now)
-            .render(main_area, buffer);
+        let drawn = draws_armadillos(self.mascot);
+        if drawn {
+            self.mascot
+                .widget(&Self::armadillo(0, main), main.coat, self.now)
+                .render(main_area, buffer);
+        }
         Self::caption(
             buffer,
             Rect::new(
@@ -199,9 +203,11 @@ impl Herd<'_> {
                 .unwrap_or(u16::MAX)
                 .saturating_mul(SLOT_COLUMNS);
             let sprite = Rect::new(column, 0, COMPANION_COLUMNS, SPRITE_ROWS);
-            self.mascot
-                .widget(&Self::armadillo(index + 1, member), member.coat, self.now)
-                .render(sprite, &mut strip);
+            if drawn {
+                self.mascot
+                    .widget(&Self::armadillo(index + 1, member), member.coat, self.now)
+                    .render(sprite, &mut strip);
+            }
             Self::caption(
                 &mut strip,
                 Rect::new(

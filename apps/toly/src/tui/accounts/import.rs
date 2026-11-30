@@ -2,6 +2,7 @@
 
 use super::view::AccountsFrame;
 use crate::commands::import::{ImportCandidate, ImportSource};
+use crate::tui::theme::Theme;
 use crossterm::event::KeyCode;
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -11,7 +12,7 @@ use toly_core::ProviderKind;
 
 /// What a key did to the checklist.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum Picked {
+pub(in crate::tui) enum Picked {
     Open,
     /// The checklist stays open; the text says why nothing was imported.
     Refused(&'static str),
@@ -28,7 +29,7 @@ struct Item {
 
 /// The open checklist. There is one line for each installed CLI.
 #[derive(Debug, Clone, Default)]
-pub(super) struct ImportList {
+pub(in crate::tui) struct ImportList {
     /// Absent until the computer has been looked at.
     items: Option<Vec<Item>>,
     cursor: usize,
@@ -36,7 +37,7 @@ pub(super) struct ImportList {
 
 impl ImportList {
     /// Shows what was found, marking what brings a login and replaces none.
-    pub(super) fn found(&mut self, candidates: Vec<ImportCandidate>) {
+    pub(in crate::tui) fn found(&mut self, candidates: Vec<ImportCandidate>) {
         self.cursor = 0;
         self.items = Some(
             candidates
@@ -53,7 +54,16 @@ impl ImportList {
         );
     }
 
-    pub(super) fn handle_key(&mut self, code: KeyCode) -> Picked {
+    /// Whether the computer was looked at and holds nothing that can be marked.
+    pub(in crate::tui) fn has_nothing_to_import(&self) -> bool {
+        self.items.as_ref().is_some_and(|items| {
+            items
+                .iter()
+                .all(|item| !item.candidate.source.can_be_imported())
+        })
+    }
+
+    pub(in crate::tui) fn handle_key(&mut self, code: KeyCode) -> Picked {
         if matches!(code, KeyCode::Esc | KeyCode::Char('q')) {
             return Picked::Cancelled;
         }
@@ -105,57 +115,74 @@ fn outcome(candidate: &ImportCandidate) -> String {
 
 impl AccountsFrame<'_> {
     pub(super) fn render_import(&self, frame: &mut Frame<'_>, area: Rect, list: &ImportList) {
-        let mut lines = vec![
-            Line::styled("Import accounts", self.theme.heading()),
-            Line::raw(""),
-        ];
-        match &list.items {
-            None => lines.push(Line::raw("Looking for installed CLIs...")),
-            Some(items) if items.is_empty() => lines.extend([
-                Line::raw("No installed agent CLI was found."),
-                Line::raw("Add an account instead: esc, then a."),
-            ]),
-            Some(items) => {
-                lines.extend(items.iter().enumerate().map(|(index, item)| {
-                    let here = index == list.cursor;
-                    let candidate = &item.candidate;
-                    let mark = match (candidate.source.can_be_imported(), item.marked) {
-                        (false, _) => "   ",
-                        (true, true) => "[x]",
-                        (true, false) => "[ ]",
-                    };
-                    let line = Line::raw(format!(
-                        "{} {mark} {:<10}{}",
-                        if here { ">" } else { " " },
-                        candidate.provider.to_string(),
-                        outcome(candidate)
-                    ));
-                    if here {
-                        line.style(self.theme.selected())
-                    } else if candidate.replaces_login {
-                        line.style(self.theme.danger())
-                    } else if candidate.source.can_be_imported() {
-                        line
-                    } else {
-                        line.style(self.theme.muted())
-                    }
-                }));
-                lines.push(Line::raw(""));
-                if let Some(item) = items.get(list.cursor) {
-                    lines.push(Line::raw(format!("  account  {}", item.candidate.id)));
-                }
-                lines.push(Line::styled(
-                    "  The original logins are kept.",
-                    self.theme.muted(),
-                ));
-            }
-        }
         let padded = Rect::new(
             area.x + 2,
             area.y,
             area.width.saturating_sub(3),
             area.height,
         );
-        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), padded);
+        render_list(
+            self.theme,
+            list,
+            frame,
+            padded,
+            "Add an account instead: esc, then a.",
+        );
     }
+}
+
+/// Draws the checklist; `otherwise` says what to do when no CLI is installed.
+pub(in crate::tui) fn render_list(
+    theme: &Theme,
+    list: &ImportList,
+    frame: &mut Frame<'_>,
+    area: Rect,
+    otherwise: &'static str,
+) {
+    let mut lines = vec![
+        Line::styled("Import accounts", theme.heading()),
+        Line::raw(""),
+    ];
+    match &list.items {
+        None => lines.push(Line::raw("Looking for installed CLIs...")),
+        Some(items) if items.is_empty() => lines.extend([
+            Line::raw("No installed agent CLI was found."),
+            Line::raw(otherwise),
+        ]),
+        Some(items) => {
+            lines.extend(items.iter().enumerate().map(|(index, item)| {
+                let here = index == list.cursor;
+                let candidate = &item.candidate;
+                let mark = match (candidate.source.can_be_imported(), item.marked) {
+                    (false, _) => "   ",
+                    (true, true) => "[x]",
+                    (true, false) => "[ ]",
+                };
+                let line = Line::raw(format!(
+                    "{} {mark} {:<10}{}",
+                    if here { ">" } else { " " },
+                    candidate.provider.to_string(),
+                    outcome(candidate)
+                ));
+                if here {
+                    line.style(theme.selected())
+                } else if candidate.replaces_login {
+                    line.style(theme.danger())
+                } else if candidate.source.can_be_imported() {
+                    line
+                } else {
+                    line.style(theme.muted())
+                }
+            }));
+            lines.push(Line::raw(""));
+            if let Some(item) = items.get(list.cursor) {
+                lines.push(Line::raw(format!("  account  {}", item.candidate.id)));
+            }
+            lines.push(Line::styled(
+                "  The original logins are kept.",
+                theme.muted(),
+            ));
+        }
+    }
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
 }

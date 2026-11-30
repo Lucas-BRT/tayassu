@@ -700,3 +700,47 @@ fn the_home_stays_in_the_middle_of_a_large_terminal() {
         }
     }
 }
+
+#[test]
+fn as_text_only_nothing_stands_in_for_the_armadillos() {
+    let model = two_accounts().model();
+    let theme = Theme::default();
+    let rows = |appearance| -> Vec<String> {
+        let mut mascot = Mascot::new(Motion::Off, ColorMode::TrueColor);
+        mascot.appearance = appearance;
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("test terminal");
+        terminal
+            .draw(|frame| {
+                HomeFrame {
+                    state: &HomeState::default(),
+                    model: &model,
+                    theme: &theme,
+                    mascot,
+                    project: PROJECT,
+                    status: None,
+                    elapsed: Duration::ZERO,
+                }
+                .render(frame, frame.area());
+            })
+            .expect("draw");
+        terminal
+            .backend()
+            .buffer()
+            .content()
+            .chunks(80)
+            .map(|row| row.iter().map(ratatui::buffer::Cell::symbol).collect())
+            .collect()
+    };
+    let drawn = rows(toly_mascot::Appearance::Armadillo);
+    let text = rows(toly_mascot::Appearance::TextOnly);
+
+    // Where the armadillos were is empty, and every other row is as it was.
+    let sprite_rows: Vec<usize> = (0..drawn.len())
+        .filter(|&at| drawn[at] != text[at])
+        .collect();
+    assert_ne!(sprite_rows, [] as [usize; 0]);
+    for at in sprite_rows {
+        let inside: String = text[at].chars().skip(1).take(78).collect();
+        assert_eq!(inside.trim(), "", "row {at}");
+    }
+}

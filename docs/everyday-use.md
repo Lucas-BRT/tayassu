@@ -402,6 +402,14 @@ is signed in right after, unless you set "log in" to "later". It does what
 `toly add` does: when the name has a login left from a removed account, nothing is
 added until you pick another name or change the "old login" line to delete it.
 
+## First run of the dashboard
+
+**Unreleased:** when no account is configured, `toly dash` opens a setup of three
+steps: whether the armadillo looks right (answering no uses text instead), the
+import checklist and a summary. `s` skips a step and `esc`
+leaves the setup. Finishing or leaving it is remembered, so it does not open
+again; quitting with `Ctrl-C` is not. It never opens when there is an account.
+
 ## Settings in the dashboard
 
 **Unreleased:** `/settings` on the home opens the global preferences, in four tabs
@@ -410,7 +418,7 @@ selected one; picking another saves it to `config.toml`.
 
 | Tab | Settings |
 | --- | --- |
-| interface | animations, theme, mouse |
+| interface | animations, theme, mouse, whether the armadillo is drawn |
 | quota | automatic refresh, the interval of each provider, the status line bridge |
 | updates | checking for new versions |
 | routing | the default policy |

@@ -8,7 +8,9 @@ pub mod project;
 pub mod state;
 
 pub use atomic::{FileLock, Persistable, StorageFormat, create_private_dir_all, write_atomic};
-pub use config::{AnimationSetting, AppConfig, RefreshSettings, ThemeSetting};
+pub use config::{
+    AnimationSetting, AppConfig, MascotSetting, RefreshSettings, SetupProgress, ThemeSetting,
+};
 pub use error::StoreError;
 pub use paths::{
     APP_DIR_NAME, CONFIG_FILE_NAME, ENV_HOST_CONFIG_FILE, ENV_HOST_HOME, ENV_HOST_PROFILES_DIR,

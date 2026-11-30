@@ -28,7 +28,7 @@ use toly_core::{
     StatusLookup,
 };
 use toly_providers::AdapterRegistry;
-use toly_store::{AppConfig, PROJECT_CONFIG_FILE_NAME, ProjectConfig, RuntimeState};
+use toly_store::{AppConfig, PROJECT_CONFIG_FILE_NAME, ProjectConfig, RuntimeState, SetupProgress};
 
 /// Entry of a repository root: a directory, or a file pointing at one in a worktree.
 const GIT_ENTRY: &str = ".git";
@@ -134,6 +134,12 @@ impl tui::Host for DashHost<'_> {
 
     fn import(&mut self, providers: Vec<ProviderKind>) -> Result<Vec<Imported>> {
         import::import_only(self.app, providers, &mut io::sink())
+    }
+
+    fn finish_setup(&mut self) -> Result<()> {
+        self.app
+            .update_config(|config| config.setup = SetupProgress::Done)?;
+        Ok(())
     }
 
     fn release_check_job(&self) -> tui::ReleaseCheckJob {

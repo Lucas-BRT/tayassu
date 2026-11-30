@@ -40,6 +40,31 @@ pub enum ThemeSetting {
     Light,
 }
 
+/// What stands for each account on the terminal interface.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MascotSetting {
+    #[default]
+    Armadillo,
+    /// No drawing, for terminals that do not render it well: the state in words.
+    Text,
+}
+
+/// Whether the first run setup of the terminal interface is still to be offered.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SetupProgress {
+    #[default]
+    Pending,
+    /// It was finished or skipped.
+    Done,
+}
+
+/// Whether `value` needs no line in the file.
+fn is_unset<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
 /// Longest a dashboard reading may age before it is read again, per provider, in seconds.
 /// Zero stops the automatic refresh of that provider.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,6 +135,12 @@ pub struct AppConfig {
     /// Colour theme of the terminal interface.
     #[serde(default)]
     pub theme: ThemeSetting,
+    /// Whether the armadillo is drawn.
+    #[serde(default, skip_serializing_if = "is_unset")]
+    pub mascot: MascotSetting,
+    /// The first run setup of the terminal interface.
+    #[serde(default, skip_serializing_if = "is_unset")]
+    pub setup: SetupProgress,
     /// Whether the terminal interface captures the mouse. Off by default, since capturing
     /// it takes over the terminal's own text selection.
     #[serde(default)]
@@ -140,6 +171,8 @@ impl Default for AppConfig {
             update_check: true,
             animations: AnimationSetting::default(),
             theme: ThemeSetting::default(),
+            mascot: MascotSetting::default(),
+            setup: SetupProgress::default(),
             mouse: false,
             statusline_bridge: false,
             refresh: RefreshSettings::default(),

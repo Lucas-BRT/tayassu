@@ -6,7 +6,7 @@ mod view;
 
 use crossterm::event::{KeyCode, KeyModifiers};
 use toly_core::{ProviderKind, SelectionPolicy};
-use toly_store::{AnimationSetting, AppConfig, RefreshSettings, ThemeSetting};
+use toly_store::{AnimationSetting, AppConfig, MascotSetting, RefreshSettings, ThemeSetting};
 
 pub(super) use view::SettingsFrame;
 
@@ -29,6 +29,7 @@ pub(crate) struct Preferences {
     pub(crate) default_policy: SelectionPolicy,
     pub(crate) animations: AnimationSetting,
     pub(crate) theme: ThemeSetting,
+    pub(crate) mascot: MascotSetting,
     pub(crate) mouse: bool,
     pub(crate) refresh: RefreshSettings,
     pub(crate) statusline_bridge: bool,
@@ -43,6 +44,7 @@ impl Preferences {
             default_policy: config.default_policy,
             animations: config.animations,
             theme: config.theme,
+            mascot: config.mascot,
             mouse: config.mouse,
             refresh: config.refresh,
             statusline_bridge: config.statusline_bridge,
@@ -62,6 +64,7 @@ pub(crate) enum PreferenceChange {
     DefaultPolicy(SelectionPolicy),
     Animations(AnimationSetting),
     Theme(ThemeSetting),
+    Mascot(MascotSetting),
     Mouse(bool),
     AutoRefresh(bool),
     /// Seconds between readings of a provider; zero stops them.
@@ -76,6 +79,7 @@ impl PreferenceChange {
             Self::DefaultPolicy(policy) => config.default_policy = policy,
             Self::Animations(animations) => config.animations = animations,
             Self::Theme(theme) => config.theme = theme,
+            Self::Mascot(mascot) => config.mascot = mascot,
             Self::Mouse(mouse) => config.mouse = mouse,
             Self::AutoRefresh(enabled) => config.refresh.enabled = enabled,
             Self::Interval(provider, seconds) => {
@@ -138,7 +142,12 @@ impl Tab {
 
     fn lines(self) -> Vec<Setting> {
         match self {
-            Self::Interface => vec![Setting::Animations, Setting::Theme, Setting::Mouse],
+            Self::Interface => vec![
+                Setting::Animations,
+                Setting::Theme,
+                Setting::Mouse,
+                Setting::Mascot,
+            ],
             Self::Quota => std::iter::once(Setting::AutoRefresh)
                 .chain(REFRESHED.map(Setting::Interval))
                 .chain([Setting::StatuslineBridge])
@@ -156,6 +165,7 @@ enum Setting {
     Animations,
     Theme,
     Mouse,
+    Mascot,
     AutoRefresh,
     Interval(ProviderKind),
     StatuslineBridge,
@@ -178,6 +188,7 @@ impl Setting {
             Self::Animations => "animations".to_owned(),
             Self::Theme => "theme".to_owned(),
             Self::Mouse => "mouse".to_owned(),
+            Self::Mascot => "armadillo".to_owned(),
             Self::AutoRefresh => "auto refresh".to_owned(),
             Self::Interval(provider) => format!("  {provider}"),
             Self::StatuslineBridge => "status line".to_owned(),
@@ -192,6 +203,7 @@ impl Setting {
             Self::Animations => "auto reduces them over SSH.",
             Self::Theme => "auto follows what the terminal reports about its background.",
             Self::Mouse => "With the mouse on, the terminal no longer selects text itself.",
+            Self::Mascot => "Use text only where the drawing does not render well.",
             Self::AutoRefresh => "Whether the dashboard reads quotas again by itself.",
             Self::Interval(_) => "Asking more often may make a provider refuse for a while.",
             Self::StatuslineBridge => {
@@ -244,6 +256,18 @@ impl Setting {
             })
             .to_vec(),
             Self::Mouse => switch(now.mouse, PreferenceChange::Mouse),
+            Self::Mascot => [
+                ("drawn", MascotSetting::Armadillo),
+                ("text only", MascotSetting::Text),
+            ]
+            .map(|(label, value)| {
+                (
+                    label.to_owned(),
+                    PreferenceChange::Mascot(value),
+                    value == now.mascot,
+                )
+            })
+            .to_vec(),
             Self::AutoRefresh => switch(now.refresh.enabled, PreferenceChange::AutoRefresh),
             Self::Interval(provider) => {
                 let stored = interval_of(now.refresh, provider);

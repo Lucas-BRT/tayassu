@@ -19,6 +19,7 @@ mod terminal;
 mod tests;
 mod theme;
 mod view;
+mod welcome;
 
 pub(crate) use accounts::{AddPreview, FolderSize};
 pub(crate) use maintenance::{ReleaseCheck, UninstallPlan, UpdateOutcome};

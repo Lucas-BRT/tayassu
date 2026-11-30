@@ -25,6 +25,7 @@ use super::settings::{
 use super::terminal::TerminalGuard;
 use super::theme::Theme;
 use super::view::{fits_minimum, render_backdrop};
+use super::welcome::{WelcomeEffect, WelcomeFrame, WelcomeState};
 use crate::agents::{AgentRoute, AgentTarget};
 use crate::commands::add::NewAccount;
 use crate::commands::import::{ImportCandidate, Imported};
@@ -45,9 +46,9 @@ use std::path::Path;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant, SystemTime};
 use toly_core::{AccountConfig, AccountId, AccountStatus, ProviderKind, StatusLookup};
-use toly_mascot::{Mascot, Motion};
+use toly_mascot::{Appearance, Mascot, Motion};
 use toly_store::RuntimeState;
-use toly_store::{AnimationSetting, AppConfig, RefreshSettings};
+use toly_store::{AnimationSetting, AppConfig, MascotSetting, RefreshSettings, SetupProgress};
 
 /// Spinner shown while a probe runs.
 const SPINNER: &[char] = &['|', '/', '-', '\\'];
@@ -59,6 +60,9 @@ pub(crate) struct UiOptions {
     motion: Motion,
     mouse: bool,
     refresh: RefreshSettings,
+    appearance: Appearance,
+    /// Nothing is set up yet, so the interface opens on the setup.
+    first_run: bool,
 }
 
 impl UiOptions {
@@ -78,7 +82,18 @@ impl UiOptions {
             motion: Motion::resolve(chosen, env),
             mouse: config.mouse,
             refresh: config.refresh,
+            appearance: match config.mascot {
+                MascotSetting::Armadillo => Appearance::Armadillo,
+                MascotSetting::Text => Appearance::TextOnly,
+            },
+            first_run: config.accounts.is_empty() && config.setup == SetupProgress::Pending,
         }
+    }
+
+    fn mascot(&self) -> Mascot {
+        let mut mascot = Mascot::new(self.motion, self.theme.color_mode());
+        mascot.appearance = self.appearance;
+        mascot
     }
 }
 
@@ -190,6 +205,13 @@ pub(crate) trait Host {
     ///
     /// Returns an error if what is installed cannot be inspected.
     fn uninstall_plan(&self) -> Result<UninstallPlan>;
+
+    /// Records that the setup of the first run is over.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the configuration cannot be saved.
+    fn finish_setup(&mut self) -> Result<()>;
 
     /// Where the profile of `account` is.
     fn profile_of(&self, account: &AccountConfig) -> String;
@@ -370,6 +392,7 @@ enum Screen {
     Settings,
     Doctor,
     Maintenance,
+    Welcome,
 }
 
 /// What a key asks of the event loop.
@@ -426,6 +449,7 @@ enum Manage {
     Check,
     SearchRelease,
     ReadUninstallPlan,
+    Welcome(WelcomeEffect),
 }
 
 /// What one frame shows, and what its keys act on.
@@ -494,6 +518,7 @@ struct Interface {
     settings: SettingsState,
     doctor: DoctorState,
     maintenance: MaintenanceState,
+    welcome: WelcomeState,
     /// The release search that has not ended.
     searching: Option<Receiver<Result<ReleaseCheck, String>>>,
     /// A saved preference changed how the interface looks or behaves.
@@ -532,7 +557,12 @@ fn launch_of(target: &AgentTarget) -> Step {
 impl Interface {
     fn new(options: UiOptions) -> Self {
         Self {
-            screen: Screen::Home,
+            screen: if options.first_run {
+                Screen::Welcome
+            } else {
+                Screen::Home
+            },
+            welcome: WelcomeState::start(),
             theme: options.theme,
             status: String::new(),
             home: HomeState::default(),
@@ -546,7 +576,7 @@ impl Interface {
             redescribe: false,
             options: None,
             dry_run: DryRunState::default(),
-            mascot: Mascot::new(options.motion, options.theme.color_mode()),
+            mascot: options.mascot(),
             ended: None,
         }
     }
@@ -597,6 +627,13 @@ impl Interface {
                         state: &self.maintenance,
                         theme: &self.theme,
                         version: env!("CARGO_PKG_VERSION"),
+                    }
+                    .render(frame, frame.area()),
+                    (Screen::Welcome, _) => WelcomeFrame {
+                        state: &self.welcome,
+                        theme: &self.theme,
+                        mascot: self.mascot,
+                        elapsed,
                     }
                     .render(frame, frame.area()),
                     (Screen::Routing, _) => RoutingFrame {
@@ -917,6 +954,11 @@ impl Interface {
                 MaintenanceEffect::ReadPlan => Step::Manage(Manage::ReadUninstallPlan),
                 MaintenanceEffect::Update(tag) => Step::Update(tag),
             },
+            Screen::Welcome => match self.welcome.handle_key(code, modifiers) {
+                WelcomeEffect::None => Step::Stay,
+                WelcomeEffect::Quit => Step::Quit,
+                effect => Step::Manage(Manage::Welcome(effect)),
+            },
             Screen::Summary => self.on_summary_key(code, modifiers),
         }
     }
@@ -1014,9 +1056,51 @@ impl Interface {
             | Screen::Routing
             | Screen::Settings
             | Screen::Doctor
-            | Screen::Maintenance => {
+            | Screen::Maintenance
+            | Screen::Welcome => {
                 self.home.set_notice(notice);
             }
+        }
+    }
+
+    /// Does what a step of the first run asks for.
+    fn set_up(&mut self, host: &mut impl Host, effect: WelcomeEffect) {
+        match effect {
+            WelcomeEffect::Choose { text_only } => {
+                let mascot = if text_only {
+                    MascotSetting::Text
+                } else {
+                    MascotSetting::Armadillo
+                };
+                match host.set_preference(PreferenceChange::Mascot(mascot)) {
+                    Ok(options) => {
+                        self.mascot = options.mascot();
+                        self.welcome.go_to_import();
+                        self.welcome.found(host.import_candidates());
+                    }
+                    Err(error) => self
+                        .welcome
+                        .set_notice(format!("Could not save: {error:#}")),
+                }
+            }
+            WelcomeEffect::ReadImport => self.welcome.found(host.import_candidates()),
+            WelcomeEffect::Import(providers) => match host.import(providers) {
+                Ok(imported) => self.welcome.imported(imported),
+                Err(error) => {
+                    // What was imported before the failure is listed as registered now.
+                    self.welcome.found(host.import_candidates());
+                    self.welcome
+                        .set_notice(format!("Could not import: {error:#}"));
+                }
+            },
+            WelcomeEffect::Finish => {
+                self.screen = Screen::Home;
+                if let Err(error) = host.finish_setup() {
+                    self.home
+                        .set_notice(format!("The setup will open again: {error:#}"));
+                }
+            }
+            WelcomeEffect::None | WelcomeEffect::Quit => {}
         }
     }
 
@@ -1096,7 +1180,7 @@ impl Interface {
         match host.set_preference(change) {
             Ok(options) => {
                 self.theme = options.theme;
-                self.mascot = Mascot::new(options.motion, options.theme.color_mode());
+                self.mascot = options.mascot();
                 self.restyled = Some(options);
                 self.redescribe = true;
                 self.settings.set_notice("Saved.");
@@ -1160,6 +1244,7 @@ impl Interface {
 
     fn manage(&mut self, host: &mut impl Host, state: &RuntimeState, change: Manage) {
         match change {
+            Manage::Welcome(effect) => self.set_up(host, effect),
             Manage::Check => self.check(host),
             Manage::SearchRelease => self.search_release(host),
             Manage::ReadUninstallPlan => match host.uninstall_plan() {
@@ -1423,6 +1508,9 @@ mod tests {
             unimplemented!()
         }
         fn set_preference(&mut self, _: PreferenceChange) -> Result<UiOptions> {
+            unimplemented!()
+        }
+        fn finish_setup(&mut self) -> Result<()> {
             unimplemented!()
         }
         fn release_check_job(&self) -> ReleaseCheckJob {

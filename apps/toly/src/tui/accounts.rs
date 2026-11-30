@@ -4,7 +4,7 @@ mod add;
 mod add_view;
 mod detail;
 mod edit;
-mod import;
+pub(in crate::tui) mod import;
 mod list;
 mod progress;
 mod remove;

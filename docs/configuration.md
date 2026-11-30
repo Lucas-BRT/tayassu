@@ -43,6 +43,8 @@ sharing = "allowlist"
 | `animations` | `"auto"` | **Unreleased:** `auto`, `full`, `reduced` or `off`, for the terminal interface; `auto` means reduced over SSH. |
 | `theme` | `"auto"` | **Unreleased:** `auto`, `dark` or `light`. `auto` is light only when the terminal reports a light background in `COLORFGBG`. |
 | `statusline_bridge` | `false` | **Unreleased:** [read quota from the status line](everyday-use.md#quota-from-claude-code-sessions) of the Claude Code and `agy` sessions toly launches. |
+| `mascot` | `armadillo` | **Unreleased.** `text` shows the state of each account in words instead of drawing the armadillo. |
+| `setup` | `pending` | **Unreleased.** `done` once the first run setup of the dashboard was finished or left. |
 | `mouse` | `false` | **Unreleased:** let the mouse wheel move the selection in the dashboard. Capturing the mouse takes over the terminal's own text selection. |
 | `model_equivalents` | none | **Unreleased.** [Names of one model in each CLI](#model-names-on-other-providers). |
 | `fallback_chains` | none | Named lists of `provider:bucket` targets. A chain called `auto` is used by [`auto run`](advanced.md#automatic-routing). |
