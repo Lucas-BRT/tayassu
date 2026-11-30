@@ -1,5 +1,7 @@
 //! The accounts screens: the list, one account in detail and the progress of a probe.
 
+mod add;
+mod add_view;
 mod detail;
 mod edit;
 mod list;
@@ -15,6 +17,8 @@ use crossterm::event::{KeyCode, KeyModifiers};
 use std::cell::Cell;
 use toly_core::{AccountConfig, AccountId, AccountStatus, ModelBucket, ProviderKind, StatusLookup};
 
+pub(crate) use add::AddPreview;
+pub(super) use add::Addition;
 pub(super) use edit::AccountChange;
 pub(crate) use remove::FolderSize;
 pub(super) use remove::Removal;
@@ -180,6 +184,9 @@ pub(super) enum AccountsEffect {
     /// Measure the profile folder, to show it with the removal question.
     MeasureProfile(AccountId),
     Remove(Removal),
+    /// Read what the add form says about the account it would add.
+    PreviewAdd(ProviderKind, Option<AccountId>),
+    Add(Addition),
 }
 
 /// The accounts and what is known about them at one instant.
@@ -228,6 +235,8 @@ pub(super) struct AccountsState {
     edit: Option<edit::EditForm>,
     /// The open question about removing the account in detail.
     removal: Option<remove::RemoveForm>,
+    /// The open form that adds an account.
+    add: Option<add::AddForm>,
     /// Answer to the last choice.
     notice: Option<String>,
 }
@@ -239,6 +248,7 @@ impl AccountsState {
         self.help = false;
         self.edit = None;
         self.removal = None;
+        self.add = None;
         self.notice = None;
         if let Some(account) = account {
             self.open_detail(account);
@@ -429,6 +439,56 @@ impl AccountsState {
         self.selected = None;
     }
 
+    /// Opens the form that adds an account.
+    pub(super) fn start_add(&mut self) -> AccountsEffect {
+        self.detail = None;
+        self.notice = None;
+        let form = add::AddForm::default();
+        let provider = form.provider;
+        self.add = Some(form);
+        AccountsEffect::PreviewAdd(provider, None)
+    }
+
+    /// A key given to the open add form, which every key is while it is open.
+    fn handle_add_key(&mut self, code: KeyCode) -> AccountsEffect {
+        let Some(form) = &mut self.add else {
+            return AccountsEffect::None;
+        };
+        let filled = form.handle_key(code);
+        if filled != add::Filled::Open {
+            self.notice = None;
+        }
+        match filled {
+            add::Filled::Open => AccountsEffect::None,
+            // A name that cannot be used previews as no name.
+            add::Filled::Renamed => {
+                AccountsEffect::PreviewAdd(form.provider, form.typed_id().unwrap_or_default())
+            }
+            add::Filled::Refused(why) => {
+                self.notice = Some(why);
+                AccountsEffect::None
+            }
+            add::Filled::Cancelled => {
+                self.add = None;
+                AccountsEffect::None
+            }
+            add::Filled::Submitted(addition) => AccountsEffect::Add(addition),
+        }
+    }
+
+    /// Adds what the host knows to the open add form.
+    pub(super) fn set_add_preview(&mut self, preview: AddPreview) {
+        if let Some(form) = &mut self.add {
+            form.preview = Some(preview);
+        }
+    }
+
+    /// Closes the add form and shows the account it added.
+    pub(super) fn added(&mut self, account: AccountId) {
+        self.add = None;
+        self.open_detail(account);
+    }
+
     /// Shows the progress of a probe over the current screen.
     pub(super) fn show_progress(&mut self) {
         self.progress = true;
@@ -456,6 +516,9 @@ impl AccountsState {
         }
         if self.edit.is_some() {
             return self.handle_edit_key(code);
+        }
+        if self.add.is_some() {
+            return self.handle_add_key(code);
         }
         if self.removal.is_some() {
             return self.handle_removal_key(code);
@@ -520,10 +583,7 @@ impl AccountsState {
                 self.selected = None;
             }
             KeyCode::Char('p') => self.next_provider(data.accounts),
-            KeyCode::Char('a') => {
-                self.notice =
-                    Some("Not in the interface yet. Run: toly add <provider> <id>".to_owned());
-            }
+            KeyCode::Char('a') => return self.start_add(),
             _ => {}
         }
         AccountsEffect::None

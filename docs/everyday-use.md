@@ -384,6 +384,15 @@ example after the usage screen fallback, or when a session reaches its limit whi
 it runs. It cannot cap what a session spends: set a spend limit with the
 provider.
 
+**Unreleased:** in the dashboard, press `a` on the accounts screens, or choose
+"Add an account" (`/add`) on the home. Everything has a default: choose the
+provider with the arrows and press `enter`. `tab` or the up and down arrows change
+line, and `esc` cancels. A `custom` account also asks for its login paths and
+binary; label, priority, binary and extra paths are under "advanced". The account
+is signed in right after, unless you set "log in" to "later". It does what
+`toly add` does, so adding a name whose profile folder was kept clears the login
+saved in it; the screen warns about that.
+
 ## Pause, edit or remove an account
 
 ```bash

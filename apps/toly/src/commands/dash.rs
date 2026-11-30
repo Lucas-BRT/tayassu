@@ -1,5 +1,6 @@
 use crate::agents::AgentRoute;
 use crate::app::{App, Execute};
+use crate::commands::add::{self, NewAccount};
 use crate::commands::login::Login;
 use crate::commands::{account_ops, rm};
 use crate::decision::RunPlan;
@@ -15,7 +16,7 @@ use std::env;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use toly_core::{AccountConfig, AccountId};
+use toly_core::{AccountConfig, AccountId, ProviderKind};
 use toly_providers::AdapterRegistry;
 use toly_store::{ProjectConfig, RuntimeState};
 
@@ -88,6 +89,24 @@ impl tui::Host for DashHost<'_> {
 
     fn remove_account(&mut self, account: &AccountId, purge: bool) -> Result<()> {
         rm::remove(self.app, account, purge, &mut io::sink())
+    }
+
+    fn add_preview(&self, provider: ProviderKind, id: Option<&AccountId>) -> tui::AddPreview {
+        let default_id = self.app.config.next_free_id(provider);
+        let id = id.unwrap_or(&default_id).clone();
+        // An existing name is refused when added, and its profile is not left over.
+        let leftover_profile = self.app.config.find_account(&id).is_none()
+            && self
+                .profile_dir(&AccountConfig::new(id, provider, ""))
+                .exists();
+        tui::AddPreview {
+            default_id,
+            leftover_profile,
+        }
+    }
+
+    fn add_account(&mut self, new: NewAccount) -> Result<AccountId> {
+        add::register(self.app, new, &mut io::sink()).map(|account| account.id)
     }
 
     fn plan(&self, request: &RunRequest, state: &RuntimeState) -> Result<RunPlan> {

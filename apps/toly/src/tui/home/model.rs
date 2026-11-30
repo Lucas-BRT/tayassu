@@ -32,6 +32,8 @@ pub(super) enum Action {
     Probe,
     /// Open the accounts screen, on one account when named.
     Accounts(Option<AccountId>),
+    /// Open the form that adds an account.
+    Add,
     /// Put this text in the prompt.
     Search(String),
     /// Not in the interface yet: show the command that does it.
@@ -339,11 +341,7 @@ impl<'a> HomeData<'a> {
                     "",
                     Action::Equivalent("toly import".to_owned()),
                 ),
-                Entry::new(
-                    "Add an account",
-                    "",
-                    Action::Equivalent("toly add <provider> <id>".to_owned()),
-                ),
+                Entry::new("Add an account", "", Action::Add),
             ];
         }
         let recommended = self.routes.first();
@@ -515,11 +513,7 @@ impl HomeModel {
                 "Quotas, cooldowns and sessions",
                 Action::Accounts(None),
             ),
-            (
-                "/add",
-                "Register an account and log in",
-                later("toly add <provider> <id>"),
-            ),
+            ("/add", "Register an account and log in", Action::Add),
             (
                 "/import",
                 "Copy credentials from installed CLIs",

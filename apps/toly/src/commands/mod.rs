@@ -1,6 +1,6 @@
 pub(crate) mod account_ops;
 mod activate;
-mod add;
+pub(crate) mod add;
 mod auto;
 mod config;
 mod cooldown;

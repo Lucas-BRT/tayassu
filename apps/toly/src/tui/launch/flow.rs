@@ -18,6 +18,7 @@ use ratatui::Frame;
 use std::time::{Duration, Instant};
 use toly_core::{AccountId, CooldownEntry};
 use toly_mascot::Mascot;
+use toly_store::RuntimeState;
 
 /// How long the handoff to an agent is shown.
 pub(super) const HANDOFF: Duration = Duration::from_millis(400);
@@ -38,6 +39,32 @@ pub(in crate::tui) struct Handoff {
     /// The account routing is expected to pick, if one is known.
     pub(in crate::tui) account: Option<AccountId>,
     pub(in crate::tui) request: RunRequest,
+}
+
+impl Handoff {
+    /// The handoff of `request`, naming the account routing is expected to pick. A run
+    /// that measures quota first may choose another one, so none is named for it.
+    pub(in crate::tui) fn planned(
+        host: &impl Host,
+        state: &RuntimeState,
+        asked: String,
+        request: RunRequest,
+    ) -> Self {
+        let plan = (!request.require_quota)
+            .then(|| {
+                let dry_run = RunRequest {
+                    dry_run: true,
+                    ..request.clone()
+                };
+                host.plan(&dry_run, state).ok()
+            })
+            .flatten();
+        Self {
+            asked,
+            account: plan.map(|plan| plan.decision.selection.account.id),
+            request,
+        }
+    }
 }
 
 fn draw(

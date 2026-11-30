@@ -68,6 +68,7 @@ impl AccountsFrame<'_> {
             .as_ref()
             .and_then(|id| self.data.accounts.iter().find(|a| &a.id == id));
         let title = match detail {
+            _ if self.state.add.is_some() => " Accounts > add ".to_owned(),
             _ if self.state.progress => " Accounts > probe ".to_owned(),
             Some(account) => format!(" Accounts > {} ", account.id),
             None => " Accounts ".to_owned(),
@@ -88,6 +89,9 @@ impl AccountsFrame<'_> {
         let keys: &[(&str, &str)] = if self.state.progress {
             self.render_progress(frame, body);
             &[("esc", "back, the probe continues")]
+        } else if let Some(form) = &self.state.add {
+            self.render_add(frame, body, form);
+            &[("tab", "next line"), ("enter", "add"), ("esc", "cancel")]
         } else if let Some((account, form)) = detail.zip(self.state.edit.as_ref()) {
             self.render_edit(frame, body, account, form);
             &[("tab", "next field"), ("enter", "save"), ("esc", "cancel")]

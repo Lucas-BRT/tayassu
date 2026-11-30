@@ -16,7 +16,7 @@ mod tests;
 mod theme;
 mod view;
 
-pub(crate) use accounts::FolderSize;
+pub(crate) use accounts::{AddPreview, FolderSize};
 pub(crate) use probe::ProbeJob;
 pub(crate) use run::{Host, Surroundings, UiOptions, run};
 pub(crate) use terminal::log_writer;
