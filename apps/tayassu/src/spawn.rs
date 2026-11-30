@@ -9,8 +9,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 use tayassu_core::{AccountConfig, ProviderKind};
 use tayassu_providers::{
-    ENV_HOME, ENV_XDG_CACHE_HOME, ENV_XDG_CONFIG_HOME, ENV_XDG_DATA_HOME, ENV_XDG_STATE_HOME,
-    HostDiscovery, ProfileEnvironment,
+    AdapterRegistry, AuthFlow, CredentialTransfer, ENV_HOME, ENV_XDG_CACHE_HOME,
+    ENV_XDG_CONFIG_HOME, ENV_XDG_DATA_HOME, ENV_XDG_STATE_HOME, HostDiscovery, HostToken,
+    ProfileEnvironment,
 };
 use tayassu_store::XdgPaths;
 
@@ -29,23 +30,17 @@ const STDERR_READ_CHUNK_BYTES: usize = 4096;
 /// Poll interval while waiting for bounded non-interactive probe commands.
 const BOUNDED_POLL_INTERVAL: Duration = Duration::from_millis(25);
 
-/// Timeout when querying the host `gh auth token` before launching an `agy` session.
-const GH_TOKEN_QUERY_TIMEOUT: Duration = Duration::from_secs(2);
+/// Timeout when asking a host program for a token before starting a provider CLI.
+const HOST_TOKEN_QUERY_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Maximum bytes accepted from `gh auth token`.
-const GH_TOKEN_MAX_BYTES: u64 = 4096;
+/// Maximum bytes accepted as such a token.
+const HOST_TOKEN_MAX_BYTES: u64 = 4096;
 
-/// Arguments for dumping the host `opencode` credentials as JSON on stdout.
-const OPENCODE_AUTH_EXPORT_ARGS: &[&str] = &["auth", "export"];
+/// Timeout for exporting credentials from the host during `tayassu import`.
+const CREDENTIAL_EXPORT_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Arguments for reading exported `opencode` credentials from stdin.
-const OPENCODE_AUTH_IMPORT_ARGS: &[&str] = &["auth", "import"];
-
-/// Timeout for `opencode auth export` / `import` during `tayassu import`.
-const OPENCODE_AUTH_TRANSFER_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// Maximum credential payload accepted from `opencode auth export`.
-const OPENCODE_AUTH_MAX_BYTES: u64 = 1024 * 1024;
+/// Maximum credential payload accepted from an export.
+const CREDENTIAL_EXPORT_MAX_BYTES: u64 = 1024 * 1024;
 
 /// The status a run ended with: the agent's own, so wrappers and scripts can see it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,52 +142,56 @@ pub fn run_bounded_output(
     Ok(output)
 }
 
-/// Transfers `opencode` credentials through a pipe from `auth export` on the real host to
-/// `auth import` in the isolated profile.
-pub fn transfer_opencode_auth(
+/// Moves credentials through a pipe from the export command on the real host to the
+/// import command in the isolated profile.
+pub fn transfer_credentials(
+    provider: ProviderKind,
+    transfer: CredentialTransfer,
     binary: &Path,
     profile: &ProfileEnvironment,
     home_dir: &Path,
 ) -> Result<()> {
+    let export = format!("{provider} {}", transfer.export_args.join(" "));
+    let import = format!("{provider} {}", transfer.import_args.join(" "));
     let mut export_cmd = ProcessCommand::new(binary);
-    export_cmd.args(OPENCODE_AUTH_EXPORT_ARGS);
+    export_cmd.args(transfer.export_args);
     apply_real_host_env(&mut export_cmd, home_dir);
     let exported = run_bounded_output(
         &mut export_cmd,
-        OPENCODE_AUTH_TRANSFER_TIMEOUT,
-        OPENCODE_AUTH_MAX_BYTES,
-        "opencode auth export",
+        CREDENTIAL_EXPORT_TIMEOUT,
+        CREDENTIAL_EXPORT_MAX_BYTES,
+        &export,
     )?;
     if !exported.status.success() {
-        bail!("`opencode auth export` exited with {}", exported.status);
+        bail!("`{export}` exited with {}", exported.status);
     }
 
     let mut cmd = ProcessCommand::new(binary);
-    cmd.args(OPENCODE_AUTH_IMPORT_ARGS)
+    cmd.args(transfer.import_args)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     profile.apply_to_command(&mut cmd);
     let mut child = cmd
         .spawn()
-        .context("failed to run `opencode auth import` in the profile")?;
+        .with_context(|| format!("failed to run `{import}` in the profile"))?;
     child
         .stdin
         .take()
-        .context("opencode import stdin unavailable")?
+        .with_context(|| format!("{provider} import stdin unavailable"))?
         .write_all(&exported.stdout)
-        .context("failed to pipe credentials into `opencode auth import`")?;
+        .with_context(|| format!("failed to pipe credentials into `{import}`"))?;
     let status = child
         .wait()
-        .context("failed waiting on `opencode auth import`")?;
+        .with_context(|| format!("failed waiting on `{import}`"))?;
     if !status.success() {
-        bail!("`opencode auth import` exited with {status}");
+        bail!("`{import}` exited with {status}");
     }
     Ok(())
 }
 
 pub fn prepare_profile(account: &AccountConfig, paths: &XdgPaths) -> Result<ProfileEnvironment> {
-    let adapter = tayassu_providers::AdapterRegistry.adapter_for(account.provider);
+    let adapter = AdapterRegistry.adapter_for(account.provider);
     let profile = adapter.build_environment(account, &paths.profiles_dir);
     profile
         .prepare(&paths.home_dir)
@@ -216,25 +215,38 @@ fn apply_runtime_spawn_env(
     for (key, value) in paths.host_preservation_env() {
         cmd.env(key, value);
     }
-    if account.provider == ProviderKind::Agy
-        && !account.isolates_tools()
-        && env::var_os("GH_TOKEN").is_none_or(|v| v.is_empty())
-        && env::var_os("GITHUB_TOKEN").is_none_or(|v| v.is_empty())
-        && let Some(token) = query_host_gh_token(&paths.home_dir)
+    if !account.isolates_tools()
+        && let Some(token) = AdapterRegistry
+            .adapter_for(account.provider)
+            .auth_flow()
+            .and_then(AuthFlow::host_token)
+        && token
+            .unless_set
+            .iter()
+            .all(|name| env::var_os(name).is_none_or(|value| value.is_empty()))
+        && let Some(value) = query_host_token(token, &paths.home_dir)
     {
-        cmd.env("GH_TOKEN", token);
+        cmd.env(token.variable, value);
     }
     profile.apply_to_command(cmd);
 }
 
-fn query_host_gh_token(real_home: &Path) -> Option<String> {
-    let gh_bin =
-        HostDiscovery.resolve_executable("gh", real_home, env::var_os("PATH").as_deref())?;
-    let mut cmd = ProcessCommand::new(gh_bin);
-    cmd.args(["auth", "token"]);
+fn query_host_token(token: HostToken, real_home: &Path) -> Option<String> {
+    let program = HostDiscovery.resolve_executable(
+        token.program,
+        real_home,
+        env::var_os("PATH").as_deref(),
+    )?;
+    let mut cmd = ProcessCommand::new(program);
+    cmd.args(token.args);
     apply_real_host_env(&mut cmd, real_home);
-    let output =
-        run_bounded_output(&mut cmd, GH_TOKEN_QUERY_TIMEOUT, GH_TOKEN_MAX_BYTES, "gh").ok()?;
+    let output = run_bounded_output(
+        &mut cmd,
+        HOST_TOKEN_QUERY_TIMEOUT,
+        HOST_TOKEN_MAX_BYTES,
+        token.program,
+    )
+    .ok()?;
     if !output.status.success() {
         return None;
     }

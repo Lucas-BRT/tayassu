@@ -3120,3 +3120,182 @@ fn new_accounts_persist_allowlist_sharing_and_old_entries_stay_unchanged() {
     assert_eq!(warned.len(), 1, "{report}");
     assert!(warned[0].contains(" old "), "{report}");
 }
+
+/// Fake `agy` or `codex`: a usage probe succeeds while `signed-in` exists, and anything else
+/// exits with the status in `login-exit`.
+#[cfg(unix)]
+const LOGIN_CLI: &str = "#!/bin/sh\n\
+case \"$*\" in\n\
+  *usage*) [ -e '@ROOT@/signed-in' ] || exit 1; printf 'Gemini Models\\tWeekly Limit Remaining\\t43%%\\n' ;;\n\
+  *status*|app-server) exit 1 ;;\n\
+  *) exit \"$(cat '@ROOT@/login-exit')\" ;;\n\
+esac\n";
+
+/// The `agy` login stays open after signing in, so the user leaves it with `Ctrl-C`.
+#[cfg(unix)]
+#[test]
+fn an_interrupted_login_counts_only_for_agy_and_only_when_a_probe_confirms_it() {
+    /// Exit status of a login that was interrupted.
+    const INTERRUPTED: &str = "130";
+    /// Exit status of a login that failed on its own.
+    const FAILED: &str = "1";
+    let env = TestEnv::new();
+    let root = env.dir.path().display().to_string();
+    let cli = env.write_mock_script("cli.sh", &LOGIN_CLI.replace("@ROOT@", &root));
+    for provider in ["agy", "codex"] {
+        env.run_ok(&["add", provider, provider, "--no-login", "--binary", &cli]);
+    }
+    let signed_in = env.dir.path().join("signed-in");
+
+    for (provider, exit, confirmed, succeeds) in [
+        ("agy", INTERRUPTED, true, true),
+        ("agy", INTERRUPTED, false, false),
+        ("agy", FAILED, true, false),
+        ("codex", INTERRUPTED, true, false),
+    ] {
+        fs::write(env.dir.path().join("login-exit"), exit).expect("set login exit");
+        if confirmed {
+            fs::write(&signed_in, "").expect("sign in");
+        } else {
+            let _ = fs::remove_file(&signed_in);
+        }
+
+        let output = env.run_cli(&["login", provider]);
+
+        let case = format!("{provider} {exit} {confirmed}: {output:?}");
+        assert_eq!(output.status.success(), succeeds, "{case}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        // Only `agy` is probed after a failed login.
+        assert_eq!(
+            stdout.contains(&format!("{provider}: ")),
+            provider == "agy",
+            "{case}"
+        );
+        if !succeeds {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                stderr.contains(&format!("exited with status {exit}")),
+                "{case}"
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn opencode_without_an_account_runs_with_the_host_configuration() {
+    /// Exit status of the fake host `opencode`.
+    const HOST_EXIT_CODE: i32 = 5;
+    let env = TestEnv::new();
+    env.write_mock_script(
+        "opencode",
+        &format!("#!/bin/sh\necho \"host $HOME $*\"\nexit {HOST_EXIT_CODE}\n"),
+    );
+    let path = format!("{}:/usr/bin:/bin", env.dir.path().display());
+    let run = |args: &[&str]| {
+        env.command()
+            .env("PATH", &path)
+            .args(args)
+            .output()
+            .expect("run tayassu")
+    };
+
+    let preview = run(&["run", "opencode", "--dry-run"]);
+    assert_eq!(
+        String::from_utf8_lossy(&preview.stdout),
+        format!(
+            "selection: native OpenCode configuration\nexecutable: {}\n",
+            env.dir.path().join("opencode").display()
+        )
+    );
+    let launched = run(&["run", "opencode", "--", "--print"]);
+    assert_eq!(launched.status.code(), Some(HOST_EXIT_CODE), "{launched:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&launched.stdout),
+        format!("host {} --print\n", env.dir.path().join("home").display())
+    );
+    // Other providers need an account.
+    let other = run(&["run", "claude"]);
+    assert!(!other.status.success(), "{other:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn import_pipes_opencode_credentials_into_the_new_profile() {
+    let env = TestEnv::new();
+    let home = env.dir.path().join("home");
+    fs::create_dir_all(home.join(".local/bin")).expect("mkdir bin");
+    fs::create_dir_all(home.join(".local/share/opencode")).expect("mkdir data");
+    fs::write(home.join(".local/share/opencode/auth.json"), "{}").expect("host auth");
+    let cli = env.write_mock_script(
+        "home/.local/bin/opencode",
+        &format!(
+            "#!/bin/sh\ncase \"$*\" in\n  'auth export') [ \"$HOME\" = '{home}' ] && [ ! -e \"$HOME/broken\" ] && echo exported-credentials ;;\n  'auth import') cat > \"$XDG_DATA_HOME/imported\" ;;\nesac\n",
+            home = home.display()
+        ),
+    );
+    assert!(Path::new(&cli).is_file());
+
+    let imported = env.run_ok(&["import", "--provider", "opencode"]);
+
+    assert!(
+        imported.contains("  credentials: exported from host and imported\n"),
+        "{imported}"
+    );
+    let received = env
+        .dir
+        .path()
+        .join("data/tayassu/profiles/opencode/opencode-host/home/.local/share/imported");
+    assert_eq!(
+        fs::read_to_string(received).expect("imported credentials"),
+        "exported-credentials\n"
+    );
+
+    fs::write(home.join("broken"), "").expect("break export");
+    let failed = env.run_cli(&["import", "--provider", "opencode", "--refresh"]);
+    assert!(failed.status.success(), "{failed:?}");
+    assert!(!String::from_utf8_lossy(&failed.stdout).contains("credentials: exported"));
+    let stderr = String::from_utf8_lossy(&failed.stderr);
+    assert!(
+        stderr.contains("opencode credential transfer failed"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("`opencode auth export` exited with"),
+        "{stderr}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn required_quota_passes_agy_the_model_of_the_measured_family() {
+    let env = TestEnv::new();
+    let root = env.dir.path().display().to_string();
+    let cli = env.write_mock_script(
+        "agy.sh",
+        &format!(
+            "#!/bin/sh\ncase \"$*\" in\n  *usage*) printf '%s Models\\tWeekly Limit Remaining\\t43%%\\n' \"$(cat '{root}/family')\" ;;\n  *) echo \"agent $*\" ;;\nesac\n"
+        ),
+    );
+    env.run_ok(&["add", "agy", "work", "--no-login", "--binary", &cli]);
+
+    for (family, model) in [
+        ("Gemini", "gemini-4-carbon-medium"),
+        ("Claude", "claude-sonnet-5-5-medium"),
+    ] {
+        fs::write(env.dir.path().join("family"), family).expect("set family");
+
+        let launched = env.run_ok(&["run", "agy", "--require-quota", "--", "-p", "hi"]);
+
+        assert!(
+            launched.contains(&format!("agent --model {model} -p hi\n")),
+            "{launched}"
+        );
+        let conflict = env.run_cli(&["run", "agy", "--require-quota", "--", "-m", "other"]);
+        assert!(!conflict.status.success(), "{conflict:?}");
+        assert!(
+            String::from_utf8_lossy(&conflict.stderr).contains("an explicit agent model conflicts"),
+            "{conflict:?}"
+        );
+    }
+}

@@ -6,8 +6,8 @@ use anyhow::Result;
 use clap::Args;
 use clap_complete::ArgValueCandidates;
 use std::io::Write;
-use tayassu_core::{AccountConfig, AccountId, ProviderKind};
-use tayassu_providers::AdapterRegistry;
+use tayassu_core::{AccountConfig, AccountId};
+use tayassu_providers::{AdapterRegistry, AuthFlow};
 
 /// Exit status emitted when an interactive child exits via `Ctrl-C` (`SIGINT`).
 const SIGINT_EXIT_STATUS: &str = "exited with status 130";
@@ -37,7 +37,10 @@ impl Login {
         let args = adapter.login_args();
         let login_result = spawn_interactive(account, &executable, &env_profile, &app.paths, &args);
         if let Err(login_err) = login_result {
-            if account.provider != ProviderKind::Agy {
+            let left_by_interrupting = adapter
+                .auth_flow()
+                .is_some_and(AuthFlow::login_is_left_by_interrupting);
+            if !left_by_interrupting {
                 return Err(login_err);
             }
             let probe_ok = probe_accounts(
