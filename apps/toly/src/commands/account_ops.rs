@@ -22,22 +22,33 @@ pub struct Edit {
 
 impl Execute for Edit {
     fn execute(self, app: &mut App, out: &mut dyn Write) -> Result<()> {
-        app.with_current_config(|locked| {
-            let account = locked
-                .config
-                .find_account_mut(&self.id)
-                .with_context(|| format!("account '{}' not found", self.id))?;
-            if let Some(label) = self.label {
-                account.label = label;
-            }
-            if let Some(priority) = self.priority {
-                account.priority = priority;
-            }
-            locked.save_config()?;
-            writeln!(out, "Updated account '{}'", self.id)?;
-            Ok(())
-        })
+        edit(app, &self.id, self.label, self.priority, out)
     }
+}
+
+/// Changes the values given for `id` and saves the configuration.
+pub(crate) fn edit(
+    app: &mut App,
+    id: &AccountId,
+    label: Option<String>,
+    priority: Option<u8>,
+    out: &mut dyn Write,
+) -> Result<()> {
+    app.with_current_config(|locked| {
+        let account = locked
+            .config
+            .find_account_mut(id)
+            .with_context(|| format!("account '{id}' not found"))?;
+        if let Some(label) = label {
+            account.label = label;
+        }
+        if let Some(priority) = priority {
+            account.priority = priority;
+        }
+        locked.save_config()?;
+        writeln!(out, "Updated account '{id}'")?;
+        Ok(())
+    })
 }
 
 /// Include an account in automatic routing.

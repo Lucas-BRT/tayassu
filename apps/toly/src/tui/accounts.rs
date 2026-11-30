@@ -1,6 +1,7 @@
 //! The accounts screens: the list, one account in detail and the progress of a probe.
 
 mod detail;
+mod edit;
 mod list;
 mod progress;
 #[cfg(test)]
@@ -13,6 +14,7 @@ use crossterm::event::{KeyCode, KeyModifiers};
 use std::cell::Cell;
 use toly_core::{AccountConfig, AccountId, AccountStatus, ModelBucket, ProviderKind, StatusLookup};
 
+pub(super) use edit::AccountChange;
 pub(super) use view::AccountsFrame;
 
 /// Most quota or model lines shown at once in the detail of an account.
@@ -171,6 +173,7 @@ pub(super) enum AccountsEffect {
     /// Sign the account in.
     Login(AccountId),
     SetEnabled(AccountId, bool),
+    Edit(AccountChange),
 }
 
 /// The accounts and what is known about them at one instant.
@@ -215,6 +218,8 @@ pub(super) struct AccountsState {
     show_models: bool,
     scope_index: usize,
     help: bool,
+    /// The open edit of the account in detail.
+    edit: Option<edit::EditForm>,
     /// Answer to the last choice.
     notice: Option<String>,
 }
@@ -224,6 +229,7 @@ impl AccountsState {
     pub(super) fn open(&mut self, account: Option<AccountId>) {
         self.progress = false;
         self.help = false;
+        self.edit = None;
         self.notice = None;
         if let Some(account) = account {
             self.open_detail(account);
@@ -343,13 +349,38 @@ impl AccountsState {
             Some(DetailAction::Login) => return AccountsEffect::Login(account.id.clone()),
             Some(DetailAction::Toggle) => return Self::toggle(account),
             Some(DetailAction::Edit) => {
-                format!("toly edit {} --label <label> --priority <n>", account.id)
+                self.start_edit(account);
+                return AccountsEffect::None;
             }
             Some(DetailAction::Remove) => format!("toly rm {}", account.id),
             None => return AccountsEffect::None,
         };
         self.notice = Some(format!("Not in the interface yet. Run: {command}"));
         AccountsEffect::None
+    }
+
+    fn start_edit(&mut self, account: &AccountConfig) {
+        self.notice = None;
+        self.edit = Some(edit::EditForm::new(account));
+    }
+
+    /// A key typed into the open form, which every key is while it is open.
+    fn handle_edit_key(&mut self, code: KeyCode) -> AccountsEffect {
+        let Some(form) = &mut self.edit else {
+            return AccountsEffect::None;
+        };
+        let effect = match form.handle_key(code) {
+            edit::Edited::Open => return AccountsEffect::None,
+            edit::Edited::Refused(why) => {
+                self.notice = Some(why.to_owned());
+                return AccountsEffect::None;
+            }
+            edit::Edited::Cancelled => AccountsEffect::None,
+            edit::Edited::Saved(change) => AccountsEffect::Edit(change),
+        };
+        self.edit = None;
+        self.notice = None;
+        effect
     }
 
     /// Shows the progress of a probe over the current screen.
@@ -376,6 +407,9 @@ impl AccountsState {
             } else {
                 AccountsEffect::None
             };
+        }
+        if self.edit.is_some() {
+            return self.handle_edit_key(code);
         }
         let closes = matches!(code, KeyCode::Char('q') | KeyCode::Esc);
         if self.help {
@@ -411,6 +445,11 @@ impl AccountsState {
                     }
                     self.notice = None;
                     self.open_detail(account.id.clone());
+                }
+            }
+            KeyCode::Char('e') if self.detail.is_some() => {
+                if let Some(account) = current {
+                    self.start_edit(account);
                 }
             }
             _ if self.detail.is_some() => self.handle_detail_key(code),

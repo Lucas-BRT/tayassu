@@ -395,6 +395,10 @@ toly edit claude-work --label "Work" --priority 5
 `toly run claude-work` still starts a disabled account, because naming it
 overrides routing.
 
+**Unreleased:** in the dashboard, open an account and press `e` to edit its label
+and priority there. `tab` changes field, `enter` saves and `esc` discards. It
+changes the same configuration as `toly edit`.
+
 ### Removing an account
 
 > **Warning:** `--purge` permanently deletes the account's profile directory,

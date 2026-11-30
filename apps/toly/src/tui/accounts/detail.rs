@@ -1,5 +1,6 @@
 //! One account: how it is set up, what it shares, its quota and what can be done.
 
+use super::edit::{EditForm, Field};
 use super::view::AccountsFrame;
 use super::{DetailAction, QUOTA_PAGE_SIZE};
 use crate::tui::quota::{model_scopes, quota_view_lines, span};
@@ -11,6 +12,8 @@ use toly_core::{AccountConfig, ProviderKind};
 
 /// Columns of the values after the names of the sharing lines.
 const VALUE_WIDTH: usize = 64;
+/// Columns of an edit field line that its value cannot use.
+const FIELD_MARGIN: usize = 16;
 /// Most active cooldowns listed.
 const MAX_COOLDOWNS: usize = 2;
 
@@ -204,6 +207,49 @@ impl AccountsFrame<'_> {
                 }
             })
             .collect()
+    }
+
+    /// The open edit, in place of the detail.
+    pub(super) fn render_edit(
+        &self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        account: &AccountConfig,
+        form: &EditForm,
+    ) {
+        let width = usize::from(area.width).saturating_sub(FIELD_MARGIN);
+        let field = |name: &str, value: &str, field: Field| {
+            let typing = form.field == field;
+            // The end of a long value, where the typing happens, stays in view.
+            let skipped = value.chars().count().saturating_sub(width);
+            let shown: String = value.chars().skip(skipped).collect();
+            let cursor = if typing { "_" } else { "" };
+            let line = Line::raw(format!("{name:<10}[{shown}{cursor}]"));
+            if typing {
+                line.style(self.theme.selected())
+            } else {
+                line
+            }
+        };
+        let mut lines = vec![
+            Line::styled(
+                format!("{} ({})", account.id, account.provider),
+                self.theme.heading(),
+            ),
+            Line::raw(""),
+            field("label", &form.label, Field::Label),
+            field("priority", &form.priority, Field::Priority),
+            Line::styled("A lower priority is preferred first.", self.theme.muted()),
+            Line::raw(""),
+        ];
+        lines.extend(sharing_lines(account).into_iter().map(Line::raw));
+        let padded = Rect::new(
+            area.x + 2,
+            area.y,
+            area.width.saturating_sub(3),
+            area.height,
+        );
+        frame.render_widget(Paragraph::new(lines), padded);
     }
 
     pub(super) fn render_detail(&self, frame: &mut Frame<'_>, area: Rect, account: &AccountConfig) {
