@@ -31,6 +31,7 @@ label = "Student plan"
 enabled = false
 shared_home_links = [".config/example-tool"]
 mirror_home = false
+sharing = "allowlist"
 ```
 
 ### Top-level keys
@@ -53,7 +54,8 @@ mirror_home = false
 | `priority` | `50` | Lower is preferred. |
 | `enabled` | `true` | Whether automatic routing may use the account. |
 | `binary_override` | none | Executable name or path to run instead of the provider's command. |
-| `mirror_home` | `true` | For `agy`, `opencode` and `custom`: [link your home directory into the profile](safety.md#what-is-shared). |
+| `sharing` | none | **Unreleased.** `"allowlist"` shares only [the listed entries](safety.md#what-is-shared) and keeps the login in the profile. `add` and `import` set it. Without it, the account behaves as an [older account](safety.md#older-accounts). Include it in entries you write by hand. |
+| `mirror_home` | `true` | For `agy`, `opencode` and `custom` accounts without `sharing`: [link your home directory into the profile](safety.md#older-accounts). Ignored with `sharing = "allowlist"`; new accounts store `false`. |
 | `shared_home_links` | `[]` | For `agy`, `opencode` and `custom`: extra paths, relative to your home, to link into the profile. They are added to the built-in ones. |
 | `opencode_copilot_account` | none | [Link an OpenCode account to a Copilot account](advanced.md#opencode-specifics). |
 | `connected_at` | set by `add` and `import` | **Unreleased:** when the account was registered. Accounts are ordered by it and the first one is the main one. Accounts without it come first, in file order. |

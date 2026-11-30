@@ -2988,3 +2988,111 @@ fn add_records_the_connection_and_later_commands_keep_it() {
 
     assert_eq!(record("third"), third);
 }
+
+/// Fake CLI keeping its login under `HOME`: stores `LOGIN_AS` when set, else prints it.
+#[cfg(unix)]
+const HOME_LOGIN_CLI: &str = "#!/bin/sh\n\
+if [ -n \"$LOGIN_AS\" ]; then mkdir -p \"$HOME/.fakecli\" && echo \"$LOGIN_AS\" > \"$HOME/.fakecli/token\"\n\
+else cat \"$HOME/.fakecli/token\" 2>/dev/null || echo none; fi\n";
+
+#[cfg(unix)]
+#[test]
+fn new_custom_accounts_keep_logins_apart_from_each_other_and_the_host() {
+    let env = TestEnv::new();
+    let cli = env.write_mock_script("fakecli", HOME_LOGIN_CLI);
+    let host_token = env.dir.path().join("home/.fakecli/token");
+    fs::create_dir_all(host_token.parent().expect("parent")).expect("mkdir");
+    fs::write(&host_token, "host\n").expect("host login");
+    for id in ["a", "b"] {
+        let added = env.run_ok(&["add", "custom", id, "--no-login", "--binary", &cli]);
+        assert!(added.contains("note: tayassu does not know"), "{added}");
+    }
+    assert!(env.run_ok(&["run", "a"]).contains("none"));
+
+    let login = env
+        .command()
+        .env("LOGIN_AS", "first")
+        .args(["login", "a"])
+        .output()
+        .expect("login");
+    assert!(login.status.success(), "{login:?}");
+
+    assert!(env.run_ok(&["run", "a"]).contains("first"));
+    assert!(env.run_ok(&["run", "b"]).contains("none"));
+    assert_eq!(fs::read_to_string(host_token).expect("host"), "host\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn share_flag_links_declared_paths_only_where_home_is_replaced() {
+    let env = TestEnv::new();
+    let cli = env.write_mock_script("fakecli", HOME_LOGIN_CLI);
+    fs::create_dir_all(env.dir.path().join("home/.fakecli")).expect("mkdir");
+    fs::write(env.dir.path().join("home/.fakecli/token"), "host\n").expect("host login");
+
+    env.run_ok(&[
+        "add",
+        "custom",
+        "shared",
+        "--no-login",
+        "--binary",
+        &cli,
+        "--share",
+        ".fakecli",
+    ]);
+    assert!(env.run_ok(&["run", "shared"]).contains("host"));
+
+    let native = env.run_cli(&["add", "claude", "c", "--no-login", "--share", ".x"]);
+    assert!(!native.status.success());
+    let exposing = env.run_cli(&[
+        "add",
+        "opencode",
+        "o",
+        "--no-login",
+        "--share",
+        ".local/share",
+    ]);
+    assert!(!exposing.status.success());
+    let error = String::from_utf8_lossy(&exposing.stderr);
+    assert!(error.contains("would expose a login"), "{error}");
+    assert!(!env.run_ok(&["ls"]).contains("opencode"));
+}
+
+#[test]
+fn new_accounts_persist_allowlist_sharing_and_old_entries_stay_unchanged() {
+    let env = TestEnv::new();
+    let config_dir = env.dir.path().join("config/tayassu");
+    fs::create_dir_all(&config_dir).expect("mkdir");
+    fs::write(
+        config_dir.join("config.toml"),
+        "[[accounts]]\nid = \"old\"\nprovider = \"custom\"\nlabel = \"Old\"\n",
+    )
+    .expect("old config");
+
+    env.run_ok(&["add", "claude", "fresh", "--no-login"]);
+
+    let saved = fs::read_to_string(config_dir.join("config.toml")).expect("saved");
+    let accounts: Vec<&str> = saved.split("[[accounts]]").skip(1).collect();
+    let entry = |id: &str| {
+        *accounts
+            .iter()
+            .find(|entry| entry.contains(&format!("id = \"{id}\"")))
+            .expect("entry")
+    };
+    assert!(!entry("old").contains("sharing"), "{saved}");
+    assert!(entry("old").contains("mirror_home = true"), "{saved}");
+    assert!(
+        entry("fresh").contains("sharing = \"allowlist\""),
+        "{saved}"
+    );
+    assert!(entry("fresh").contains("mirror_home = false"), "{saved}");
+
+    let report = env.run_cli(&["doctor"]);
+    let report = String::from_utf8_lossy(&report.stdout);
+    let warned: Vec<&str> = report
+        .lines()
+        .filter(|line| line.contains("created without `sharing"))
+        .collect();
+    assert_eq!(warned.len(), 1, "{report}");
+    assert!(warned[0].contains(" old "), "{report}");
+}

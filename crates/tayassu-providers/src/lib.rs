@@ -8,8 +8,8 @@ pub mod mirror;
 mod quota_snapshot;
 
 pub use adapter::{
-    AGY_PROBE_TIMEOUT_SECS, AdapterRegistry, AgyAdapter, CLAUDE_CONFIG_DIR_ENV, CODEX_HOME_ENV,
-    COPILOT_HOME_ENV, ClaudeAdapter, CodexAdapter, CopilotAdapter, CustomAdapter,
+    AGY_PROBE_TIMEOUT_SECS, AdapterRegistry, AgyAdapter, AllowlistSpec, CLAUDE_CONFIG_DIR_ENV,
+    CODEX_HOME_ENV, COPILOT_HOME_ENV, ClaudeAdapter, CodexAdapter, CopilotAdapter, CustomAdapter,
     HostMigrationSpec, OpencodeAdapter, ProbeCommand, ProbeOutput, ProviderAdapter, ProviderSpec,
 };
 pub use error::ProviderError;
@@ -348,8 +348,12 @@ Claude and GPT models\tFive Hour Limit Remaining\t0%\t2026-11-27T00:38:57Z
         );
         let copilot_adapter = registry.adapter_for(ProviderKind::Copilot);
         let copilot_env = copilot_adapter.build_environment(&copilot, profiles_root.path());
-        assert_eq!(copilot_env.env_vars.len(), 1);
-        assert_eq!(copilot_env.env_vars[0].0, COPILOT_HOME_ENV);
+        let copilot_keys: Vec<&str> = copilot_env
+            .env_vars
+            .iter()
+            .map(|(key, _)| key.as_str())
+            .collect();
+        assert_eq!(copilot_keys, vec![COPILOT_HOME_ENV, "GH_CONFIG_DIR"]);
         assert_eq!(copilot_adapter.login_args(), vec!["login"]);
 
         let opencode = AccountConfig::new(

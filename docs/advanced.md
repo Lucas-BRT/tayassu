@@ -367,14 +367,24 @@ tayassu run custom my-agent
 A custom account runs with its own `HOME`, but tayassu does not know where your
 tool keeps its login.
 
-> **Warning:** by default the rest of your real home is
-> [linked into the profile](safety.md#what-is-shared). If the tool already keeps
-> its login or state under your home, **every custom account shares it**. To keep
-> accounts apart, add `mirror_home = false` to each such account in
-> `config.toml` right after `add`, before you log in. tayassu removes the links it
-> created the next time it prepares the profile. A tool that keeps its login
-> elsewhere, such as the system keyring or a fixed path outside `HOME`, is not
-> separated at all.
+**Unreleased:** a new custom account gets only
+[the tooling list](safety.md#what-is-shared) from your home, so a login that the
+tool keeps under `HOME` stays in the account's profile. Log in once per account.
+If the tool needs more from your home, declare it, one path per flag:
+
+```bash
+tayassu add custom my-agent --binary /opt/my-agent/bin/my-agent \
+  --share .config/my-agent/rules --share .my-agent/skills
+```
+
+The paths are relative to your home. **Do not share the path where the tool keeps
+its login**, or a directory that contains it. A login in the system keyring, at a
+fixed path outside `HOME`, in an environment variable or under a shared path is
+[not separated](safety.md#what-is-not-separated).
+
+> **Warning:** in 0.6.0 and 0.6.1, and in accounts created with them, your real
+> home is linked into the profile, so **custom accounts can share one login**.
+> See [older accounts](safety.md#older-accounts).
 
 tayassu also has no other knowledge of the tool:
 
