@@ -1,8 +1,9 @@
 use crate::agents::AgentRoute;
 use crate::app::{App, Execute};
-use crate::commands::account_ops;
 use crate::commands::login::Login;
+use crate::commands::{account_ops, rm};
 use crate::decision::RunPlan;
+use crate::folder_size;
 use crate::observer::RunObserver;
 use crate::probing::probe_accounts;
 use crate::routing::RunRequest;
@@ -79,6 +80,16 @@ impl tui::Host for DashHost<'_> {
         account_ops::edit(self.app, account, label, priority, &mut io::sink())
     }
 
+    fn profile_size(&self, account: &AccountId) -> Option<tui::FolderSize> {
+        let account = self.app.account(account).ok()?;
+        let (bytes, partial) = folder_size::measure(&self.profile_dir(account));
+        Some(tui::FolderSize { bytes, partial })
+    }
+
+    fn remove_account(&mut self, account: &AccountId, purge: bool) -> Result<()> {
+        rm::remove(self.app, account, purge, &mut io::sink())
+    }
+
     fn plan(&self, request: &RunRequest, state: &RuntimeState) -> Result<RunPlan> {
         self.app
             .plan_run(request, self.project.as_ref(), &self.cwd, state)
@@ -116,14 +127,18 @@ impl tui::Host for DashHost<'_> {
     }
 
     fn profile_of(&self, account: &AccountConfig) -> String {
-        let environment = AdapterRegistry
-            .adapter_for(account.provider)
-            .build_environment(account, &self.app.paths.profiles_dir);
-        from_home(self.app, &environment.profile_dir)
+        from_home(self.app, &self.profile_dir(account))
     }
 }
 
 impl DashHost<'_> {
+    fn profile_dir(&self, account: &AccountConfig) -> PathBuf {
+        AdapterRegistry
+            .adapter_for(account.provider)
+            .build_environment(account, &self.app.paths.profiles_dir)
+            .profile_dir
+    }
+
     fn reload_state(&mut self) -> Result<()> {
         let file = &self.app.paths.state_file;
         self.app.state = RuntimeState::load(file)

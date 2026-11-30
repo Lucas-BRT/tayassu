@@ -91,6 +91,13 @@ impl AccountsFrame<'_> {
         } else if let Some((account, form)) = detail.zip(self.state.edit.as_ref()) {
             self.render_edit(frame, body, account, form);
             &[("tab", "next field"), ("enter", "save"), ("esc", "cancel")]
+        } else if let Some((account, form)) = detail.zip(self.state.removal.as_ref()) {
+            self.render_removal(frame, body, account, form);
+            if form.typed.is_some() {
+                &[("enter", "delete"), ("esc", "back")]
+            } else {
+                &[("j/k", "choose"), ("enter", "select"), ("esc", "cancel")]
+            }
         } else if let Some(account) = detail {
             self.render_detail(frame, body, account);
             &[

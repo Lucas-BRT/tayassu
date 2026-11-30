@@ -1,6 +1,7 @@
 //! One account: how it is set up, what it shares, its quota and what can be done.
 
 use super::edit::{EditForm, Field};
+use super::remove::{Choice, FolderSize, RemoveForm};
 use super::view::AccountsFrame;
 use super::{DetailAction, QUOTA_PAGE_SIZE};
 use crate::tui::quota::{model_scopes, quota_view_lines, span};
@@ -14,6 +15,8 @@ use toly_core::{AccountConfig, ProviderKind};
 const VALUE_WIDTH: usize = 64;
 /// Columns of an edit field line that its value cannot use.
 const FIELD_MARGIN: usize = 16;
+/// Bytes of one size unit in the next one.
+const BYTES_PER_STEP: u64 = 1024;
 /// Most active cooldowns listed.
 const MAX_COOLDOWNS: usize = 2;
 
@@ -37,6 +40,25 @@ fn listed(name: &str, items: &[String]) -> Vec<String> {
             format!("{name:<9}{value}")
         })
         .collect()
+}
+
+/// A folder size in the largest unit that keeps it at least 1.
+fn size_text(size: FolderSize) -> String {
+    let least = if size.partial { "at least " } else { "" };
+    let (mut whole, mut tenths, mut unit) = (size.bytes, 0, "B");
+    for next in ["KiB", "MiB", "GiB", "TiB"] {
+        if whole < BYTES_PER_STEP {
+            break;
+        }
+        tenths = whole % BYTES_PER_STEP * 10 / BYTES_PER_STEP;
+        whole /= BYTES_PER_STEP;
+        unit = next;
+    }
+    if unit == "B" {
+        format!("{least}{whole} B")
+    } else {
+        format!("{least}{whole}.{tenths} {unit}")
+    }
 }
 
 /// What the profile of `account` takes from the real home, in words.
@@ -250,6 +272,63 @@ impl AccountsFrame<'_> {
             area.height,
         );
         frame.render_widget(Paragraph::new(lines), padded);
+    }
+
+    /// The removal question, in place of the detail.
+    pub(super) fn render_removal(
+        &self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        account: &AccountConfig,
+        form: &RemoveForm,
+    ) {
+        let size = form
+            .size
+            .map_or_else(|| "measuring...".to_owned(), size_text);
+        let mut lines = vec![
+            Line::styled(
+                format!("Remove account: {} ({})", account.id, account.provider),
+                self.theme.heading(),
+            ),
+            Line::raw(""),
+            Line::raw(format!("profile  {}", (self.profile)(account))),
+            Line::raw(format!("size     {size}")),
+            Line::raw(""),
+        ];
+        if let Some(typed) = &form.typed {
+            lines.extend([
+                Line::styled(
+                    "Deleting the folder cannot be undone. It holds this account's login",
+                    self.theme.danger(),
+                ),
+                Line::styled(
+                    "and whatever else was saved only there. Links in it are removed,",
+                    self.theme.danger(),
+                ),
+                Line::styled("not what they point to.", self.theme.danger()),
+                Line::raw(""),
+                Line::raw(format!("Type {} to delete it:", account.id)),
+                Line::raw(format!("[{typed}_]")).style(self.theme.selected()),
+            ]);
+        } else {
+            lines.extend(Choice::ALL.iter().enumerate().map(|(index, choice)| {
+                let selected = index == form.choice;
+                let marker = if selected { "> " } else { "  " };
+                let line = Line::raw(format!("{marker}{}", choice.label()));
+                if selected {
+                    line.style(self.theme.selected())
+                } else {
+                    line
+                }
+            }));
+        }
+        let padded = Rect::new(
+            area.x + 2,
+            area.y,
+            area.width.saturating_sub(3),
+            area.height,
+        );
+        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), padded);
     }
 
     pub(super) fn render_detail(&self, frame: &mut Frame<'_>, area: Rect, account: &AccountConfig) {

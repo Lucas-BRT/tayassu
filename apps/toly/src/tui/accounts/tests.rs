@@ -391,13 +391,6 @@ fn manual_cooldown_clearing_is_gone_and_later_actions_name_their_command() {
             .expect("notice")
             .contains("toly add")
     );
-    world.press(&mut state, KeyCode::Enter);
-    world.press(&mut state, KeyCode::Up);
-    world.press(&mut state, KeyCode::Enter);
-    assert_eq!(
-        state.notice.as_deref(),
-        Some("Not in the interface yet. Run: toly rm alpha")
-    );
 }
 
 #[test]
@@ -584,4 +577,95 @@ fn saving_without_a_change_does_nothing_and_a_long_label_keeps_its_end_in_view()
         AccountsEffect::None
     );
     assert!(state.edit.is_none());
+}
+
+/// Opens the removal question of the first account.
+fn removing(world: &World) -> AccountsState {
+    let mut state = AccountsState::default();
+    world.press(&mut state, KeyCode::Enter);
+    world.press(&mut state, KeyCode::Up);
+    assert_eq!(
+        world.press(&mut state, KeyCode::Enter),
+        AccountsEffect::MeasureProfile("alpha".parse().expect("id"))
+    );
+    state
+}
+
+fn removal(purge: bool) -> AccountsEffect {
+    AccountsEffect::Remove(Removal {
+        account: "alpha".parse().expect("id"),
+        purge,
+    })
+}
+
+#[test]
+fn removal_starts_on_cancel_and_the_profile_can_be_kept() {
+    let world = ready_and_logged_out();
+    let mut state = removing(&world);
+    assert_eq!(
+        world.press(&mut state, KeyCode::Enter),
+        AccountsEffect::None
+    );
+    assert!(state.removal.is_none() && state.detail.is_some());
+
+    let mut state = removing(&world);
+    world.press(&mut state, KeyCode::Down);
+    assert_eq!(world.press(&mut state, KeyCode::Enter), removal(false));
+}
+
+#[test]
+fn deleting_the_profile_takes_typing_the_account_name() {
+    let world = ready_and_logged_out();
+    let mut state = removing(&world);
+    state.set_profile_size(
+        &"alpha".parse().expect("id"),
+        FolderSize {
+            bytes: 1_572_864,
+            partial: true,
+        },
+    );
+    let screen = world.screen(&state, None);
+    assert!(screen.contains("at least 1.5 MiB"), "{screen}");
+    assert!(screen.contains("~/profiles/alpha"), "{screen}");
+    world.press(&mut state, KeyCode::Up);
+    assert_eq!(
+        world.press(&mut state, KeyCode::Enter),
+        AccountsEffect::None
+    );
+    assert!(world.screen(&state, None).contains("cannot be undone"));
+
+    // Keys that move or leave elsewhere are part of the name here.
+    typed(&world, &mut state, "alphq");
+    assert_eq!(
+        world.press(&mut state, KeyCode::Enter),
+        AccountsEffect::None
+    );
+    assert!(
+        state
+            .notice
+            .as_deref()
+            .expect("why")
+            .contains("Nothing was removed")
+    );
+    world.press(&mut state, KeyCode::Backspace);
+    typed(&world, &mut state, "a");
+    assert_eq!(world.press(&mut state, KeyCode::Enter), removal(true));
+    assert!(state.removal.is_none());
+}
+
+#[test]
+fn escape_leaves_the_name_for_the_choices_and_then_the_question() {
+    let world = ready_and_logged_out();
+    let mut state = removing(&world);
+    world.press(&mut state, KeyCode::Up);
+    world.press(&mut state, KeyCode::Enter);
+    world.press(&mut state, KeyCode::Esc);
+    assert!(
+        state
+            .removal
+            .as_ref()
+            .is_some_and(|form| form.typed.is_none())
+    );
+    world.press(&mut state, KeyCode::Esc);
+    assert!(state.removal.is_none() && state.detail.is_some());
 }

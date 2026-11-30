@@ -1,7 +1,9 @@
 //! The `toly dash` event loop.
 
 use super::EVENT_POLL_MS;
-use super::accounts::{AccountChange, AccountsData, AccountsEffect, AccountsFrame, AccountsState};
+use super::accounts::{
+    AccountChange, AccountsData, AccountsEffect, AccountsFrame, AccountsState, FolderSize, Removal,
+};
 use super::home::{HomeData, HomeEffect, HomeFrame, HomeModel, HomeState, OptionsStart};
 use super::launch::flow::{Handoff, Look, run_session, take_back};
 use super::launch::view::SummaryFrame;
@@ -92,6 +94,16 @@ pub(crate) trait Host {
         label: Option<String>,
         priority: Option<u8>,
     ) -> Result<()>;
+
+    /// What the profile folder of `account` holds; `None` for an unknown account.
+    fn profile_size(&self, account: &AccountId) -> Option<FolderSize>;
+
+    /// Removes an account, deleting its profile folder too with `purge`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if it cannot be removed, such as while a session of it runs.
+    fn remove_account(&mut self, account: &AccountId, purge: bool) -> Result<()>;
 
     /// Where the profile of `account` is.
     fn profile_of(&self, account: &AccountConfig) -> String;
@@ -272,6 +284,8 @@ enum Step {
     Probe,
     SetEnabled(AccountId, bool),
     Edit(AccountChange),
+    MeasureProfile(AccountId),
+    Remove(Removal),
     Quit,
     /// Run an agent: what it is called and what is asked.
     Launch(Box<(String, RunRequest)>),
@@ -632,6 +646,8 @@ impl Interface {
                 AccountsEffect::Run(id) => run_on(id, shown.data.accounts),
                 AccountsEffect::SetEnabled(account, enabled) => Step::SetEnabled(account, enabled),
                 AccountsEffect::Edit(change) => Step::Edit(change),
+                AccountsEffect::MeasureProfile(account) => Step::MeasureProfile(account),
+                AccountsEffect::Remove(removal) => Step::Remove(removal),
             },
             Screen::Options | Screen::DryRun => self.on_options_key(code, modifiers, shown),
             Screen::Summary => self.on_summary_key(code, modifiers),
@@ -711,6 +727,28 @@ impl Interface {
                 Ok(()) => format!("Disabled account '{account}'"),
                 Err(error) => format!("Could not save: {error:#}"),
             });
+    }
+
+    fn measure_profile(&mut self, host: &impl Host, account: &AccountId) {
+        if let Some(size) = host.profile_size(account) {
+            self.accounts.set_profile_size(account, size);
+        }
+    }
+
+    fn remove(&mut self, host: &mut impl Host, removal: &Removal) {
+        let account = &removal.account;
+        let result = host.remove_account(account, removal.purge);
+        // A failed deletion of the folder comes after the account is already gone.
+        if !host.accounts().iter().any(|known| &known.id == account) {
+            self.accounts.removed();
+        }
+        self.accounts.set_notice(match result {
+            Ok(()) if removal.purge => {
+                format!("Removed account '{account}' and deleted its profile folder")
+            }
+            Ok(()) => format!("Removed account '{account}', its profile folder is kept"),
+            Err(error) => format!("Could not remove: {error:#}"),
+        });
     }
 
     fn edit(&mut self, host: &mut impl Host, change: AccountChange) {
@@ -831,6 +869,8 @@ pub(crate) fn run(
             }
             Step::SetEnabled(account, enabled) => interface.set_enabled(host, &account, enabled),
             Step::Edit(change) => interface.edit(host, change),
+            Step::MeasureProfile(account) => interface.measure_profile(host, &account),
+            Step::Remove(removal) => interface.remove(host, &removal),
         }
     }
 
@@ -880,6 +920,12 @@ mod tests {
             unimplemented!()
         }
         fn edit_account(&mut self, _: &AccountId, _: Option<String>, _: Option<u8>) -> Result<()> {
+            unimplemented!()
+        }
+        fn profile_size(&self, _: &AccountId) -> Option<FolderSize> {
+            unimplemented!()
+        }
+        fn remove_account(&mut self, _: &AccountId, _: bool) -> Result<()> {
             unimplemented!()
         }
         fn profile_of(&self, _: &AccountConfig) -> String {
