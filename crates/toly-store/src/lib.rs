@@ -311,7 +311,7 @@ mod metric_tests {
 
         status.metrics.push(Metric {
             scope: MetricScope::Account,
-            period: MetricPeriod::Month,
+            period: Some(MetricPeriod::Month),
             reading: MetricReading::Spend {
                 used: Money {
                     minor: 250,
@@ -321,6 +321,15 @@ mod metric_tests {
                 limit: None,
             },
             role: MetricRole::Reserve { usable: true },
+        });
+        status.metrics.push(Metric {
+            scope: MetricScope::Account,
+            period: None,
+            reading: MetricReading::Credits {
+                balance: Some("12.5".to_owned()),
+                unlimited: false,
+            },
+            role: MetricRole::Reserve { usable: false },
         });
         let saved = serde_json::to_string(&status).expect("json");
 

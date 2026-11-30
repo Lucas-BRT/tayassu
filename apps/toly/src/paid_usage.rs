@@ -6,7 +6,7 @@ use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifier
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 use std::io::{self, IsTerminal, Write};
 use std::time::Duration;
-use toly_core::{AccountId, PaidUsageOffer, format_countdown};
+use toly_core::{AccountId, MetricReading, PaidUsageOffer, format_countdown};
 
 /// Longest answer kept; anything longer is not a yes anyway.
 const MAX_ANSWER: usize = 8;
@@ -23,17 +23,13 @@ impl PaidQuestion {
         let reset = self.offer.resets_at.map_or_else(String::new, |reset| {
             format!(" (back in {})", format_countdown(reset - Utc::now()))
         });
-        let limit = self
-            .offer
-            .limit
-            .as_ref()
-            .map_or_else(String::new, |limit| format!(" of {limit}"));
         format!(
             "toly: the plan limit of '{}' is used up{reset}.\n\
              toly: it can go on with paid usage, which costs money. At the last probe, \
-             {}{limit} was spent this month. toly cannot cap what the session spends.\n\
+             {}. toly cannot cap what the session spends.\n\
              toly: use paid usage? Type y and press Enter [y/N] ",
-            self.account, self.offer.spent
+            self.account,
+            reserve_summary(&self.offer.reading)
         )
     }
 
@@ -54,6 +50,27 @@ impl PaidQuestion {
         disable_raw_mode().context("failed to restore the terminal")?;
         writeln!(out)?;
         answer
+    }
+}
+
+/// What the reserve read, as the middle of a sentence.
+fn reserve_summary(reading: &MetricReading) -> String {
+    match reading {
+        MetricReading::Spend { used, limit } => {
+            let limit = limit
+                .as_ref()
+                .map_or_else(String::new, |limit| format!(" of {limit}"));
+            format!("{used}{limit} was spent this month")
+        }
+        MetricReading::Credits {
+            unlimited: true, ..
+        } => "its credits had no limit".to_owned(),
+        MetricReading::Credits {
+            balance: Some(balance),
+            ..
+        } => format!("its balance was {balance} credits"),
+        MetricReading::Credits { balance: None, .. } => "it had credits".to_owned(),
+        MetricReading::Allowance { used, limit, .. } => format!("{used} of {limit} was used"),
     }
 }
 
@@ -117,6 +134,24 @@ mod tests {
         let mut answer = Answer::default();
         keys.iter()
             .find_map(|(code, modifiers)| answer.press(KeyEvent::new(*code, *modifiers)))
+    }
+
+    #[test]
+    fn credits_are_described_without_a_currency() {
+        let credits = |balance: Option<&str>, unlimited| MetricReading::Credits {
+            balance: balance.map(str::to_owned),
+            unlimited,
+        };
+
+        assert_eq!(
+            reserve_summary(&credits(Some("12.5"), false)),
+            "its balance was 12.5 credits"
+        );
+        assert_eq!(reserve_summary(&credits(None, false)), "it had credits");
+        assert_eq!(
+            reserve_summary(&credits(Some("0"), true)),
+            "its credits had no limit"
+        );
     }
 
     #[test]

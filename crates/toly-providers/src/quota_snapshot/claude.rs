@@ -98,7 +98,7 @@ fn paid_usage(limits: &Value) -> Option<Metric> {
         });
     Some(Metric {
         scope: MetricScope::Account,
-        period: MetricPeriod::Month,
+        period: Some(MetricPeriod::Month),
         reading: MetricReading::Spend { used, limit },
         role: MetricRole::Reserve {
             usable: enabled && !reached,

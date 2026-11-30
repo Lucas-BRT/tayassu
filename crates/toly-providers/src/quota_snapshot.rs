@@ -1,5 +1,6 @@
 mod agy;
 mod claude;
+mod codex;
 
 pub use agy::parse_agy_statusline;
 pub use claude::parse_claude_statusline;
@@ -30,6 +31,7 @@ pub fn parse_quota_snapshot(
     })?;
     let metrics = match provider {
         ProviderKind::Claude => claude::metrics(snapshot),
+        ProviderKind::Codex => codex::metrics(snapshot),
         _ => Vec::new(),
     };
     Ok(ProbeOutput {

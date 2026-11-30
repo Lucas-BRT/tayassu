@@ -49,6 +49,18 @@ pub enum MetricPeriod {
 pub enum MetricReading {
     /// Money spent, with the most that may be spent when the provider states one.
     Spend { used: Money, limit: Option<Money> },
+    /// Prepaid credits. The balance is in the provider's own unit, which it does not
+    /// state.
+    Credits {
+        balance: Option<String>,
+        unlimited: bool,
+    },
+    /// What was used of a cap, both in the provider's own unit.
+    Allowance {
+        used: String,
+        limit: String,
+        resets_at: Option<DateTime<Utc>>,
+    },
 }
 
 /// How a metric bears on routing.
@@ -60,13 +72,20 @@ pub enum MetricRole {
         /// Whether it could pay right now.
         usable: bool,
     },
+    /// Bounds what may be spent.
+    Cap {
+        /// Whether it is used up.
+        reached: bool,
+    },
 }
 
 /// One thing a provider reports about the usage of an account.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Metric {
     pub scope: MetricScope,
-    pub period: MetricPeriod,
+    /// Absent when the reading is a current state or the span is not stated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub period: Option<MetricPeriod>,
     pub reading: MetricReading,
     pub role: MetricRole,
 }
@@ -74,10 +93,8 @@ pub struct Metric {
 /// An account whose included limit is used up and that could go on at the user's cost.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PaidUsageOffer {
-    /// Spent on paid usage this month, at the last probe.
-    pub spent: Money,
-    /// The most that may be spent, when the provider states one.
-    pub limit: Option<Money>,
+    /// What the reserve read at the last probe.
+    pub reading: MetricReading,
     /// When the included limit comes back, if known.
     pub resets_at: Option<DateTime<Utc>>,
 }

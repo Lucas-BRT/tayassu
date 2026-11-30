@@ -1,6 +1,6 @@
 use crate::account::{AccountConfig, AccountId, DEFAULT_MODEL_BUCKET, ModelBucket};
 use crate::error::CoreError;
-use crate::usage::{Metric, MetricReading, MetricRole, PaidUsageOffer};
+use crate::usage::{Metric, MetricRole, PaidUsageOffer};
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -718,10 +718,8 @@ impl AccountStatus {
             let MetricRole::Reserve { usable: true } = metric.role else {
                 return None;
             };
-            let MetricReading::Spend { used, limit } = &metric.reading;
             Some(PaidUsageOffer {
-                spent: used.clone(),
-                limit: limit.clone(),
+                reading: metric.reading.clone(),
                 resets_at: self.next_available_at(bucket, now),
             })
         })
@@ -1070,7 +1068,7 @@ mod advance_tests {
 #[cfg(test)]
 mod paid_usage_tests {
     use super::*;
-    use crate::usage::{MetricPeriod, MetricScope, Money};
+    use crate::usage::{MetricPeriod, MetricReading, MetricScope, Money};
 
     fn now() -> DateTime<Utc> {
         DateTime::from_timestamp(1_800_000_000, 0).expect("time")
@@ -1087,7 +1085,7 @@ mod paid_usage_tests {
         }];
         status.metrics = vec![Metric {
             scope: MetricScope::Account,
-            period: MetricPeriod::Month,
+            period: Some(MetricPeriod::Month),
             reading: MetricReading::Spend {
                 used: Money {
                     minor: 205,
@@ -1120,7 +1118,10 @@ mod paid_usage_tests {
         let offer = account(0, true)
             .paid_usage_offer(&ModelBucket::default_bucket(), now())
             .expect("offer");
-        assert_eq!(offer.spent.to_string(), "USD 2.05");
+        let MetricReading::Spend { used, .. } = offer.reading else {
+            panic!("not a spend reading");
+        };
+        assert_eq!(used.to_string(), "USD 2.05");
         assert_eq!(offer.resets_at, Some(now() + TimeDelta::hours(1)));
         assert!(!offered(&account(1, true)));
         assert!(!offered(&account(0, false)));
