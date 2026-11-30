@@ -267,6 +267,14 @@ pub struct AccountConfig {
     /// What the profile takes from the real home.
     #[serde(default, skip_serializing_if = "Sharing::is_legacy")]
     pub sharing: Sharing,
+    /// Share only the provider's allowlist, without `gh`, other tooling or the rest of the
+    /// home. Everything but the provider login is shared by default. Only applies to [`Sharing::Allowlist`] accounts.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub isolate_tools: bool,
+    /// Paths relative to `$HOME` where the tool keeps its login. They stay private to the
+    /// profile. A `custom` account needs them before the rest of the home is shared.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub login_paths: Vec<String>,
     /// When the account was registered; `None` for accounts older than this record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connected_at: Option<DateTime<Utc>>,
@@ -299,9 +307,17 @@ impl AccountConfig {
             // Also `false` so that a release without `sharing` does not mirror the home.
             mirror_home: false,
             sharing: Sharing::Allowlist,
+            isolate_tools: false,
+            login_paths: Vec::new(),
             connected_at: None,
             shade: None,
         }
+    }
+
+    /// Returns `true` when developer tooling must stay out of this account's profile.
+    #[must_use]
+    pub const fn isolates_tools(&self) -> bool {
+        self.isolate_tools && !self.sharing.is_legacy()
     }
 
     /// Returns the executable name or path to invoke for this account.

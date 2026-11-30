@@ -3004,8 +3004,17 @@ fn new_custom_accounts_keep_logins_apart_from_each_other_and_the_host() {
     fs::create_dir_all(host_token.parent().expect("parent")).expect("mkdir");
     fs::write(&host_token, "host\n").expect("host login");
     for id in ["a", "b"] {
-        let added = env.run_ok(&["add", "custom", id, "--no-login", "--binary", &cli]);
-        assert!(added.contains("note: tayassu does not know"), "{added}");
+        let added = env.run_ok(&[
+            "add",
+            "custom",
+            id,
+            "--no-login",
+            "--binary",
+            &cli,
+            "--login-path",
+            ".fakecli",
+        ]);
+        assert!(added.contains("note: only the paths given"), "{added}");
     }
     assert!(env.run_ok(&["run", "a"]).contains("none"));
 
@@ -3024,6 +3033,20 @@ fn new_custom_accounts_keep_logins_apart_from_each_other_and_the_host() {
 
 #[cfg(unix)]
 #[test]
+fn custom_accounts_require_the_login_path_unless_tooling_is_isolated() {
+    let env = TestEnv::new();
+    let missing = env.run_cli(&["add", "custom", "a", "--no-login"]);
+    assert!(!missing.status.success());
+    let error = String::from_utf8_lossy(&missing.stderr);
+    assert!(error.contains("need --login-path"), "{error}");
+    let known = env.run_cli(&["add", "claude", "c", "--no-login", "--login-path", ".x"]);
+    assert!(!known.status.success());
+    assert!(!env.run_ok(&["ls"]).contains("claude"));
+    env.run_ok(&["add", "custom", "b", "--no-login", "--isolate-tools"]);
+}
+
+#[cfg(unix)]
+#[test]
 fn share_flag_links_declared_paths_only_where_home_is_replaced() {
     let env = TestEnv::new();
     let cli = env.write_mock_script("fakecli", HOME_LOGIN_CLI);
@@ -3034,6 +3057,7 @@ fn share_flag_links_declared_paths_only_where_home_is_replaced() {
         "add",
         "custom",
         "shared",
+        "--isolate-tools",
         "--no-login",
         "--binary",
         &cli,

@@ -367,20 +367,22 @@ tayassu run custom my-agent
 A custom account runs with its own `HOME`, but tayassu does not know where your
 tool keeps its login.
 
-**Unreleased:** a new custom account gets only
-[the tooling list](safety.md#what-is-shared) from your home, so a login that the
-tool keeps under `HOME` stays in the account's profile. Log in once per account.
-If the tool needs more from your home, declare it, one path per flag:
+**Unreleased:** a new custom account shares your home with the tool, except the
+places where it keeps its login. Name each of them, relative to your home, and
+log in once per account:
 
 ```bash
 tayassu add custom my-agent --binary /opt/my-agent/bin/my-agent \
-  --share .config/my-agent/rules --share .my-agent/skills
+  --login-path .config/my-agent/auth.json
 ```
 
-The paths are relative to your home. **Do not share the path where the tool keeps
-its login**, or a directory that contains it. A login in the system keyring, at a
-fixed path outside `HOME`, in an environment variable or under a shared path is
-[not separated](safety.md#what-is-not-separated).
+**Check where your tool really stores its login.** Anything you do not name is
+[shared](safety.md#what-is-shared). If the tool replaces its login file in ways
+you cannot predict, name its whole directory. A login in the system keyring, at a
+fixed path outside `HOME` or in an environment variable is
+[not separated](safety.md#what-is-not-separated). To share almost nothing, use
+[`--isolate-tools`](safety.md#isolating-tooling) and declare what the tool needs
+with `--share`.
 
 > **Warning:** in 0.6.0 and 0.6.1, and in accounts created with them, your real
 > home is linked into the profile, so **custom accounts can share one login**.

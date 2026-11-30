@@ -59,12 +59,13 @@ uses `notify-send` when a previously recorded cooldown has cleared.
 | `--label <TEXT>` | `<provider> (<id>)` | Label shown in tables. |
 | `--priority <0-255>` | `50` | Lower is preferred. |
 | `--binary <BINARY>` | provider's command | Executable name or path to run for this account. |
+| `--isolate-tools` | off | **Unreleased.** [Turn off the default sharing](safety.md#isolating-tooling) of your tools with this account. |
+| `--login-path <PATH>` | none | **Unreleased.** Where a `custom` CLI keeps its login, relative to your home; repeatable. Required for `custom` unless `--isolate-tools` is given. |
 | `--share <PATH>` | none | **Unreleased.** Also link this path, relative to your home, into the profile; repeatable. For `agy`, `opencode` and `custom`. |
 | `--no-login` | off | Do not start the login. |
 
-**Unreleased:** the account is created with `sharing = "allowlist"`: only
-[the listed entries](safety.md#what-is-shared) come from your home, and it needs
-its own login. For providers where tayassu
+**Unreleased:** the account is created with `sharing = "allowlist"`: it
+[shares your tools](safety.md#what-is-shared) and needs its own provider login. For providers where tayassu
 [cannot separate every login](safety.md#what-is-not-separated), `add` prints a
 note.
 

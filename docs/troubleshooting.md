@@ -75,10 +75,10 @@ To see why a given account is or is not chosen, use
 - **`created without sharing = "allowlist"`:** the account predates login
   separation and still behaves as before. See
   [older accounts](safety.md#older-accounts).
-- **A new account does not see a tool's settings:** only
-  [selected entries](safety.md#what-is-shared) come from your home. For `agy`,
-  `opencode` and `custom`, add the path to `shared_home_links`, unless it holds a
-  login.
+- **A new account does not see a tool's settings:** check
+  [what is left out](safety.md#what-is-shared), and whether the account has
+  `isolate_tools`. For `custom`, an entry without `login_paths` does not get your
+  home.
 - **A new Codex account lost a custom model provider:** `model_providers` is not
   copied, because it can hold tokens. Add it to the profile's `config.toml`.
 - **Broken profile links:** run `tayassu doctor --strict`.

@@ -217,6 +217,7 @@ fn apply_runtime_spawn_env(
         cmd.env(key, value);
     }
     if account.provider == ProviderKind::Agy
+        && !account.isolates_tools()
         && env::var_os("GH_TOKEN").is_none_or(|v| v.is_empty())
         && env::var_os("GITHUB_TOKEN").is_none_or(|v| v.is_empty())
         && let Some(token) = query_host_gh_token(&paths.home_dir)

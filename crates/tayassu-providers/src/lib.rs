@@ -353,7 +353,7 @@ Claude and GPT models\tFive Hour Limit Remaining\t0%\t2026-11-27T00:38:57Z
             .iter()
             .map(|(key, _)| key.as_str())
             .collect();
-        assert_eq!(copilot_keys, vec![COPILOT_HOME_ENV, "GH_CONFIG_DIR"]);
+        assert_eq!(copilot_keys, vec![COPILOT_HOME_ENV]);
         assert_eq!(copilot_adapter.login_args(), vec!["login"]);
 
         let opencode = AccountConfig::new(
@@ -672,7 +672,8 @@ OpenRouter      OpenRouter                  stored
             "Custom",
         );
         account.shared_home_links = vec![".custom-tool".to_owned()];
-        account.mirror_home = false;
+        // Without the rest of the home, a declared path is the only way to reach it.
+        account.isolate_tools = true;
 
         let fake_home = profiles_root.path().join("agy/agy-custom/home");
         // Pre-create an empty skills directory before host skills exist, then populate host skills.
@@ -682,7 +683,7 @@ OpenRouter      OpenRouter                  stored
 
         let env = AgyAdapter.build_environment(&account, profiles_root.path());
         env.prepare(real_home.path()).expect("prepare");
-        assert!(fake_home.join(".config/gh").symlink_metadata().is_ok());
+        assert!(fake_home.join(".config/gh").symlink_metadata().is_err());
         assert!(fake_home.join(".custom-tool").symlink_metadata().is_ok());
         assert!(
             fake_home

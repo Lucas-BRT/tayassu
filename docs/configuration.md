@@ -54,9 +54,11 @@ sharing = "allowlist"
 | `priority` | `50` | Lower is preferred. |
 | `enabled` | `true` | Whether automatic routing may use the account. |
 | `binary_override` | none | Executable name or path to run instead of the provider's command. |
-| `sharing` | none | **Unreleased.** `"allowlist"` shares only [the listed entries](safety.md#what-is-shared) and keeps the login in the profile. `add` and `import` set it. Without it, the account behaves as an [older account](safety.md#older-accounts). Include it in entries you write by hand. |
+| `sharing` | none | **Unreleased.** `"allowlist"` [shares your tools](safety.md#what-is-shared) and keeps the provider login in the profile. `add` and `import` set it. Without it, the account behaves as an [older account](safety.md#older-accounts). Include it in entries you write by hand. |
 | `mirror_home` | `true` | For `agy`, `opencode` and `custom` accounts without `sharing`: [link your home directory into the profile](safety.md#older-accounts). Ignored with `sharing = "allowlist"`; new accounts store `false`. |
 | `shared_home_links` | `[]` | For `agy`, `opencode` and `custom`: extra paths, relative to your home, to link into the profile. They are added to the built-in ones. |
+| `isolate_tools` | `false` | **Unreleased.** [Turn off the default sharing](safety.md#isolating-tooling) of your tools with this account. Ignored without `sharing = "allowlist"`. |
+| `login_paths` | `[]` | **Unreleased.** For `custom`: where the CLI keeps its login, relative to your home. These paths stay private to the account. |
 | `opencode_copilot_account` | none | [Link an OpenCode account to a Copilot account](advanced.md#opencode-specifics). |
 | `connected_at` | set by `add` and `import` | **Unreleased:** when the account was registered. Accounts are ordered by it and the first one is the main one. Accounts without it come first, in file order. |
 | `shade` | assigned by tayassu | **Unreleased:** colour shade for the planned account mascot; no visible effect yet. |

@@ -46,33 +46,45 @@ your existing login on purpose and copies the files it lists in `--dry-run`
 whole, including settings files that can hold tokens. For accounts without the setting, see
 [older accounts](#older-accounts).
 
-tayassu brings only the entries below from your real home into the profile. For
-`agy`, `opencode` and `custom`, everything else in your home is absent from the
-profile's `HOME`. `claude`, `codex` and `copilot` still run with your real
-`HOME`, so they and their tools can read other files in it.
+**By default, everything but the provider login is shared.** `claude`, `codex`
+and `copilot` run with your real `HOME`, so your tools are available to them.
+`agy`, `opencode` and `custom` run with the profile's `HOME`, into which tayassu
+links your whole home except:
 
-| Provider | Shared with a new account |
+- the directories of the supported AI CLIs (`~/.claude`, `~/.claude.json`,
+  `~/.codex`, `~/.copilot`, `~/.gemini`, `~/.config/antigravity`,
+  `~/.config/github-copilot`, `~/.config/opencode` and
+  `~/.local/share/opencode`), from which only the entries in the table below are
+  brought in;
+- other login locations: `~/.config/anthropic` and `~/.local/share/keyrings`,
+  plus `~/.config/gcloud` for `agy` and `opencode`, and `~/.aws` and `~/.azure`
+  for `opencode`;
+- for `custom`, the paths given with `--login-path`;
+- `~/.cache`, `~/.local/state`, `~/.config/tayassu` and tayassu's data.
+
+A file the profile already has is never replaced or moved by this sharing.
+
+| Provider | Brought from the AI CLI directories |
 | --- | --- |
 | `claude` | Skills, commands, agents, plugins, rules, output styles, workflows and `CLAUDE.md`. From `settings.json`, only `mcpServers`, `hooks`, `permissions` and `enabledPlugins`. From `~/.claude.json`, only `mcpServers`. |
 | `codex` | Skills, `AGENTS.md` and `instructions.md`. From `config.toml`, copied once: settings such as the model, approvals, sandbox, trusted projects and MCP servers. Model providers and login settings are left out. If the file cannot be parsed, it is not copied. |
 | `copilot` | Skills, instructions, `copilot-instructions.md` and agents. From `mcp-config.json`, only `mcpServers`. |
-| `agy` | The tooling list below, `~/.local/bin`, `~/.agents`, and under `~/.gemini`: `GEMINI.md`, `skills`, `antigravity-cli/skills` and `config/{mcp_config.json,hooks.json,plugins,skills}`. From the `settings.json` files, only MCP keys. |
-| `opencode` | The tooling list below, `~/.opencode/bin`, `~/.agents`, `~/.claude/skills`, and under `~/.config/opencode`: `AGENTS.md`, `skills`, `plugins`, `commands`, `agent` and `agents`. From `opencode.json`, only `mcp`, `plugin` and `instructions`. |
-| `custom` | The tooling list below. |
+| `agy` | `~/.agents`, and under `~/.gemini`: `GEMINI.md`, `skills`, `antigravity-cli/skills` and `config/{mcp_config.json,hooks.json,plugins,skills}`. From the `settings.json` files, only MCP keys. |
+| `opencode` | `~/.agents`, `~/.claude/skills`, and under `~/.config/opencode`: `AGENTS.md`, `skills`, `plugins`, `commands`, `agent` and `agents`. From `opencode.json`, only `mcp`, `plugin` and `instructions`. |
+| `custom` | Nothing extra. |
 
-The tooling list is `~/.gitconfig`, `~/.ssh`, `~/.config/gh`, `~/.cargo` and
-`~/.rustup`. For `agy`, `opencode` and `custom`, you can add paths with
-`add --share <PATH>` or [`shared_home_links`](configuration.md#account-keys). For
-`agy` and `opencode`, a path that would expose a known login location is
-rejected. For `custom`, tayassu cannot tell which paths hold a login.
+A `custom` account needs `add --login-path <PATH>`, repeated for each place where
+the CLI keeps its login, because tayassu cannot know it. **A wrong or missing
+path leaves that login shared with your home and with other accounts.** An entry
+in `config.toml` without `login_paths` does not get your home.
 
 - **Linked entries are your real files.** Writing or deleting through a link
   changes them, and every account that links an entry sees the change.
 - **MCP configuration can contain tokens**, for example in headers, environment
   values or OAuth client secrets. Sharing it shares whatever it contains. The
   same is true of hooks, plugins and other settings you put secrets in.
-- **Tooling carries its own logins.** An agent can use your SSH keys, your
-  Cargo registry token and, except for `copilot`, your `gh` configuration.
+- **Tools carry their own logins.** An agent can use your SSH keys, your `gh`
+  configuration, registry tokens and any other credential in a shared file.
 - **GitHub token for `agy`:** if neither `GH_TOKEN` nor `GITHUB_TOKEN` is set and
   `gh` is signed in, tayassu passes your `gh` token to interactive `agy`
   processes (`run` and `login`) as `GH_TOKEN`. The agent can use it.
@@ -82,14 +94,29 @@ For new accounts, tayassu also keeps other login sources out:
 - `claude` gets its own `ANTHROPIC_CONFIG_DIR`, so that it does not use the
   Anthropic profiles in `~/.config/anthropic`. Profile, federation and
   cloud-provider variables are removed.
-- `copilot` gets its own empty `GH_CONFIG_DIR`, because Copilot falls back to the
-  `gh` login. `gh` commands run by that agent therefore do not see your `gh`
-  configuration.
 - `codex` also drops `CODEX_ACCESS_TOKEN`; `agy` and `opencode` drop variables
   that point at cloud credentials, and `opencode` those that point at another
   configuration or database.
 
 Other environment variables reach the agent unchanged.
+
+## Isolating tooling
+
+`add --isolate-tools`, or `isolate_tools = true` in `config.toml`, turns the
+default sharing off for one account.
+
+- `agy`, `opencode` and `custom` get only the table above, plus paths declared
+  with `add --share <PATH>` or
+  [`shared_home_links`](configuration.md#account-keys). A `custom` account then
+  needs no login path. For `agy` and `opencode`, a declared path that would
+  expose a known login location is rejected; for `custom`, tayassu cannot tell
+  which paths hold a login.
+- `agy` and `opencode` still get `~/.local/bin` or `~/.opencode/bin`.
+- Every provider gets its own `GH_CONFIG_DIR`, which starts empty.
+- `agy` does not receive your `gh` token.
+- `claude`, `codex` and `copilot` run with your real `HOME`, so for them only the
+  `gh` configuration is separated. A `gh` login in the system keyring stays
+  reachable.
 
 ## What is not separated
 
@@ -98,10 +125,10 @@ does not block it. Check which identity a new account actually uses.
 
 | Provider | Limit |
 | --- | --- |
-| `copilot` | `gh` falls back to its keyring entry even with an empty configuration, so a new account can start signed in with your `gh` login. A Copilot login in the keyring may be reachable too. |
+| `copilot` | Copilot falls back to the `gh` login, which is shared by default, so a new account can start signed in with it. With `isolate_tools`, a `gh` login in the keyring is still reachable. A Copilot login in the keyring may be reachable too. |
 | `agy` | Antigravity uses the keyring by default. Separate logins depend on `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, which tayassu sets. We found no official documentation for that variable. |
 | `opencode` | tayassu cannot stop the CLI or its plugins from using the keyring, or from using a provider's API key variable that tayassu does not remove. |
-| `custom` | tayassu does not know where the tool keeps its login. A login in the keyring, at a fixed path outside `HOME`, in an environment variable, or under a shared or declared path is not separated. |
+| `custom` | Only the declared login paths are separated. A login in the keyring, at a fixed path outside `HOME`, in an environment variable, or anywhere else in your home is not. |
 
 ## Older accounts
 
