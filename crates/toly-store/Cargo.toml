@@ -1,0 +1,19 @@
+[package]
+name = "toly-store"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toly-core.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+
+tempfile.workspace = true
+
+[lints]
+workspace = true

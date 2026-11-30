@@ -17,7 +17,7 @@ placeholders. For every flag, see the [command reference](commands.md).
 ## Add an account
 
 ```bash
-tayassu add claude claude-work --label "Work plan" --priority 10
+toly add claude claude-work --label "Work plan" --priority 10
 ```
 
 This creates an isolated profile with no login, saves the account and starts the
@@ -28,7 +28,7 @@ and developer tooling come from your home. Some logins
 account is named `claude`, then `claude-2`, and so on. A lower priority number is
 preferred (default 50).
 
-Add `--no-login` to register now and run `tayassu login claude-work` later.
+Add `--no-login` to register now and run `toly login claude-work` later.
 
 > **Warning:** if you removed an account without `--purge` and add the same id
 > again for the same provider, `add` deletes the login files left in that profile
@@ -37,16 +37,16 @@ Add `--no-login` to register now and run `tayassu login claude-work` later.
 ## Connect two accounts from the same provider
 
 ```bash
-tayassu add claude claude-personal
-tayassu add claude claude-work
-tayassu ls claude
+toly add claude claude-personal
+toly add claude claude-work
+toly ls claude
 ```
 
 Sign in with a different subscription in each login flow. Check which identity an
 account uses in the provider's own interface:
 
 ```bash
-tayassu run claude claude-work
+toly run claude claude-work
 ```
 
 The same steps work for the other built-in providers. For Antigravity, each
@@ -56,18 +56,18 @@ Antigravity banner.
 ## Sign in again
 
 ```bash
-tayassu login claude-work
+toly login claude-work
 ```
 
 If an account is known to need authentication and you start it with `run` from a
-terminal, tayassu starts the login first.
+terminal, toly starts the login first.
 
 ## Read the account table
 
 ```bash
-tayassu              # same as `tayassu ls`
-tayassu ls claude
-tayassu ls --json
+toly              # same as `toly ls`
+toly ls claude
+toly ls --json
 ```
 
 | `STATE` | Meaning |
@@ -97,9 +97,9 @@ each provider reports is listed under
 ## Refresh quota
 
 ```bash
-tayassu probe                # every enabled account
-tayassu probe claude         # enabled accounts of one provider
-tayassu probe claude-work    # one account
+toly probe                # every enabled account
+toly probe claude         # enabled accounts of one provider
+toly probe claude-work    # one account
 ```
 
 Accounts are probed in parallel.
@@ -113,7 +113,7 @@ account failures.
 ## Use the dashboard
 
 ```bash
-tayassu dash
+toly dash
 ```
 
 | Key | Action |
@@ -144,28 +144,28 @@ answers, and the footer shows how many have finished.
 ## Run an agent
 
 ```bash
-tayassu run claude                                # let tayassu pick the account
-tayassu run claude -- "explain this repository"   # arguments for the CLI go after --
-tayassu run claude-work                           # a specific account
-tayassu run claude claude-work                    # the same, naming the provider
-tayassu run claude --dry-run                      # explain the choice, start nothing
-tayassu where claude                              # the same explanation
+toly run claude                                # let toly pick the account
+toly run claude -- "explain this repository"   # arguments for the CLI go after --
+toly run claude-work                           # a specific account
+toly run claude claude-work                    # the same, naming the provider
+toly run claude --dry-run                      # explain the choice, start nothing
+toly where claude                              # the same explanation
 ```
 
 `r` and `x` are short aliases of `run`. How an account is chosen is described in
 [routing](advanced.md#how-an-account-is-chosen). When the provider CLI exits with
-an error, `tayassu run` exits with the same status (unless
+an error, `toly run` exits with the same status (unless
 [failover](advanced.md#failover-after-a-rate-limit) starts another account).
 
 ## Pause, edit or remove an account
 
 ```bash
-tayassu disable claude-work        # keep it, but skip it in automatic routing
-tayassu enable claude-work
-tayassu edit claude-work --label "Work" --priority 5
+toly disable claude-work        # keep it, but skip it in automatic routing
+toly enable claude-work
+toly edit claude-work --label "Work" --priority 5
 ```
 
-`tayassu run claude-work` still starts a disabled account, because naming it
+`toly run claude-work` still starts a disabled account, because naming it
 overrides routing.
 
 ### Removing an account
@@ -175,37 +175,37 @@ overrides routing.
 > history.
 
 ```bash
-tayassu rm claude-work             # forget the account, keep the profile files
-tayassu rm claude-work --purge     # or: forget it and delete the profile directory
+toly rm claude-work             # forget the account, keep the profile files
+toly rm claude-work --purge     # or: forget it and delete the profile directory
 ```
 
 Run only one of these two. There is no confirmation prompt. If you already
-removed an account without `--purge`, `tayassu doctor` lists the leftover profile
+removed an account without `--purge`, `toly doctor` lists the leftover profile
 as orphaned.
 
 **Unreleased:** `rm`, with or without `--purge`, is refused while a
-`tayassu run` session (including the shell wrappers) is using the account. Close
+`toly run` session (including the shell wrappers) is using the account. Close
 the agent first; there is no override flag. Records left by processes that have
-exited do not block. In 0.6.1, `rm` does not check for sessions.
+exited do not block. In tayassu 0.6.1, `rm` does not check for sessions.
 
 Even with that check, only `run` sessions are tracked. Before removing an
-account, close these yourself: `tayassu login` (including the login started by
+account, close these yourself: `toly login` (including the login started by
 `add`), probes, a provider CLI started directly against the profile directory,
 background processes an agent left behind, and an agent that outlived a killed
-`tayassu` process.
+`toly` process.
 
 ## Update
 
 ```bash
-tayassu update --check     # only report whether a newer release exists
-tayassu update             # download, verify the SHA-256 checksum, replace the binary
+toly update --check     # only report whether a newer release exists
+toly update             # download, verify the SHA-256 checksum, replace the binary
 ```
 
-`tayassu update` updates tayassu only. To run the provider CLIs' own updaters:
+`toly update` updates toly only. To run the provider CLIs' own updaters:
 
 ```bash
-tayassu providers update --dry-run
-tayassu providers update
+toly providers update --dry-run
+toly providers update
 ```
 
 If you use background probing, read
@@ -214,24 +214,24 @@ If you use background probing, read
 ## Uninstall
 
 ```bash
-tayassu uninstall --dry-run     # list what would be removed
-tayassu uninstall               # remove shell hooks, systemd units and the binary
+toly uninstall --dry-run     # list what would be removed
+toly uninstall               # remove shell hooks, systemd units and the binary
 ```
 
 Configuration, state and profiles are kept. The command asks for confirmation;
 `--yes` skips it.
 
-> **Warning:** `tayassu uninstall --purge` also deletes the configuration, the
+> **Warning:** `toly uninstall --purge` also deletes the configuration, the
 > state and **every account profile, with its credentials**. Close every agent
 > first and read the [safety notes](safety.md#commands-that-delete-data).
 
-**Unreleased:** `--purge` is refused while any `tayassu run` session (including
+**Unreleased:** `--purge` is refused while any `toly run` session (including
 the shell wrappers) is live. The error names each affected account and nothing is
 removed. `--yes` only skips the confirmation, and there is no override flag.
 Records left by processes that have exited do not block. The check is repeated
 after the confirmation, and a `run` started during the deletion does not launch
 an agent. `uninstall` without `--purge` keeps your profiles and does not check.
-In 0.6.1, `--purge` does not check for sessions.
+In tayassu 0.6.1, `--purge` does not check for sessions.
 
 The check has the same limits as the one in
 [removing an account](#removing-an-account): close everything listed there

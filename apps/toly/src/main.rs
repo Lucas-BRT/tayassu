@@ -1,0 +1,140 @@
+mod app;
+mod artifacts;
+mod claude_usage;
+mod cli;
+mod commands;
+mod decision;
+mod doctor;
+mod legacy;
+mod legacy_integrations;
+mod opencode_usage;
+mod probing;
+mod quota_rpc;
+mod release;
+mod render;
+mod routing;
+mod session;
+mod shell;
+mod spawn;
+mod systemd;
+mod tui;
+mod update_notifier;
+
+use anyhow::{Context, Result, bail};
+use app::{App, Execute};
+use artifacts::SystemdTimer;
+use chrono::Utc;
+use clap::{CommandFactory, Parser};
+use clap_complete::CompleteEnv;
+use cli::Cli;
+use commands::Command;
+use legacy::LegacyData;
+use session::{INTERRUPTS, install_ctrlc_handler, prune_all_sessions};
+use shell::COMPLETION_ENV;
+use spawn::SIGINT_EXIT_CODE;
+use std::env;
+use std::io::{self, IsTerminal};
+use std::process;
+use systemd::{Systemctl, SystemdUnits};
+use toly_store::{RuntimeState, XdgPaths};
+use tracing_subscriber::EnvFilter;
+use update_notifier::UpdateNotifier;
+
+/// Default tracing filter when `RUST_LOG` is unset.
+const DEFAULT_LOG_FILTER: &str = "warn";
+
+fn main() -> Result<()> {
+    init_tracing();
+    install_ctrlc_handler();
+    CompleteEnv::with_factory(Cli::command)
+        .var(COMPLETION_ENV)
+        .complete();
+    let cli = Cli::parse();
+    // Before anything is loaded or written, so that no empty setup is created next to the
+    // old one.
+    require_migrated_data(cli.command.as_ref())?;
+    let mut app = App::load()?;
+    let mut stdout = io::stdout();
+
+    let skip_update_check = UpdateNotifier::should_skip(cli.command.as_ref(), &app.config);
+    if !skip_update_check {
+        UpdateNotifier::maybe_spawn_background(&app.paths.state_file, Utc::now());
+    }
+
+    repair_probe_units(cli.command.as_ref(), &app);
+
+    let result = cli
+        .command
+        .unwrap_or_default()
+        .execute(&mut app, &mut stdout);
+    if INTERRUPTS.pending() {
+        let _ = RuntimeState::update_locked(&app.paths.state_file, prune_all_sessions);
+        process::exit(SIGINT_EXIT_CODE);
+    }
+    if !skip_update_check && result.is_ok() {
+        let mut stderr = io::stderr().lock();
+        let is_tty = stderr.is_terminal();
+        UpdateNotifier::maybe_notify(&app.paths.state_file, Utc::now(), is_tty, &mut stderr);
+    }
+    result
+}
+
+/// Stops every command but `migrate` while data of the former name is still in place.
+fn require_migrated_data(command: Option<&Command>) -> Result<()> {
+    if matches!(command, Some(Command::Migrate(_))) {
+        return Ok(());
+    }
+    let paths = XdgPaths::from_env().context("failed to resolve XDG directories")?;
+    if let Some(step) = LegacyData::of(&paths).pending().first() {
+        bail!(
+            "found data from tayassu, the former name of toly, in {}; run `toly migrate` (add --dry-run to preview)",
+            step.from.display()
+        );
+    }
+    Ok(())
+}
+
+/// Repairs units broken by an `update` that an older binary executed.
+///
+/// That update never runs the new binary, and the dead timer cannot run it either, so the
+/// next command does. Failures only warn: they must not block the command.
+fn repair_probe_units(command: Option<&Command>, app: &App) {
+    // Shell-hook, background, `update` (which repairs itself) and `uninstall` paths.
+    if matches!(
+        command,
+        Some(
+            Command::Migrate(_)
+                | Command::Activate(_)
+                | Command::HasAccount { .. }
+                | Command::CheckUpdate
+                | Command::Update(_)
+                | Command::Uninstall(_)
+        )
+    ) {
+        return;
+    }
+    let repair = || -> Result<Vec<String>> {
+        SystemdUnits::repair_replaced_binary_in(
+            &SystemdTimer::systemd_dir(app)?,
+            &env::current_exe()?,
+            &Systemctl::default(),
+        )
+    };
+    match repair() {
+        Ok(report) => {
+            for line in report {
+                tracing::warn!("systemd: {line}");
+            }
+        }
+        Err(error) => tracing::warn!("could not repair the probe units: {error:#}"),
+    }
+}
+
+fn init_tracing() {
+    let filter =
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(DEFAULT_LOG_FILTER));
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(io::stderr)
+        .init();
+}

@@ -64,23 +64,23 @@ jobs:
       # v2.7.8
       - uses: Swatinem/rust-cache@9d47c6ad4b02e050fd481d890b2ea34778fd09d6
         with:
-          shared-key: tayassu
+          shared-key: toly
       - name: Build, package, and smoke-test
         run: |
-          cargo build --locked --release --package tayassu --target "$TARGET"
+          cargo build --locked --release --package toly --target "$TARGET"
           target_dir="$(cargo metadata --locked --no-deps --format-version 1 | jq -r .target_directory)"
-          bash tools/package-release.sh "$target_dir/$TARGET/release/tayassu" "$TARGET" dist
+          bash tools/package-release.sh "$target_dir/$TARGET/release/toly" "$TARGET" dist
           (
             cd dist
-            sha256sum --check "tayassu-$TARGET.tar.gz.sha256"
-            tar -xzf "tayassu-$TARGET.tar.gz"
-            [[ "$(./tayassu --version)" == "tayassu $RELEASE_VERSION" ]]
-            ./tayassu --help > /dev/null
+            sha256sum --check "toly-$TARGET.tar.gz.sha256"
+            tar -xzf "toly-$TARGET.tar.gz"
+            [[ "$(./toly --version)" == "toly $RELEASE_VERSION" ]]
+            ./toly --help > /dev/null
           )
       # v4.6.2
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: tayassu-${{ matrix.target }}
+          name: toly-${{ matrix.target }}
           path: dist/*.tar.gz*
           if-no-files-found: error
 
@@ -104,8 +104,8 @@ jobs:
           RELEASE_VERSION: ${{ needs.validate.outputs.version }}
         run: |
           for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
-            sha256sum --check "tayassu-$target.tar.gz.sha256"
+            sha256sum --check "toly-$target.tar.gz.sha256"
           done
           gh release create "$GITHUB_REF_NAME" ./*.tar.gz ./*.tar.gz.sha256 \
             --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
-            --title "Tayassu $RELEASE_VERSION"
+            --title "Toly $RELEASE_VERSION"

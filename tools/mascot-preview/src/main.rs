@@ -13,7 +13,7 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use std::io::{self, IsTerminal, Write};
 use std::time::{Duration, Instant};
-use tayassu_mascot::{Appearance, ColorMode, Mascot, Motion};
+use toly_mascot::{Appearance, ColorMode, Mascot, Motion};
 
 /// Instant shown by `--still`: the trot has its legs apart and the roll-in is
 /// halfway.

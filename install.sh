@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Install tayassu from a GitHub release, falling back to a source build.
+# Install toly from a GitHub release, falling back to a source build.
 # Supports updating an existing installation.
 set -euo pipefail
 
-REPO="Lucas-BRT/tayassu"
-BIN_NAME="tayassu"
-INSTALL_DIR="${TAYASSU_INSTALL_DIR:-${HOME}/.local/bin}"
+REPO="Lucas-BRT/toly"
+BIN_NAME="toly"
+INSTALL_DIR="${TOLY_INSTALL_DIR:-${HOME}/.local/bin}"
 
 log() { printf '%s\n' "$*" >&2; }
 die() { log "error: $*"; exit 1; }
@@ -33,7 +33,7 @@ latest_tag() {
 }
 
 resolve_tag() {
-  local requested="${TAYASSU_VERSION:-}"
+  local requested="${TOLY_VERSION:-}"
   if [ -n "$requested" ]; then
     printf '%s' "$requested"
     return
@@ -44,7 +44,7 @@ resolve_tag() {
     printf '%s' "$latest"
     return
   fi
-  printf 'v0.4.0'
+  die "could not look up the latest release; set TOLY_VERSION to the release tag to install"
 }
 
 get_installed_version() {
@@ -90,7 +90,7 @@ install_from_source() (
 
 # ---------- Main flow ----------
 
-# Resolve the desired tag (respects TAYASSU_VERSION if set).
+# Resolve the desired tag (respects TOLY_VERSION if set).
 need curl
 need tar
 need sha256sum
@@ -101,15 +101,15 @@ installed_version="$(get_installed_version)"
 
 if [ -n "$installed_version" ] && [ "$installed_version" = "${desired_tag#v}" ]; then
   # Already installed the desired version.
-  log "tayassu ${desired_tag} is already installed."
+  log "toly ${desired_tag} is already installed."
   exit 0
 fi
 
 # Decide message based on whether we have an existing install.
 if [ -n "$installed_version" ]; then
-  log "Updating tayassu from ${installed_version} to ${desired_tag}..."
+  log "Updating toly from ${installed_version} to ${desired_tag}..."
 else
-  log "Installing tayassu ${desired_tag}..."
+  log "Installing toly ${desired_tag}..."
 fi
 
 # Attempt release install; fall back to source build.
@@ -131,8 +131,14 @@ case ":${PATH}:" in
 esac
 
 # Configure shell activation and completion (non-fatal).
-"${INSTALL_DIR}/${BIN_NAME}" setup completion || log "Warning: could not configure shell completion; run 'tayassu setup completion' to retry."
-log "Optional: run 'tayassu setup shell' to enable provider wrappers."
+# Data of tayassu, the former name, has to be moved before any other command works.
+if [ -d "${XDG_CONFIG_HOME:-${HOME}/.config}/tayassu" ] &&
+  [ ! -L "${XDG_CONFIG_HOME:-${HOME}/.config}/tayassu" ]; then
+  log "Found data from tayassu. Close its sessions, then run: ${BIN_NAME} migrate"
+  exit 0
+fi
+"${INSTALL_DIR}/${BIN_NAME}" setup completion || log "Warning: could not configure shell completion; run 'toly setup completion' to retry."
+log "Optional: run 'toly setup shell' to enable provider wrappers."
 
 # Print final version.
 "${INSTALL_DIR}/${BIN_NAME}" --version

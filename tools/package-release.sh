@@ -16,10 +16,10 @@ esac
 
 staging="$(mktemp -d)"
 trap 'rm -rf -- "$staging"' EXIT
-install -Dm755 "$binary" "$staging/tayassu"
+install -Dm755 "$binary" "$staging/toly"
 mkdir -p "$output_dir"
-archive="tayassu-$target.tar.gz"
-tar -czf "$output_dir/$archive" -C "$staging" tayassu
+archive="toly-$target.tar.gz"
+tar -czf "$output_dir/$archive" -C "$staging" toly
 (
   cd "$output_dir"
   sha256sum -- "$archive" > "$archive.sha256"

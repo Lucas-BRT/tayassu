@@ -1,0 +1,132 @@
+use super::login::Login;
+use crate::app::{App, Execute};
+use crate::shell::provider_candidates;
+use anyhow::{Context, Result, bail};
+use chrono::Utc;
+use clap::Args;
+use clap_complete::ArgValueCandidates;
+use std::io::Write;
+use toly_core::{AccountConfig, AccountId, DEFAULT_ACCOUNT_PRIORITY, ProviderKind};
+use toly_mascot::Coat;
+use toly_providers::{AdapterRegistry, validate_relative_link};
+
+/// Register an account, prepare its isolated profile and log in.
+#[derive(Debug, Args)]
+pub struct Add {
+    /// Provider kind (`agy`, `claude`, `codex`, `copilot`, `opencode`, `custom`).
+    #[arg(add = ArgValueCandidates::new(provider_candidates))]
+    provider: ProviderKind,
+    /// Account slug; defaults to the provider name, then `<provider>-2`, `-3`, ...
+    id: Option<AccountId>,
+    /// Human-readable label shown in status output.
+    #[arg(long, default_value = "")]
+    label: String,
+    /// Selection priority (lower value is preferred first).
+    #[arg(long, default_value_t = DEFAULT_ACCOUNT_PRIORITY)]
+    priority: u8,
+    /// Optional custom binary path or executable name.
+    #[arg(long)]
+    binary: Option<String>,
+    /// Extra path, relative to your home, to link into the profile (repeatable). For `agy`,
+    /// `opencode` and `custom`. Do not name a path where the CLI keeps its login.
+    #[arg(long = "share", value_name = "PATH")]
+    share: Vec<String>,
+    /// Share only agent skills and settings with this account; everything but the provider
+    /// login is shared by default. `claude`, `codex` and `copilot` keep your real home, so
+    /// for them only `gh` is separated.
+    #[arg(long)]
+    isolate_tools: bool,
+    /// Path, relative to your home, where a `custom` CLI keeps its login (repeatable). It
+    /// stays private to the account and the rest of your home is shared.
+    #[arg(long = "login-path", value_name = "PATH")]
+    login_path: Vec<String>,
+    /// Register only; skip the interactive login.
+    #[arg(long)]
+    no_login: bool,
+}
+
+impl Execute for Add {
+    fn execute(self, app: &mut App, out: &mut dyn Write) -> Result<()> {
+        let provider = self.provider;
+        let requested_id = self.id;
+        let label_arg = self.label;
+        let priority = self.priority;
+        let binary = self.binary;
+        let no_login = self.no_login;
+        let share = self.share;
+        let isolate_tools = self.isolate_tools;
+        let login_path = self.login_path;
+        let mut added_account = None;
+
+        app.with_current_config(|locked| {
+            let id = requested_id.unwrap_or_else(|| locked.config.next_free_id(provider));
+            if locked.config.find_account(&id).is_some() {
+                bail!("account '{id}' already exists; run `toly rm {id}` first to re-register");
+            }
+            let label = if label_arg.is_empty() {
+                format!("{provider} ({id})")
+            } else {
+                label_arg
+            };
+            let mut account = AccountConfig::new(id.clone(), provider, label);
+            account.priority = priority;
+            account.binary_override = binary;
+            account.shared_home_links = share;
+            account.isolate_tools = isolate_tools;
+            account.login_paths = login_path;
+            if provider == ProviderKind::Custom {
+                if account.login_paths.is_empty() && !account.isolate_tools {
+                    bail!(
+                        "custom accounts need --login-path <PATH>, relative to your home, so that \
+                         the rest of it can be shared; use --isolate-tools to share only the paths \
+                         you declare with --share"
+                    );
+                }
+            } else if !account.login_paths.is_empty() {
+                bail!("--login-path only applies to custom accounts; {provider} logins are known");
+            }
+            for path in &account.login_paths {
+                validate_relative_link(path)
+                    .with_context(|| format!("invalid --login-path '{path}'"))?;
+            }
+
+            let adapter = AdapterRegistry.adapter_for(provider);
+            if !account.shared_home_links.is_empty() && adapter.spec().native_env_var.is_some() {
+                bail!(
+                    "--share has no effect for {provider}: its profile does not replace your home"
+                );
+            }
+            let env_profile = adapter.build_environment(&account, &locked.paths.profiles_dir);
+            adapter
+                .clear_auth(&env_profile)
+                .with_context(|| format!("failed to clear stale credentials for {id}"))?;
+            env_profile
+                .prepare(&locked.paths.home_dir)
+                .with_context(|| format!("failed to prepare profile for {id}"))?;
+
+            locked
+                .config
+                .connect_account(account.clone(), Utc::now(), Coat::shade_count);
+            locked.save_config()?;
+            writeln!(
+                out,
+                "Added account '{id}' ({provider}) at {}",
+                env_profile.profile_dir.display()
+            )?;
+            if let Some(caveat) = adapter.spec().allowlist.login_caveat {
+                writeln!(out, "note: {caveat}")?;
+            }
+            added_account = Some(account);
+            Ok(())
+        })?;
+
+        if let Some(account) = added_account {
+            if no_login {
+                writeln!(out, "next: run `toly login {}`", account.id)?;
+            } else {
+                Login::run(app, &account, out)?;
+            }
+        }
+        Ok(())
+    }
+}

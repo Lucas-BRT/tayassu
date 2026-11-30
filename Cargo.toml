@@ -1,12 +1,12 @@
 [workspace]
 resolver = "3"
 members = [
-    "apps/tayassu",
-    "crates/tayassu-core",
-    "crates/tayassu-macros",
-    "crates/tayassu-mascot",
-    "crates/tayassu-providers",
-    "crates/tayassu-store",
+    "apps/toly",
+    "crates/toly-core",
+    "crates/toly-macros",
+    "crates/toly-mascot",
+    "crates/toly-providers",
+    "crates/toly-store",
     "tools/mascot-preview",
 ]
 
@@ -15,7 +15,7 @@ version = "0.6.1"
 edition = "2024"
 rust-version = "1.99.1"
 license = "MIT"
-repository = "https://github.com/Lucas-BRT/tayassu"
+repository = "https://github.com/Lucas-BRT/toly"
 
 [workspace.dependencies]
 anyhow = "1.0"
@@ -43,11 +43,11 @@ toml = "0.8"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
-tayassu-core = { path = "crates/tayassu-core" }
-tayassu-macros = { path = "crates/tayassu-macros" }
-tayassu-mascot = { path = "crates/tayassu-mascot" }
-tayassu-providers = { path = "crates/tayassu-providers" }
-tayassu-store = { path = "crates/tayassu-store" }
+toly-core = { path = "crates/toly-core" }
+toly-macros = { path = "crates/toly-macros" }
+toly-mascot = { path = "crates/toly-mascot" }
+toly-providers = { path = "crates/toly-providers" }
+toly-store = { path = "crates/toly-store" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

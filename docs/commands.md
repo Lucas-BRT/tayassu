@@ -1,8 +1,8 @@
 # Command reference
 
-`tayassu [COMMAND]`. Without a command it runs `ls`. Every command accepts
+`toly [COMMAND]`. Without a command it runs `ls`. Every command accepts
 `-h`/`--help`; `-V`/`--version` prints the version. **Unreleased** marks
-behaviour that is not in 0.6.1.
+behaviour that tayassu 0.6.1 did not have.
 
 Providers are `agy`, `claude`, `codex`, `copilot`, `opencode` and `custom`
 (`antigravity`, `claude-code` and `github-copilot` are accepted aliases). Account
@@ -20,11 +20,11 @@ lower case.
 | [`setup`](#setup), [`activate`](#activate) | Probe timer, completion and wrappers. |
 | [`config`](#config), [`cooldown`](#cooldown) | Settings and manual cooldowns. |
 | [`doctor`](#doctor) | Diagnose problems. |
-| [`update`](#update), [`providers update`](#providers-update), [`uninstall`](#uninstall) | Maintenance. |
+| [`update`](#update), [`providers update`](#providers-update), [`migrate`](#migrate), [`uninstall`](#uninstall) | Maintenance. |
 
 ## ls
 
-`tayassu ls [PROVIDER] [--model <BUCKET>] [--list-models] [--json]`
+`toly ls [PROVIDER] [--model <BUCKET>] [--list-models] [--json]`
 
 | Option | Effect |
 | --- | --- |
@@ -37,12 +37,12 @@ Reads saved data only. See
 
 ## dash
 
-`tayassu dash` (alias `dashboard`). Keys are listed in
+`toly dash` (alias `dashboard`). Keys are listed in
 [everyday use](everyday-use.md#use-the-dashboard).
 
 ## probe
 
-`tayassu probe [ACCOUNT|PROVIDER] [--notify]`
+`toly probe [ACCOUNT|PROVIDER] [--notify]`
 
 Without a target, probes every enabled account. A provider name selects its
 enabled accounts; an account id selects that account even if disabled. `--notify`
@@ -52,7 +52,7 @@ uses `notify-send` when a previously recorded cooldown has cleared.
 
 ## add
 
-`tayassu add <PROVIDER> [ID] [options]`
+`toly add <PROVIDER> [ID] [options]`
 
 | Option | Default | Effect |
 | --- | --- | --- |
@@ -65,7 +65,7 @@ uses `notify-send` when a previously recorded cooldown has cleared.
 | `--no-login` | off | Do not start the login. |
 
 **Unreleased:** the account is created with `sharing = "allowlist"`: it
-[shares your tools](safety.md#what-is-shared) and needs its own provider login. For providers where tayassu
+[shares your tools](safety.md#what-is-shared) and needs its own provider login. For providers where toly
 [cannot separate every login](safety.md#what-is-not-separated), `add` prints a
 note.
 
@@ -74,7 +74,7 @@ for this provider and id.
 
 ## import
 
-`tayassu import [options]` (alias `discover`)
+`toly import [options]` (alias `discover`)
 
 Looks for the built-in provider CLIs on `PATH`, in `~/.local/bin` and in
 `~/.opencode/bin`, and creates `<provider>-host` accounts. Accounts that already
@@ -91,32 +91,32 @@ exist are skipped.
 
 ## login
 
-`tayassu login <ID>`
+`toly login <ID>`
 
 Starts the provider's login inside the account profile, then probes the account.
 
 ## edit, enable, disable
 
-- `tayassu edit <ID> [--label <TEXT>] [--priority <0-255>]`; at least one option
+- `toly edit <ID> [--label <TEXT>] [--priority <0-255>]`; at least one option
   is required.
-- `tayassu enable <ID>` and `tayassu disable <ID>` include or exclude the account
+- `toly enable <ID>` and `toly disable <ID>` include or exclude the account
   from automatic routing.
 
 ## rm
 
-`tayassu rm <ID> [--purge]`
+`toly rm <ID> [--purge]`
 
 Removes the account from the configuration and state. Without `--purge`, the
 profile directory is kept; with it, the directory is deleted. No confirmation is
 asked.
 
-**Unreleased:** refused while the account has a live `tayassu run` session. See
+**Unreleased:** refused while the account has a live `toly run` session. See
 [removing an account](everyday-use.md#removing-an-account) for what is not
 tracked.
 
 ## run
 
-`tayassu run [PROVIDER|ACCOUNT] [ACCOUNT] [options] [-- ARGS...]`
+`toly run [PROVIDER|ACCOUNT] [ACCOUNT] [options] [-- ARGS...]`
 (aliases `r`, `x`)
 
 | Option | Default | Effect |
@@ -137,14 +137,14 @@ failover launch.
 
 ## where
 
-`tayassu where [PROVIDER|ACCOUNT] [ACCOUNT] [--account <ID>] [--chain <NAME>]
+`toly where [PROVIDER|ACCOUNT] [ACCOUNT] [--account <ID>] [--chain <NAME>]
 [--model <BUCKET>] [--policy <NAME>]`
 
 The same explanation as `run --dry-run`.
 
 ## use
 
-`tayassu use [ACCOUNT] [--chain <NAME>] [--policy <POLICY>] [--global]`
+`toly use [ACCOUNT] [--chain <NAME>] [--policy <POLICY>] [--global]`
 
 Writes [per-project settings](advanced.md#per-project-settings). At least one of
 account, `--chain` or `--policy` is required. `--global` writes the policy to
@@ -152,29 +152,29 @@ account, `--chain` or `--policy` is required. `--global` writes the policy to
 
 ## auto
 
-- `tayassu auto run [--chain <CHAIN>] [--dry-run] [-- ARGS...]`: start an agent on
+- `toly auto run [--chain <CHAIN>] [--dry-run] [-- ARGS...]`: start an agent on
   a target with measured quota. **No failover.** `--dry-run` uses the last
   recorded quota. See [automatic routing](advanced.md#automatic-routing).
-- `tayassu auto probe`: probe all accounts and enable and start the probe timer.
+- `toly auto probe`: probe all accounts and enable and start the probe timer.
   If no units exist, they are created with a 15-minute interval.
 
 ## setup
 
-`tayassu setup [--interval-minutes <N>] [--no-systemd]`
+`toly setup [--interval-minutes <N>] [--no-systemd]`
 
 Writes the probe service and timer; it does not enable the timer. The interval
 is at least 1 and defaults to `15` **every time the flag is omitted**.
 
-- `tayassu setup shell`: add provider wrappers and completion to shell startup
+- `toly setup shell`: add provider wrappers and completion to shell startup
   files.
-- `tayassu setup completion`: add or repair completion only.
+- `toly setup completion`: add or repair completion only.
 
 See [background probing](advanced.md#background-probing) and
 [shell integration](advanced.md#shell-integration).
 
 ## activate
 
-`tayassu activate <bash|zsh|fish> [--provider <PROVIDER>]... [--no-failover]`
+`toly activate <bash|zsh|fish> [--provider <PROVIDER>]... [--no-failover]`
 
 Prints wrapper functions and completion code to standard output.
 
@@ -182,25 +182,25 @@ Prints wrapper functions and completion code to standard output.
 
 | Command | Effect |
 | --- | --- |
-| `tayassu config ls` | List settings. |
-| `tayassu config get <KEY>` | Print one. |
-| `tayassu config set <KEY> <VALUE>` | Change one. |
+| `toly config ls` | List settings. |
+| `toly config get <KEY>` | Print one. |
+| `toly config set <KEY> <VALUE>` | Change one. |
 
 Keys: `default-policy` (`priority`, `most-quota`, `soonest-reset`) and
 `update-check` (`on`/`off`; also `true`/`false`, `yes`/`no`, `1`/`0`).
 
 ## cooldown
 
-Hidden from `tayassu --help`.
+Hidden from `toly --help`.
 
-- `tayassu cooldown ls`
-- `tayassu cooldown set <ID> [--minutes <N>] [--model <BUCKET>] [--reason <TEXT>]`
+- `toly cooldown ls`
+- `toly cooldown set <ID> [--minutes <N>] [--model <BUCKET>] [--reason <TEXT>]`
   (defaults: `300`, `default`, `manual`)
-- `tayassu cooldown clear <ID> [--model <BUCKET>]`
+- `toly cooldown clear <ID> [--model <BUCKET>]`
 
 ## doctor
 
-`tayassu doctor [--strict]`
+`toly doctor [--strict]`
 
 Checks that each account's executable exists, that configured shared links are
 safe and not broken, and that known credential files are not accessible to other
@@ -212,7 +212,7 @@ not probe providers.
 
 ## update
 
-`tayassu update [--check] [--version <VERSION>] [--pre] [--dry-run]`
+`toly update [--check] [--version <VERSION>] [--pre] [--dry-run]`
 
 | Option | Effect |
 | --- | --- |
@@ -228,21 +228,29 @@ and probe units are refreshed afterwards; see
 
 ## providers update
 
-`tayassu providers update [PROVIDER] [--dry-run]`
+`toly providers update [PROVIDER] [--dry-run]`
 
 Runs each installed CLI's own updater with your real home directory: `agy
 update`, `claude update`, `copilot update` and `opencode upgrade`, including the
-executables set as `binary_override`. tayassu has no updater command for Codex or
+executables set as `binary_override`. toly has no updater command for Codex or
 custom CLIs; update them the way you installed them.
+
+## migrate
+
+`toly migrate [--dry-run] [-y|--yes]`
+
+**Unreleased.** Moves the data of tayassu, the former name, and replaces its
+probe timer and shell hooks. See
+[coming from tayassu](getting-started.md#coming-from-tayassu).
 
 ## uninstall
 
-`tayassu uninstall [--dry-run] [-y|--yes] [--purge]`
+`toly uninstall [--dry-run] [-y|--yes] [--purge]`
 
 Removes shell hooks, completion, probe units and the binary. `--purge` also
 deletes all configuration, state and profiles. It asks for confirmation unless
 `--yes` is given.
 
-**Unreleased:** `--purge` is refused while any account has a live `tayassu run`
-session, even with `--yes`. In 0.6.1 it does not check. See
+**Unreleased:** `--purge` is refused while any account has a live `toly run`
+session, even with `--yes`. In tayassu 0.6.1 it does not check. See
 [uninstall](everyday-use.md#uninstall) for what is not tracked.
