@@ -20,7 +20,7 @@ usage limits, and do not want to log out and back in to switch.
 ## What it does
 
 - Gives each account its own profile, so you can stay logged in to several.
-  ([Custom CLIs need extra care](docs/advanced.md#custom-providers).)
+  ([Some logins cannot be separated](docs/safety.md#what-is-not-separated).)
 - Shows quota, cooldowns and login state in a table or a terminal dashboard.
 - Picks an account by policy, with fallback chains and per-project preferences.
 - Retries once on another account when it detects a rate limit.
@@ -82,8 +82,11 @@ The pages follow `develop` and mark **Unreleased** behaviour.
 ## Safety
 
 - **Profiles separate accounts; they are not a sandbox.** An agent runs as your
-  user. For some providers your real home is also
-  [linked into the profile](docs/safety.md#what-is-shared).
+  user, and [some of your settings and tooling are
+  shared](docs/safety.md#what-is-shared) with each profile. **Unreleased:** new
+  accounts share only a per-provider list;
+  [older accounts](docs/safety.md#older-accounts), and 0.6.x, can share logins
+  with your home.
 - `tayassu rm <id> --purge` deletes that account's profile, without
   confirmation.
 - `tayassu uninstall --purge` deletes **all** profiles and credentials.

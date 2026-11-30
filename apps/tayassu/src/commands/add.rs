@@ -25,6 +25,10 @@ pub struct Add {
     /// Optional custom binary path or executable name.
     #[arg(long)]
     binary: Option<String>,
+    /// Extra path, relative to your home, to link into the profile (repeatable). For `agy`,
+    /// `opencode` and `custom`. Do not name a path where the CLI keeps its login.
+    #[arg(long = "share", value_name = "PATH")]
+    share: Vec<String>,
     /// Register only; skip the interactive login.
     #[arg(long)]
     no_login: bool,
@@ -38,6 +42,7 @@ impl Execute for Add {
         let priority = self.priority;
         let binary = self.binary;
         let no_login = self.no_login;
+        let share = self.share;
         let mut added_account = None;
 
         app.with_current_config(|locked| {
@@ -53,8 +58,14 @@ impl Execute for Add {
             let mut account = AccountConfig::new(id.clone(), provider, label);
             account.priority = priority;
             account.binary_override = binary;
+            account.shared_home_links = share;
 
             let adapter = AdapterRegistry.adapter_for(provider);
+            if !account.shared_home_links.is_empty() && adapter.spec().native_env_var.is_some() {
+                bail!(
+                    "--share has no effect for {provider}: its profile does not replace your home"
+                );
+            }
             let env_profile = adapter.build_environment(&account, &locked.paths.profiles_dir);
             adapter
                 .clear_auth(&env_profile)
@@ -70,6 +81,9 @@ impl Execute for Add {
                 "Added account '{id}' ({provider}) at {}",
                 env_profile.profile_dir.display()
             )?;
+            if let Some(caveat) = adapter.spec().allowlist.login_caveat {
+                writeln!(out, "note: {caveat}")?;
+            }
             added_account = Some(account);
             Ok(())
         })?;

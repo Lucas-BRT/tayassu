@@ -77,6 +77,9 @@ tayassu import
 Each CLI found becomes an account named `<provider>-host`, so Claude Code becomes
 `claude-host`. Your original files stay where they are.
 
+Importing is how you reuse a login on purpose. An account created with
+[`add`](everyday-use.md#add-an-account) asks for its own login instead.
+
 Some accounts need a fresh login inside their new profile. When `import` prints
 `next: run ...`, run that command, for example:
 
