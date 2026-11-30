@@ -53,11 +53,26 @@ selected automatically.
 ```bash
 git clone https://github.com/Lucas-BRT/toly.git
 cd toly
-cargo install --locked --path apps/toly
+just install
 ```
 
-This builds the branch you have checked out, and `toly update` will not
-replace a binary installed by Cargo.
+`just install` builds the branch you have checked out, installs it with Cargo into
+`~/.cargo/bin` (or `CARGO_INSTALL_ROOT`) and sets up shell completion. It needs
+[`just`](https://github.com/casey/just); without it, run
+`cargo install --locked --path apps/toly` and then `toly setup completion`.
+`toly update` will not replace a binary installed by Cargo.
+
+Run `just` alone to list every recipe. The ones for an installation are:
+
+| Recipe | What it does |
+| --- | --- |
+| `just install` | Build and install, also over an earlier installation. |
+| `just update` | Pull the current branch, fast-forward only, and install it. |
+| `just uninstall-preview` | List what uninstalling would remove. |
+| `just uninstall` | Remove the binary, shell hooks, timer and Cargo's record, after a confirmation. Accounts and logins are kept. |
+| `just purge` | The same, and delete configuration, state, profiles and their logins, after a confirmation. |
+| `just shell-wrappers` | Turn on the [shell wrappers](advanced.md#shell-integration). |
+| `just probe-timer` | Install the systemd timer that probes in the background. |
 
 ## Coming from tayassu
 

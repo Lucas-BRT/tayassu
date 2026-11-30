@@ -31,7 +31,8 @@ How much quota information is available
 ## Install
 
 There is no release under the Toly name yet. Until there is,
-[build from source](docs/getting-started.md#build-from-source).
+[build from source](docs/getting-started.md#build-from-source): in a clone,
+`just install` installs it and `just` lists the other recipes.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Lucas-BRT/toly/main/install.sh | bash
