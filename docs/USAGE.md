@@ -203,6 +203,12 @@ the probe interval and leaves hand-edited or unreadable unit files unchanged,
 reporting them. Changed units are applied with `systemctl --user daemon-reload`
 and `try-restart`, so an active timer is re-armed and a stopped one stays stopped.
 
+An update is run by the binary being replaced. Releases up to v0.6.1 leave the
+service pointing at `tayassu (deleted)` and reset the interval to 15 minutes.
+The first command run with a fixed release (for example `tayassu ls`) repairs
+the path and restarts the timer. It cannot recover a lost interval; set it again
+with `tayassu setup --interval-minutes <n>`.
+
 If GitHub's unauthenticated API quota is exhausted, retry after the time shown
 or set `TAYASSU_GITHUB_TOKEN`. With GitHub CLI already signed in, run:
 
