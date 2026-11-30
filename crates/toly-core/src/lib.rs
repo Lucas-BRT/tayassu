@@ -4,6 +4,7 @@ pub mod account;
 pub mod error;
 pub mod quota;
 pub mod router;
+pub mod usage;
 
 pub use account::{
     AccountConfig, AccountId, DEFAULT_ACCOUNT_PRIORITY, DEFAULT_MODEL_BUCKET, MAX_ACCOUNT_ID_LEN,
@@ -17,6 +18,7 @@ pub use quota::{
     StatusLookup, WindowPeriod, WindowState, format_countdown,
 };
 pub use router::{AccountRouter, FallbackTarget, SelectionPolicy, Unavailability};
+pub use usage::{Metric, MetricPeriod, MetricReading, MetricRole, MetricScope, Money};
 
 #[cfg(test)]
 mod tests {

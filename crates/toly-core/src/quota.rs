@@ -1,5 +1,6 @@
 use crate::account::{AccountConfig, AccountId, DEFAULT_MODEL_BUCKET, ModelBucket};
 use crate::error::CoreError;
+use crate::usage::Metric;
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -429,6 +430,9 @@ pub struct AccountStatus {
     /// `OpenRouter` key budget, when provided by the current probe.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_budget: Option<KeyBudget>,
+    /// What the current probe reported beyond [`Self::windows`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub metrics: Vec<Metric>,
     /// Recorded cooldown entries per model bucket.
     #[serde(default)]
     pub cooldowns: Vec<CooldownEntry>,
@@ -472,6 +476,7 @@ impl AccountStatus {
             windows: Vec::new(),
             model_buckets: BTreeMap::new(),
             key_budget: None,
+            metrics: Vec::new(),
             cooldowns: Vec::new(),
             last_probe_error: None,
             active_sessions: 0,

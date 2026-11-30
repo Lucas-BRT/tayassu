@@ -5,7 +5,10 @@
 
 use super::percent_left;
 use serde_json::Value;
-use toly_core::{MAX_REMAINING_PERCENT, ModelBucket, QuotaWindow};
+use toly_core::{
+    MAX_REMAINING_PERCENT, Metric, MetricPeriod, MetricReading, MetricRole, MetricScope,
+    ModelBucket, Money, QuotaWindow,
+};
 
 /// The meters read: key, window label as the usage screen writes it, and model bucket.
 /// The labels are what tells routing the length of each window.
@@ -71,6 +74,44 @@ pub(super) fn windows(answer: &Value) -> Result<Vec<QuotaWindow>, &'static str> 
         return Err("no Claude meter could be read");
     }
     Ok(windows)
+}
+
+/// Paid usage of a `get_usage` answer, the reserve for when the plan's limits are used
+/// up. Anything not understood leaves it out, which counts as not usable.
+pub(super) fn metrics(answer: &Value) -> Vec<Metric> {
+    paid_usage(&answer["rate_limits"]).into_iter().collect()
+}
+
+fn paid_usage(limits: &Value) -> Option<Metric> {
+    let spend = &limits["spend"];
+    let enabled = spend["enabled"].as_bool()?;
+    let used = money(&spend["used"])?;
+    let limit = match &spend["limit"] {
+        Value::Null => None,
+        value => Some(money(value)?),
+    };
+    let reached = limits["extra_usage"]["spend_limit_reached"].as_bool() == Some(true)
+        || limit.as_ref().is_some_and(|limit| {
+            limit.currency != used.currency
+                || limit.exponent != used.exponent
+                || used.minor >= limit.minor
+        });
+    Some(Metric {
+        scope: MetricScope::Account,
+        period: MetricPeriod::Month,
+        reading: MetricReading::Spend { used, limit },
+        role: MetricRole::Reserve {
+            usable: enabled && !reached,
+        },
+    })
+}
+
+fn money(value: &Value) -> Option<Money> {
+    Some(Money {
+        minor: value["amount_minor"].as_u64()?,
+        currency: value["currency"].as_str()?.to_owned(),
+        exponent: u8::try_from(value["exponent"].as_u64()?).ok()?,
+    })
 }
 
 /// Statusline keys of the two account meters, in the order of [`METERS`].
@@ -157,6 +198,31 @@ mod tests {
             ]
         );
         assert!(windows[0].resets_at.is_some() && windows[1].resets_at.is_none());
+    }
+
+    #[test]
+    fn paid_usage_is_a_reserve_only_while_it_could_pay() {
+        let amount = |minor| json!({"amount_minor": minor, "currency": "USD", "exponent": 2});
+        let read = |enabled: bool, limit: Value, reached: bool| {
+            let mut answer = answer();
+            answer["rate_limits"]["spend"] =
+                json!({"enabled": enabled, "used": amount(250), "limit": limit});
+            answer["rate_limits"]["extra_usage"] = json!({"spend_limit_reached": reached});
+            metrics(&answer)
+        };
+        let usable = |metrics: Vec<Metric>| {
+            assert_eq!(metrics.len(), 1);
+            metrics[0].role == MetricRole::Reserve { usable: true }
+        };
+
+        assert!(usable(read(true, Value::Null, false)));
+        assert!(usable(read(true, amount(1000), false)));
+        assert!(!usable(read(false, Value::Null, false)));
+        assert!(!usable(read(true, Value::Null, true)));
+        assert!(!usable(read(true, amount(250), false)));
+        // A limit in a form that is not understood could be exceeded.
+        assert_eq!(read(true, json!({"dollars": 10}), false), Vec::new());
+        assert_eq!(metrics(&answer()), Vec::new());
     }
 
     #[test]

@@ -28,8 +28,13 @@ pub fn parse_quota_snapshot(
         provider,
         reason: reason.to_owned(),
     })?;
+    let metrics = match provider {
+        ProviderKind::Claude => claude::metrics(snapshot),
+        _ => Vec::new(),
+    };
     Ok(ProbeOutput {
         windows,
+        metrics,
         ..ProbeOutput::default()
     })
 }

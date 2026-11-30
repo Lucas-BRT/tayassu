@@ -801,6 +801,8 @@ pub struct ProbeOutput {
     pub model_buckets: std::collections::BTreeMap<ModelBucket, ModelBucket>,
     /// Current `OpenRouter` key budget if provided.
     pub key_budget: Option<toly_core::KeyBudget>,
+    /// What else the provider reported about usage.
+    pub metrics: Vec<toly_core::Metric>,
 }
 
 /// Contract implemented by each AI CLI provider adapter.
