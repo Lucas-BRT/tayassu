@@ -2,6 +2,7 @@ use crate::agents::AgentRoute;
 use crate::app::{App, Execute};
 use crate::commands::account_ops;
 use crate::commands::login::Login;
+use crate::observer::Unattended;
 use crate::probing::probe_accounts;
 use crate::tui::{self, Departure};
 use crate::update_notifier::UpdateNotifier;
@@ -141,7 +142,7 @@ impl Execute for Dash {
         match departure {
             None => Ok(()),
             Some(Departure::Run(target)) => {
-                app.run_agent(&target.request(false), &mut out)?
+                app.run_agent(&target.request(false), &mut Unattended, &mut out)?
                     .exit_process_if_failed();
                 Ok(())
             }

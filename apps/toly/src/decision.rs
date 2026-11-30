@@ -1,7 +1,9 @@
 //! Which account routing chose and why the others were passed over, as data.
 
+use crate::routing::RunRequest;
 use std::fmt;
 use std::io::{self, Write};
+use std::path::PathBuf;
 use toly_core::{
     AccountConfig, AccountId, FallbackTarget, ModelBucket, SelectionPolicy, Unavailability,
 };
@@ -102,6 +104,40 @@ pub(crate) struct RoutingDecision {
     pub(crate) project_preference: Option<AccountId>,
     /// Every other configured account, in configuration order, once per matching target.
     pub(crate) skipped: Vec<SkippedAccount>,
+}
+
+/// What a run would launch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RunPlan {
+    pub(crate) decision: RoutingDecision,
+    pub(crate) executable: PathBuf,
+    /// Variables that put the agent in the account's profile.
+    pub(crate) environment: Vec<(String, String)>,
+    /// What the agent would be given.
+    pub(crate) arguments: Vec<String>,
+}
+
+impl RunPlan {
+    /// Writes what `--dry-run` and `where` print for `req`.
+    pub(crate) fn write_to(&self, out: &mut impl Write, req: &RunRequest) -> io::Result<()> {
+        // Nothing was fetched: say so when the request would have fetched quota.
+        let quota_note = req
+            .require_quota
+            .then_some("last recorded measurement (dry-run)");
+        self.decision.write_to(out, quota_note)?;
+        let Selection {
+            account, bucket, ..
+        } = &self.decision.selection;
+        writeln!(out, "target: {}:{bucket}", account.provider)?;
+        writeln!(out, "executable: {}", self.executable.display())?;
+        for (key, value) in &self.environment {
+            writeln!(out, "env: {key}={value}")?;
+        }
+        if !self.arguments.is_empty() {
+            writeln!(out, "args: {:?}", self.arguments)?;
+        }
+        Ok(())
+    }
 }
 
 impl RoutingDecision {
