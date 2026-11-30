@@ -1,0 +1,24 @@
+╭ toly > Failover ─────────────────────────────────────────────────────────────╮
+│                                                                              │
+│                  claude-work hit its usage limit and exited                  │
+│                                                                              │
+│                                                                              │
+│             ▗▟█▛▛▜▖                                     ▄ ▄▀▜▜▄              │
+│             ▙█▛▐▐▌█                ----->              ▄▄▀▀█▟▟██▄            │
+│             ▝▜▟▙▙▟▘                                   ▀▀▀▄▀▀  ██             │
+│            claude-work                                claude-home            │
+│            resets in 4h59m                            ready                  │
+│                                                                              │
+│                                                                              │
+│             Starting claude again on claude-home, same arguments.            │
+│                        This is a new run of the agent.                       │
+│                                                                              │
+│                                                                              │
+│                                Launching in 2s                               │
+│                       [####################          ]                       │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│──────────────────────────────────────────────────────────────────────────────│
+│ esc stop and go back                                                         │
+╰──────────────────────────────────────────────────────────────────────────────╯

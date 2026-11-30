@@ -16,13 +16,6 @@ use toly_core::AccountId;
 pub(super) use model::{HomeData, HomeModel};
 pub(super) use view::HomeFrame;
 
-/// What the program does after the interface closes at the user's request.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Departure {
-    Run(AgentTarget),
-    Login(AccountId),
-}
-
 /// What a key on the home asks the event loop to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum HomeEffect {
@@ -30,7 +23,10 @@ pub(super) enum HomeEffect {
     Quit,
     Probe,
     Accounts(Option<AccountId>),
-    Leave(Departure),
+    /// Run an agent, which takes the terminal.
+    Run(AgentTarget),
+    /// Log an account in, which takes the terminal.
+    Login(AccountId),
 }
 
 /// What the user has typed and selected on the home.
@@ -56,6 +52,11 @@ impl HomeState {
     }
 
     /// Keeps the selection and the page valid after the accounts changed.
+    /// Replaces the answer to the last choice.
+    pub(super) fn set_notice(&mut self, notice: impl Into<String>) {
+        self.notice = Some(notice.into());
+    }
+
     pub(super) fn clamp(&mut self, model: &HomeModel, now: Duration) {
         self.selected = self.selected.min(self.lines(model).len().saturating_sub(1));
         let last = herd::pages(model.herd.len()) - 1;
@@ -119,8 +120,8 @@ impl HomeState {
             Action::Quit => HomeEffect::Quit,
             Action::Probe => HomeEffect::Probe,
             Action::Accounts(id) => HomeEffect::Accounts(id),
-            Action::Run(target) => HomeEffect::Leave(Departure::Run(target)),
-            Action::Login(id) => HomeEffect::Leave(Departure::Login(id)),
+            Action::Run(target) => HomeEffect::Run(target),
+            Action::Login(id) => HomeEffect::Login(id),
         };
         self.close_prompt();
         effect

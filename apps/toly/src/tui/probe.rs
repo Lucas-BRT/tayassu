@@ -3,10 +3,13 @@
 use crate::probing::ProbeProgress;
 use anyhow::Result;
 use std::collections::HashSet;
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use toly_core::AccountId;
 use toly_store::RuntimeState;
+
+/// A probe to run: it updates the state, reporting each account, and returns a summary.
+pub(crate) type ProbeJob =
+    Box<dyn FnOnce(&mut RuntimeState, &mut dyn FnMut(&ProbeProgress<'_>)) -> Result<String> + Send>;
 
 /// Message from the dashboard probe worker to the event loop.
 pub(super) enum ProbeMessage {
@@ -31,13 +34,7 @@ pub(super) struct PendingProbe {
 
 impl PendingProbe {
     /// Runs `probe` on its own thread, forwarding each account result as it arrives.
-    pub(super) fn start<F>(probe: Arc<F>, mut snapshot: RuntimeState) -> Self
-    where
-        F: Fn(&mut RuntimeState, &mut dyn FnMut(&ProbeProgress<'_>)) -> Result<String>
-            + Send
-            + Sync
-            + 'static,
-    {
+    pub(super) fn start(probe: ProbeJob, mut snapshot: RuntimeState) -> Self {
         let (sender, receiver) = mpsc::channel();
         std::thread::spawn(move || {
             // Sending only fails after the dashboard has closed.

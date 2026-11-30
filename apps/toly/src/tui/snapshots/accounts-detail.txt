@@ -12,8 +12,8 @@
 │                                                                              │
 │                                                                              │
 │                                                                              │
-│                                                                              │
-│  > Log in again                                                              │
+│  > Run on this account                                                       │
+│    Log in again                                                              │
 │    Disable                                                                   │
 │    Edit label and priority                                                   │
 │    Remove...                                                                 │

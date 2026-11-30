@@ -2,13 +2,18 @@
 
 use super::EVENT_POLL_MS;
 use super::accounts::{AccountsData, AccountsEffect, AccountsFrame, AccountsState};
-use super::home::{Departure, HomeData, HomeEffect, HomeFrame, HomeModel, HomeState};
-use super::probe::{PendingProbe, sync_dashboard_state};
+use super::home::{HomeData, HomeEffect, HomeFrame, HomeModel, HomeState};
+use super::launch::flow::{Handoff, Look, run_session, take_back};
+use super::launch::view::SummaryFrame;
+use super::launch::{SessionEnd, SummaryAction, SummaryState};
+use super::probe::{PendingProbe, ProbeJob, sync_dashboard_state};
 use super::terminal::TerminalGuard;
 use super::theme::Theme;
 use super::view::{fits_minimum, render_backdrop};
-use crate::agents::AgentRoute;
-use crate::probing::ProbeProgress;
+use crate::agents::{AgentRoute, AgentTarget};
+use crate::observer::RunObserver;
+use crate::routing::RunRequest;
+use crate::spawn::AgentExit;
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers, MouseEventKind};
@@ -18,9 +23,8 @@ use ratatui::layout::Rect;
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::Path;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
-use toly_core::{AccountConfig, AccountId};
+use std::time::{Duration, Instant, SystemTime};
+use toly_core::{AccountConfig, AccountId, StatusLookup};
 use toly_mascot::{Mascot, Motion};
 use toly_store::RuntimeState;
 use toly_store::{AnimationSetting, AppConfig};
@@ -73,6 +77,27 @@ pub(crate) trait Host {
 
     /// Where the profile of `account` is.
     fn profile_of(&self, account: &AccountConfig) -> String;
+
+    /// Runs the agent `request` asks for, in the terminal as it is.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the run cannot be carried out.
+    fn run_agent(
+        &mut self,
+        request: &RunRequest,
+        observer: &mut dyn RunObserver,
+    ) -> Result<AgentExit>;
+
+    /// Logs `account` in, in the terminal as it is.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the login does not succeed.
+    fn login(&mut self, account: &AccountId) -> Result<()>;
+
+    /// A probe of one account, or of all of them.
+    fn probe_job(&self, only: Option<&AccountId>) -> ProbeJob;
 }
 
 /// What the interface shows that does not change while it is open.
@@ -82,6 +107,56 @@ pub(crate) struct Surroundings<'a> {
     pub(crate) project: String,
     /// A newer release known from the last update check.
     pub(crate) update: Option<String>,
+}
+
+/// What keeps the shown state current: a running probe and the state file.
+struct Feed<'a> {
+    pending: Option<PendingProbe>,
+    state_file: &'a Path,
+    seen: Option<SystemTime>,
+}
+
+impl<'a> Feed<'a> {
+    fn new(state_file: &'a Path) -> Self {
+        Self {
+            pending: None,
+            state_file,
+            seen: modified(state_file),
+        }
+    }
+
+    /// Takes in what the probe reported, or what another process saved.
+    fn sync(&mut self, state: &mut RuntimeState, status: &mut String) {
+        sync_dashboard_state(
+            &mut self.pending,
+            state,
+            self.state_file,
+            &mut self.seen,
+            status,
+        );
+    }
+
+    /// Reads the state that a command which had the terminal may have changed.
+    fn reload(&mut self, state: &mut RuntimeState) {
+        // On failure the shown state is kept; the next change of the file is read again.
+        if let Ok(saved) = RuntimeState::load(self.state_file) {
+            *state = saved;
+            self.seen = modified(self.state_file);
+        }
+    }
+
+    /// Starts `job` unless a probe is already running; whether it started.
+    fn probe(&mut self, job: ProbeJob, state: &RuntimeState) -> bool {
+        let idle = self.pending.is_none();
+        if idle {
+            self.pending = Some(PendingProbe::start(job, state.clone()));
+        }
+        idle
+    }
+}
+
+fn modified(file: &Path) -> Option<SystemTime> {
+    std::fs::metadata(file).and_then(|m| m.modified()).ok()
 }
 
 /// The key a terminal event stands for. The wheel moves the selection like the arrows.
@@ -107,6 +182,7 @@ fn is_quit(code: KeyCode, modifiers: KeyModifiers) -> bool {
 enum Screen {
     Home,
     Accounts,
+    Summary,
 }
 
 /// What a key asks of the event loop.
@@ -116,7 +192,9 @@ enum Step {
     Probe,
     SetEnabled(AccountId, bool),
     Quit,
-    Leave(Departure),
+    /// Run an agent: what it is called and what is asked.
+    Launch(Box<(String, RunRequest)>),
+    Login(AccountId),
 }
 
 /// What one frame shows, and what its keys act on.
@@ -137,6 +215,31 @@ struct Interface {
     home: HomeState,
     accounts: AccountsState,
     mascot: Mascot,
+    /// The last run, until the next one.
+    ended: Option<Ended>,
+}
+
+/// A finished run and what is needed to repeat it.
+struct Ended {
+    end: SessionEnd,
+    request: RunRequest,
+    choice: SummaryState,
+}
+
+/// The account `request` is expected to run on, if the routes tell.
+fn expected_account(request: &RunRequest, routes: &[AgentRoute]) -> Option<AccountId> {
+    request.account.clone().or_else(|| {
+        let route = routes.iter().find(|route| {
+            let asked = route.target.request(false);
+            asked.provider == request.provider && asked.chain == request.chain
+        })?;
+        let selection = route.selection.as_ref().ok()?;
+        Some(selection.account.id.clone())
+    })
+}
+
+fn launch_of(target: &AgentTarget) -> Step {
+    Step::Launch(Box::new((target.name(), target.request(false))))
 }
 
 impl Interface {
@@ -148,6 +251,7 @@ impl Interface {
             home: HomeState::default(),
             accounts: AccountsState::default(),
             mascot: Mascot::new(options.motion, options.theme.color_mode()),
+            ended: None,
         }
     }
 
@@ -182,9 +286,12 @@ impl Interface {
                 if !render_backdrop(frame, &self.theme) {
                     return;
                 }
-                match self.screen {
-                    Screen::Home => home.render(frame, frame.area()),
-                    Screen::Accounts => accounts.render(frame, frame.area()),
+                match (self.screen, &self.ended) {
+                    (Screen::Accounts, _) => accounts.render(frame, frame.area()),
+                    (Screen::Summary, Some(ended)) => {
+                        self.summary(ended, shown, elapsed).render(frame);
+                    }
+                    (Screen::Home | Screen::Summary, _) => home.render(frame, frame.area()),
                 }
             })
             .map_err(|error| anyhow::anyhow!("failed to draw TUI frame: {error}"))?
@@ -195,6 +302,63 @@ impl Interface {
             .and_then(|_| home.next_change())
             .map_or(idle, |change| change.min(idle));
         Ok((area, wait))
+    }
+
+    fn summary<'a>(
+        &'a self,
+        ended: &'a Ended,
+        shown: Shown<'a>,
+        elapsed: Duration,
+    ) -> SummaryFrame<'a> {
+        let account = ended.end.record.last_account();
+        SummaryFrame {
+            state: &ended.choice,
+            end: &ended.end,
+            theme: &self.theme,
+            mascot: self.mascot,
+            status: account.and_then(|id| shown.data.statuses.status_for(id)),
+            checking: shown
+                .probed
+                .zip(account)
+                .is_some_and(|(done, id)| !done.contains(id)),
+            now: shown.data.now,
+            elapsed,
+        }
+    }
+
+    fn on_summary_key(&mut self, code: KeyCode, modifiers: KeyModifiers) -> Step {
+        if modifiers.contains(KeyModifiers::CONTROL) {
+            return if code == KeyCode::Char('c') {
+                Step::Quit
+            } else {
+                Step::Stay
+            };
+        }
+        let Some(ended) = &mut self.ended else {
+            self.screen = Screen::Home;
+            return Step::Stay;
+        };
+        // As on the accounts screens, `q` goes back.
+        let code = if code == KeyCode::Char('q') {
+            KeyCode::Esc
+        } else {
+            code
+        };
+        match ended.choice.handle_key(code, &ended.end) {
+            None => Step::Stay,
+            Some(SummaryAction::Home) => {
+                self.screen = Screen::Home;
+                Step::Stay
+            }
+            Some(SummaryAction::RunAgain) => {
+                Step::Launch(Box::new((ended.end.asked.clone(), ended.request.clone())))
+            }
+            Some(SummaryAction::Accounts(account)) => {
+                self.accounts.open(account);
+                self.screen = Screen::Accounts;
+                Step::Stay
+            }
+        }
     }
 
     fn on_key(
@@ -219,7 +383,8 @@ impl Interface {
                         self.screen = Screen::Accounts;
                         Step::Stay
                     }
-                    HomeEffect::Leave(departure) => Step::Leave(departure),
+                    HomeEffect::Run(target) => launch_of(&target),
+                    HomeEffect::Login(account) => Step::Login(account),
                 }
             }
             Screen::Accounts => match self.accounts.handle_key(code, modifiers, shown.data) {
@@ -233,9 +398,19 @@ impl Interface {
                     self.accounts.show_progress();
                     Step::Probe
                 }
-                AccountsEffect::Login(account) => Step::Leave(Departure::Login(account)),
+                AccountsEffect::Login(account) => Step::Login(account),
+                AccountsEffect::Run(id) => {
+                    let asked = shown
+                        .data
+                        .accounts
+                        .iter()
+                        .find(|account| account.id == id)
+                        .map_or_else(|| id.to_string(), |account| account.provider.to_string());
+                    Step::Launch(Box::new((asked, RunRequest::on_account(id))))
+                }
                 AccountsEffect::SetEnabled(account, enabled) => Step::SetEnabled(account, enabled),
             },
+            Screen::Summary => self.on_summary_key(code, modifiers),
         }
     }
 
@@ -244,6 +419,63 @@ impl Interface {
         let tick =
             usize::try_from(now.timestamp_millis().unsigned_abs() / EVENT_POLL_MS).unwrap_or(0);
         self.status = probe.status_line(SPINNER[tick % SPINNER.len()]);
+    }
+
+    /// Runs an agent and shows what became of it, reading its quota again behind that.
+    fn launch(
+        &mut self,
+        guard: &mut TerminalGuard,
+        host: &mut impl Host,
+        feed: &mut Feed<'_>,
+        state: &mut RuntimeState,
+        handoff: Handoff,
+    ) -> Result<()> {
+        let look = Look {
+            theme: self.theme,
+            mascot: self.mascot,
+        };
+        let request = handoff.request.clone();
+        let end = run_session(guard, look, host, handoff)?;
+        feed.reload(state);
+        if let Some(account) = end.record.last_account() {
+            feed.probe(host.probe_job(Some(account)), state);
+        }
+        self.status.clear();
+        self.ended = Some(Ended {
+            end,
+            request,
+            choice: SummaryState::default(),
+        });
+        self.screen = Screen::Summary;
+        Ok(())
+    }
+
+    /// Logs an account in on the shell screen and comes back to the open screen.
+    fn sign_in(
+        &mut self,
+        guard: &mut TerminalGuard,
+        host: &mut impl Host,
+        feed: &mut Feed<'_>,
+        state: &mut RuntimeState,
+        account: &AccountId,
+    ) -> Result<()> {
+        guard.release();
+        let result = host.login(account);
+        take_back(guard)?;
+        feed.reload(state);
+        self.after_login(account, &result);
+        Ok(())
+    }
+
+    fn after_login(&mut self, account: &AccountId, result: &Result<()>) {
+        let notice = match result {
+            Ok(()) => format!("Logged in '{account}'"),
+            Err(error) => format!("Login of '{account}' failed: {error:#}"),
+        };
+        match self.screen {
+            Screen::Accounts => self.accounts.set_notice(notice),
+            Screen::Home | Screen::Summary => self.home.set_notice(notice),
+        }
     }
 
     fn after_toggle(&mut self, account: &AccountId, enabled: bool, result: Result<()>) {
@@ -255,53 +487,35 @@ impl Interface {
     }
 }
 
-/// Runs the interactive interface until the user quits or asks for something that needs
-/// the terminal, which is returned to be done after the screen is restored.
+/// Runs the interactive interface until the user quits. Agents and logins take the
+/// terminal for as long as they run.
 ///
 /// # Errors
 ///
 /// Returns an error if terminal initialization, drawing, or event polling fails.
-pub(crate) fn run<FProbe>(
+pub(crate) fn run(
     host: &mut impl Host,
     surroundings: &Surroundings<'_>,
     runtime_state: &mut RuntimeState,
     options: UiOptions,
-    on_probe_all: FProbe,
-) -> Result<Option<Departure>>
-where
-    FProbe: Fn(&mut RuntimeState, &mut dyn FnMut(&ProbeProgress<'_>)) -> Result<String>
-        + Send
-        + Sync
-        + 'static,
-{
-    let state_file = surroundings.state_file;
+) -> Result<()> {
     let mut guard = TerminalGuard::enter(options.mouse)?;
     let mut interface = Interface::new(options);
     let opened = Instant::now();
-    let probe = Arc::new(on_probe_all);
-    let mut pending: Option<PendingProbe> = None;
-    let mut last_seen_mtime = std::fs::metadata(state_file)
-        .and_then(|m| m.modified())
-        .ok();
+    let mut feed = Feed::new(surroundings.state_file);
 
     loop {
         if crate::session::INTERRUPTS.pending() {
             break;
         }
-        sync_dashboard_state(
-            &mut pending,
-            runtime_state,
-            state_file,
-            &mut last_seen_mtime,
-            &mut interface.status,
-        );
+        feed.sync(runtime_state, &mut interface.status);
         let now = Utc::now();
         let elapsed = opened.elapsed();
-        if let Some(probe) = &pending {
+        if let Some(probe) = &feed.pending {
             interface.show_probe(probe, now);
         }
         let routes = host.routes(runtime_state);
-        let probed = pending.as_ref().map(|probe| &probe.done);
+        let probed = feed.pending.as_ref().map(|probe| &probe.done);
         let data = AccountsData {
             accounts: host.accounts(),
             statuses: &runtime_state.statuses,
@@ -344,14 +558,22 @@ where
         match interface.on_key(code, modifiers, shown, opened.elapsed()) {
             Step::Stay => {}
             Step::Quit => break,
-            Step::Leave(departure) => return Ok(Some(departure)),
-            Step::Probe if pending.is_some() => {}
+            Step::Launch(launch) => {
+                let (asked, request) = *launch;
+                let handoff = Handoff {
+                    asked,
+                    account: expected_account(&request, &routes),
+                    request,
+                };
+                interface.launch(&mut guard, host, &mut feed, runtime_state, handoff)?;
+            }
+            Step::Login(account) => {
+                interface.sign_in(&mut guard, host, &mut feed, runtime_state, &account)?;
+            }
             Step::Probe => {
-                "Probing all accounts...".clone_into(&mut interface.status);
-                pending = Some(PendingProbe::start(
-                    Arc::clone(&probe),
-                    runtime_state.clone(),
-                ));
+                if feed.probe(host.probe_job(None), runtime_state) {
+                    "Probing all accounts...".clone_into(&mut interface.status);
+                }
             }
             Step::SetEnabled(account, enabled) => {
                 let result = host.set_enabled(&account, enabled);
@@ -360,5 +582,5 @@ where
         }
     }
 
-    Ok(None)
+    Ok(())
 }

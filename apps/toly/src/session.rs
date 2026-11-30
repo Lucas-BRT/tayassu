@@ -37,10 +37,6 @@ impl Interrupts {
     }
 
     /// Forgets the presses received so far.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "for the TUI run flow, delivery 6 of issue #62")
-    )]
     pub fn clear(&self) {
         self.pending.store(false, Ordering::SeqCst);
     }

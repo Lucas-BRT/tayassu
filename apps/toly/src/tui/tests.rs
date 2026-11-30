@@ -1,7 +1,6 @@
-use super::probe::{PendingProbe, sync_dashboard_state};
+use super::probe::{PendingProbe, ProbeJob, sync_dashboard_state};
 use crate::probing::ProbeProgress;
 use chrono::Utc;
-use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::Duration;
 use toly_core::AccountId;
@@ -20,7 +19,7 @@ fn the_interface_shows_each_probe_result_before_the_run_finishes() {
     let gate = std::sync::Mutex::new(gate);
     let worker_state_file = state_file.clone();
     let worker_account = account_id.clone();
-    let probe = Arc::new(
+    let probe: ProbeJob = Box::new(
         move |state: &mut RuntimeState, on_result: &mut dyn FnMut(&ProbeProgress<'_>)| {
             let (saved, ()) = RuntimeState::update_locked(&worker_state_file, |saved| {
                 saved.status_for_mut(&worker_account).last_probed_at = Some(Utc::now());

@@ -4,7 +4,7 @@ use crate::app::App;
 use crate::decision::Selection;
 use crate::routing::RunRequest;
 use std::path::Path;
-use toly_core::{AccountRouter, ProviderKind};
+use toly_core::{AccountId, AccountRouter, ProviderKind};
 use toly_store::{ProjectConfig, RuntimeState};
 
 /// What `toly run` is asked for, without naming an account.
@@ -39,6 +39,23 @@ impl AgentTarget {
             dry_run,
             require_quota: false,
             failover: true,
+            args: Vec::new(),
+        }
+    }
+}
+
+impl RunRequest {
+    /// The request `toly run --account <id>` makes. A named account never fails over.
+    pub(crate) fn on_account(account: AccountId) -> Self {
+        Self {
+            account: Some(account),
+            provider: None,
+            chain: None,
+            model: None,
+            policy: None,
+            dry_run: false,
+            require_quota: false,
+            failover: false,
             args: Vec::new(),
         }
     }

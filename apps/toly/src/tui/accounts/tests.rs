@@ -347,6 +347,16 @@ fn keys_enable_disable_log_in_and_probe() {
     world.accounts[1].enabled = false;
     state.open(Some(alpha.clone()));
     assert!(world.screen(&state, None).contains("Enable"));
+    // A disabled account cannot be run on.
+    assert_eq!(
+        world.press(&mut state, KeyCode::Enter),
+        AccountsEffect::None
+    );
+    assert_eq!(
+        state.notice.as_deref(),
+        Some("Enable the account before running on it.")
+    );
+    world.press(&mut state, KeyCode::Char('j'));
     world.press(&mut state, KeyCode::Char('j'));
     assert_eq!(
         world.press(&mut state, KeyCode::Enter),
@@ -355,7 +365,13 @@ fn keys_enable_disable_log_in_and_probe() {
     world.press(&mut state, KeyCode::Char('k'));
     assert_eq!(
         world.press(&mut state, KeyCode::Enter),
-        AccountsEffect::Login(alpha)
+        AccountsEffect::Login(alpha.clone())
+    );
+    world.accounts[1].enabled = true;
+    state.open(Some(alpha.clone()));
+    assert_eq!(
+        world.press(&mut state, KeyCode::Enter),
+        AccountsEffect::Run(alpha)
     );
 }
 

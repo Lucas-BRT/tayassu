@@ -12,6 +12,8 @@ use toly_core::{AccountConfig, AccountStatus, ModelBucket, QuotaWindow};
 
 /// From this age or distance on, time is told in days.
 const DAYS_FROM_HOURS: i64 = 48;
+/// Most windows named in one line.
+const MAX_NAMED_WINDOWS: usize = 2;
 /// Width of the window name before its bar.
 const NAME_WIDTH: usize = 18;
 
@@ -105,6 +107,32 @@ pub(super) fn quota_line(
         Span::styled(format!("{bar} {label:<12}"), style),
         Span::raw(name.to_owned()),
     ])
+}
+
+/// What is left in `bucket` and in the account as a whole, window by window; `None` when
+/// nothing was measured.
+pub(super) fn windows_left(
+    status: &AccountStatus,
+    bucket: &ModelBucket,
+    now: DateTime<Utc>,
+) -> Option<String> {
+    let default_bucket = ModelBucket::default_bucket();
+    let named: Vec<String> = status
+        .windows
+        .iter()
+        .filter(|window| &window.bucket == bucket || window.bucket == default_bucket)
+        .filter(|window| window.resets_at.is_none_or(|reset| reset > now))
+        .filter_map(|window| {
+            let remaining = window.remaining?;
+            let name = match window.period() {
+                Some(period) => period.label(),
+                None => &window.window_name,
+            };
+            Some(format!("{name} {remaining} left"))
+        })
+        .take(MAX_NAMED_WINDOWS)
+        .collect();
+    (!named.is_empty()).then(|| named.join(", "))
 }
 
 pub(super) fn summarize_buckets(status: Option<&AccountStatus>, now: DateTime<Utc>) -> Vec<String> {

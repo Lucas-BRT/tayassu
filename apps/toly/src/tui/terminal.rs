@@ -8,7 +8,7 @@ use crossterm::terminal::{
 };
 use crossterm::{execute, queue};
 use ratatui::Terminal;
-use ratatui::backend::CrosstermBackend;
+use ratatui::backend::{Backend, CrosstermBackend};
 use std::io::{self, Stdout, Write};
 use std::panic;
 use std::sync::Once;
@@ -16,6 +16,36 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Set while the interface owns the terminal, so that it is restored exactly once.
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// Set for as long as the interface is open, also while it lends the terminal.
+static OPEN: AtomicBool = AtomicBool::new(false);
+
+/// Where log lines go. They are dropped while the interface is open: written to the
+/// terminal they would be drawn over it, or over the agent it lent the terminal to when a
+/// probe in the background fails. What a probe finds is shown by the interface itself.
+pub(crate) fn log_writer() -> Box<dyn Write> {
+    if OPEN.load(Ordering::SeqCst) {
+        Box::new(io::sink())
+    } else {
+        Box::new(io::stderr())
+    }
+}
+
+/// Keeps the log off the terminal while it lives.
+struct LogMute;
+
+impl LogMute {
+    fn start() -> Self {
+        OPEN.store(true, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for LogMute {
+    fn drop(&mut self) {
+        OPEN.store(false, Ordering::SeqCst);
+    }
+}
 
 /// Installs the panic hook once per process.
 static PANIC_HOOK: Once = Once::new();
@@ -92,58 +122,87 @@ impl Device for Tty {
 }
 
 /// Holds a device and gives it back on drop, which also covers errors and panics.
-struct Held<D: Device>(D);
+struct Held<D: Device> {
+    device: D,
+    taken: bool,
+}
 
 impl<D: Device> Held<D> {
     fn new(device: D) -> Result<Self> {
         device.take()?;
-        Ok(Self(device))
+        Ok(Self {
+            device,
+            taken: true,
+        })
     }
 
-    /// Gives the device back while `task` runs.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "used by delivery 6 of the plan")
-    )]
-    fn lend<T>(&self, task: impl FnOnce() -> T) -> Result<T> {
-        self.0.give();
-        let output = task();
-        self.0.take()?;
-        Ok(output)
+    /// Gives the device back until [`Self::reclaim`], if it is held.
+    fn release(&mut self) {
+        if std::mem::take(&mut self.taken) {
+            self.device.give();
+        }
+    }
+
+    /// Takes a released device again; whether it had been released.
+    fn reclaim(&mut self) -> Result<bool> {
+        if self.taken {
+            return Ok(false);
+        }
+        self.device.take()?;
+        self.taken = true;
+        Ok(true)
     }
 }
 
 impl<D: Device> Drop for Held<D> {
     fn drop(&mut self) {
-        self.0.give();
+        self.release();
     }
 }
 
 /// The interface's hold on the terminal.
 pub(super) struct TerminalGuard {
     pub(super) terminal: Terminal<CrosstermBackend<Stdout>>,
-    #[expect(dead_code, reason = "dropping it restores the terminal")]
     held: Held<Tty>,
+    // After `held`, so that the terminal is restored before the log returns to it.
+    #[expect(
+        dead_code,
+        reason = "dropping it lets the log reach the terminal again"
+    )]
+    muted: LogMute,
 }
 
 impl TerminalGuard {
     pub(super) fn enter(mouse: bool) -> Result<Self> {
         install_panic_hook();
+        let muted = LogMute::start();
         let held = Held::new(Tty { mouse })?;
         let terminal = Terminal::new(CrosstermBackend::new(io::stdout()))
             .context("failed to create ratatui terminal")?;
-        Ok(Self { terminal, held })
+        Ok(Self {
+            terminal,
+            held,
+            muted,
+        })
     }
 
-    /// Hands the terminal to `task`, for example an agent, then takes it back and redraws
-    /// from scratch.
-    #[expect(dead_code, reason = "used by delivery 6 of the plan")]
-    pub(super) fn suspend<T>(&mut self, task: impl FnOnce() -> T) -> Result<T> {
-        let output = self.held.lend(task)?;
-        self.terminal
-            .clear()
-            .context("failed to redraw the terminal")?;
-        Ok(output)
+    /// Hands the terminal back to the shell screen, for example for an agent.
+    pub(super) fn release(&mut self) {
+        self.held.release();
+    }
+
+    /// Takes a released terminal again and redraws it from scratch.
+    pub(super) fn reclaim(&mut self) -> Result<()> {
+        if self.held.reclaim()? {
+            // `Terminal::clear` asks the terminal where its cursor is and fails when no
+            // answer comes. Clearing the screen and forgetting the last frame is enough.
+            self.terminal
+                .backend_mut()
+                .clear()
+                .context("failed to redraw the terminal")?;
+            self.terminal.swap_buffers();
+        }
+        Ok(())
     }
 }
 
@@ -203,12 +262,32 @@ mod tests {
     }
 
     #[test]
-    fn lending_gives_the_terminal_back_and_takes_it_again() {
+    fn a_released_terminal_is_given_back_once_and_can_be_taken_again() {
         let recorder = Recorder::default();
-        let held = Held::new(&recorder).expect("take");
-        let during = held.lend(|| recorder.0.borrow().clone()).expect("lend");
-        assert_eq!(during, ["take", "give"]);
-        assert_eq!(*recorder.0.borrow(), ["take", "give", "take"]);
+        {
+            let mut held = Held::new(&recorder).expect("take");
+            held.release();
+            held.release();
+            assert_eq!(*recorder.0.borrow(), ["take", "give"]);
+            assert!(held.reclaim().expect("reclaim"));
+            assert!(!held.reclaim().expect("already held"));
+        }
+        assert_eq!(*recorder.0.borrow(), ["take", "give", "take", "give"]);
+    }
+
+    #[test]
+    fn dropping_a_released_terminal_does_not_give_it_back_again() {
+        let recorder = Recorder::default();
+        Held::new(&recorder).expect("take").release();
+        assert_eq!(*recorder.0.borrow(), ["take", "give"]);
+    }
+
+    #[test]
+    fn the_log_is_kept_off_the_terminal_only_while_the_interface_is_open() {
+        let muted = LogMute::start();
+        assert!(OPEN.load(Ordering::SeqCst));
+        drop(muted);
+        assert!(!OPEN.load(Ordering::SeqCst));
     }
 
     #[test]

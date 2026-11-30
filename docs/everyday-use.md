@@ -136,9 +136,10 @@ otherwise offers the fix.
   for, providers already run in this directory, and the rest, each in the order
   you connected the accounts. The account is the one
   [`toly where`](#run-an-agent) names for that agent.
-- **Running an agent or logging in** closes the dashboard and then does the same
-  as `toly run <provider>` (or `--chain <name>`) and `toly login <id>`. It does
-  not reopen afterwards.
+- **Running an agent or logging in** gives the whole terminal to the same
+  `toly run <provider>` (or `--chain <name>`) and `toly login <id>` you would
+  type. The dashboard comes back when the command ends. See
+  [Running from the dashboard](#running-from-the-dashboard).
 
 | Key | Action |
 | --- | --- |
@@ -172,7 +173,7 @@ cooldown and OpenRouter budget.
 | `j` / `k` or arrows | Select an account. |
 | `Home` / `End` | Select the first or last account. |
 | `Enter` | Open the detail. |
-| `l` | Log in. This closes the dashboard, like **Log in** on the home. |
+| `l` | Log in, then come back to this screen. |
 | `Space` | Enable or disable the account. This is saved at once. |
 | `r` | Probe every account, including disabled ones, and show the progress. |
 | `s` | Cycle the sort order: state, configuration, priority, provider. |
@@ -185,8 +186,9 @@ cooldown and OpenRouter budget.
 
 The detail shows the profile directory, what the account
 [shares](safety.md), its quota windows, active cooldowns and the last probe
-error. Its menu logs in again and enables or disables the account; for editing and
-removing it shows the command line.
+error. Its menu runs the agent on that account, as `toly run --account <id>`
+does, logs in again and enables or disables it; for editing and removing it shows
+the command line.
 
 | Key in the detail | Action |
 | --- | --- |
@@ -195,6 +197,25 @@ removing it shows the command line.
 | `g` | Cycle the model scope. |
 | `PgUp` / `PgDn` | Page through the quota or model lines. |
 | `Esc` | Go back to the list. |
+
+### Running from the dashboard
+
+A short handoff screen names the agent and the account, unless animations are off.
+The agent then has the terminal exactly as with `toly run`, and `Ctrl-C` goes to
+it without closing the dashboard.
+
+When the agent stops at a usage limit and another account can take over, the
+dashboard counts down 3 seconds before starting it again with the same arguments.
+It is a new run of the agent, not a continued conversation. `Esc` stops it;
+`Ctrl-C` does too. Other keys do nothing. Accounts named explicitly and resumed
+conversations never fail over, as on the command line.
+
+Every run ends on a summary: how the agent exited and for how long it ran, the
+accounts used, any cooldown, why nothing else was tried, and the quota of the last
+account, which is read again while the summary is open. **Back to home** is
+selected first, and `Esc` does the same. You can also run it again or open the
+accounts. Output printed by the agent stays on the shell screen, which you see
+after quitting.
 
 The dashboard does not clear cooldowns; see
 [manual cooldowns](advanced.md) for the command.

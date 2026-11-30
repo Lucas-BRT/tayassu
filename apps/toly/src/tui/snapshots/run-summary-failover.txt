@@ -1,0 +1,24 @@
+╭ toly > Session ended ────────────────────────────────────────────────────────╮
+│                                                                              │
+│    claude exited normally                                    ▄▄▀▜▛▀▜█▄       │
+│    42m 10s                                                 █▄█▐█▌▐█▌███▄     │
+│                                                          ▄▄▀█▀▙█▟▙█▟████▄    │
+│                                                         ▀▀▀ ▄▀▀     ██▄ ▀    │
+│                                                                              │
+│    ACCOUNTS USED   claude-work -> claude-home   (1 failover)                 │
+│    QUOTA NOW       claude-home  5h 41% left                                  │
+│    COOLDOWN        claude-work  resets in 4h59m                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│    > Back to home                                                            │
+│      Run claude again                                                        │
+│      View cooldown                                                           │
+│                                                                              │
+│──────────────────────────────────────────────────────────────────────────────│
+│ up/down choose  enter confirm  esc home                                      │
+╰──────────────────────────────────────────────────────────────────────────────╯

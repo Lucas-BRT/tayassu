@@ -208,7 +208,7 @@ fn enter_runs_the_recommended_agent_when_an_account_is_ready() {
     assert_eq!(model.suggestions[2].detail, "checked 12m ago");
     assert_eq!(
         press(&mut HomeState::default(), &model, KeyCode::Enter),
-        HomeEffect::Leave(Departure::Run(AgentTarget::Provider(ProviderKind::Claude)))
+        HomeEffect::Run(AgentTarget::Provider(ProviderKind::Claude))
     );
     assert_snapshot("home-ready", &screen(&HomeState::default(), &model));
 }
@@ -271,7 +271,7 @@ fn the_fix_is_what_enter_does_when_the_recommended_agent_has_no_account() {
     assert!(model.suggestions.len() <= MAX_SUGGESTIONS);
     assert_eq!(
         press(&mut HomeState::default(), &model, KeyCode::Enter),
-        HomeEffect::Leave(Departure::Login("claude-work".parse().expect("id")))
+        HomeEffect::Login("claude-work".parse().expect("id"))
     );
 }
 
@@ -500,7 +500,7 @@ fn the_palette_completes_runs_and_names_the_command_for_what_is_missing() {
     assert_eq!(home.query, "run ");
     assert_eq!(
         press(&mut home, &model, KeyCode::Enter),
-        HomeEffect::Leave(Departure::Run(AgentTarget::Provider(ProviderKind::Claude)))
+        HomeEffect::Run(AgentTarget::Provider(ProviderKind::Claude))
     );
 
     type_text(&mut home, &model, "/quit");
