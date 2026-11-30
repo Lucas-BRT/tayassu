@@ -1,5 +1,6 @@
 //! Drawing the routing screen inside the 80x24 minimum.
 
+use super::editor::ChainEditor;
 use super::{Chooser, RoutingState, RoutingView, Setting, Tab};
 use crate::tui::theme::Theme;
 use crate::tui::view::{panel, render_keys};
@@ -23,7 +24,8 @@ const CHAIN_WIDTH: usize = 16;
 const KEYS: &[(&str, &str)] = &[
     ("tab, arrows", "switch between settings and chains"),
     ("j k, arrows", "select a line"),
-    ("enter", "change the selected setting"),
+    ("enter", "change a setting, edit a chain"),
+    ("n d", "new chain, delete a chain"),
     ("? or esc", "close this help"),
     ("q or esc", "back"),
     ("ctrl+c", "quit"),
@@ -59,6 +61,9 @@ impl RoutingFrame<'_> {
         frame.render_widget(Paragraph::new(self.tab_line()), padded(tabs));
         let lines = match &self.state.view {
             None => Vec::new(),
+            Some(view) if self.state.editor.is_some() || self.state.deletion.is_some() => {
+                self.overlay_lines(view, usize::from(body.height))
+            }
             Some(view) => match (&self.state.chooser, self.state.tab) {
                 (Some(chooser), _) => self.chooser_lines(view, chooser, usize::from(body.height)),
                 (None, Tab::Settings) => self.setting_lines(view, usize::from(padded(body).width)),
@@ -171,9 +176,77 @@ impl RoutingFrame<'_> {
             .collect();
         lines.push(Line::raw(""));
         lines.push(Line::styled(
-            "Your own chains are written in config.toml, under fallback_chains.",
+            "Your own chains are kept in config.toml, under fallback_chains.",
             self.theme.muted(),
         ));
+        lines
+    }
+
+    /// The chain editor or the question about deleting a chain, in place of the tabs.
+    fn overlay_lines(&self, view: &RoutingView, rows: usize) -> Vec<Line<'static>> {
+        if let Some(editor) = &self.state.editor {
+            return self.editor_lines(editor, rows);
+        }
+        let Some((name, delete)) = &self.state.deletion else {
+            return Vec::new();
+        };
+        let mut lines = vec![
+            Line::styled(format!("Delete chain: {name}"), self.theme.heading()),
+            Line::raw(""),
+        ];
+        if view.project_chain.as_ref() == Some(name) {
+            lines.push(Line::styled(
+                "This project uses it, so its runs will fail until you change that.",
+                self.theme.danger(),
+            ));
+        }
+        lines.push(Line::styled(
+            "Other projects that name it are not checked.",
+            self.theme.muted(),
+        ));
+        lines.push(Line::raw(""));
+        lines.push(self.choice_line(!delete, "Cancel"));
+        lines.push(self.choice_line(*delete, "Delete the chain"));
+        lines
+    }
+
+    fn editor_lines(&self, editor: &ChainEditor, rows: usize) -> Vec<Line<'static>> {
+        let title = if editor.new { "New chain" } else { "Chain" };
+        if editor.naming {
+            return vec![
+                Line::styled(title, self.theme.heading()),
+                Line::raw(""),
+                Line::raw(format!("name  [{}_]", editor.name)).style(self.theme.selected()),
+            ];
+        }
+        let mut lines = vec![
+            Line::styled(format!("{title}: {}", editor.name), self.theme.heading()),
+            Line::raw(""),
+        ];
+        let shown = rows.saturating_sub(lines.len()).max(1);
+        let first = |cursor: usize| cursor.saturating_sub(shown - 1);
+        if let Some(cursor) = editor.adding {
+            lines[1] = Line::styled("Add a target", self.theme.muted());
+            let addable = editor.addable().into_iter().enumerate();
+            lines.extend(
+                addable
+                    .skip(first(cursor))
+                    .take(shown)
+                    .map(|(at, target)| self.choice_line(at == cursor, target)),
+            );
+        } else if editor.targets.is_empty() {
+            lines.push(Line::raw("No target yet. Press a to add one."));
+        } else {
+            let targets = editor.targets.iter().enumerate();
+            lines.extend(
+                targets
+                    .skip(first(editor.cursor))
+                    .take(shown)
+                    .map(|(at, target)| {
+                        self.choice_line(at == editor.cursor, &format!("{}  {target}", at + 1))
+                    }),
+            );
+        }
         lines
     }
 
@@ -205,7 +278,27 @@ impl RoutingFrame<'_> {
     }
 
     fn render_footer(&self, frame: &mut Frame<'_>, area: Rect) {
-        let keys: &[(&str, &str)] = if self.state.chooser.is_some() {
+        let editor_keys = self.state.editor.as_ref().map(|editor| {
+            let keys: &[(&str, &str)] = if editor.naming {
+                &[("enter", "next"), ("esc", "discard")]
+            } else if editor.adding.is_some() {
+                &[("j/k", "choose"), ("enter", "add"), ("esc", "cancel")]
+            } else {
+                &[
+                    ("a", "add"),
+                    ("d", "remove"),
+                    ("K/J", "move"),
+                    ("enter", "save"),
+                    ("esc", "discard"),
+                ]
+            };
+            keys
+        });
+        let keys: &[(&str, &str)] = if let Some(keys) = editor_keys {
+            keys
+        } else if self.state.deletion.is_some() {
+            &[("j/k", "choose"), ("enter", "select"), ("esc", "cancel")]
+        } else if self.state.chooser.is_some() {
             &[("j/k", "choose"), ("enter", "save"), ("esc", "cancel")]
         } else if self.state.tab == Tab::Settings {
             &[
@@ -215,7 +308,14 @@ impl RoutingFrame<'_> {
                 ("esc", "back"),
             ]
         } else {
-            &[("tab", "settings"), ("?", "help"), ("esc", "back")]
+            &[
+                ("tab", "settings"),
+                ("enter", "edit"),
+                ("n", "new"),
+                ("d", "delete"),
+                ("?", "help"),
+                ("esc", "back"),
+            ]
         };
         let [rule, footer] =
             Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(area);

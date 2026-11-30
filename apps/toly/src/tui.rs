@@ -19,7 +19,7 @@ mod view;
 
 pub(crate) use accounts::{AddPreview, FolderSize};
 pub(crate) use probe::ProbeJob;
-pub(crate) use routing::{ChainSummary, Preference, RoutingChange, RoutingView};
+pub(crate) use routing::{ChainSummary, Preference, RoutingChange, RoutingView, is_chain_name};
 pub(crate) use run::{Host, Surroundings, UiOptions, run};
 pub(crate) use terminal::log_writer;
 

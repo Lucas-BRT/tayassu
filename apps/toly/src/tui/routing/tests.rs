@@ -25,6 +25,9 @@ fn view() -> RoutingView {
             choices: vec![id("work"), id("home")],
         }],
         global_policy: SelectionPolicy::MostQuota,
+        known_targets: ["claude", "claude:opus", "codex"]
+            .map(str::to_owned)
+            .to_vec(),
         chains: vec![
             chain("coding", false, &["codex", "claude:opus"]),
             chain("all-priority", true, &["claude", "codex"]),
@@ -156,7 +159,7 @@ fn every_setting_can_be_changed_and_project_ones_cleared() {
 }
 
 #[test]
-fn the_chains_tab_lists_them_and_changes_nothing() {
+fn the_chains_tab_lists_them_with_their_targets() {
     let mut state = opened();
     press(&mut state, KeyCode::Tab);
 
@@ -170,8 +173,6 @@ fn the_chains_tab_lists_them_and_changes_nothing() {
     ] {
         assert!(shown.contains(line), "no `{line}` in:\n{shown}");
     }
-    assert_eq!(press(&mut state, KeyCode::Enter), RoutingEffect::None);
-    assert!(state.chooser.is_none());
     assert_eq!(press(&mut state, KeyCode::Esc), RoutingEffect::Back);
 }
 
@@ -229,4 +230,148 @@ fn a_long_path_keeps_its_end_in_view() {
 
     assert!(shown.contains("a change creates ..."), "{shown}");
     assert!(shown.contains("deep/demo/.toly.toml"), "{shown}");
+}
+
+fn on_chains() -> RoutingState {
+    let mut state = opened();
+    press(&mut state, KeyCode::Tab);
+    state
+}
+
+fn type_all(state: &mut RoutingState, codes: &[KeyCode]) -> RoutingEffect {
+    codes
+        .iter()
+        .map(|code| press(state, *code))
+        .last()
+        .unwrap_or(RoutingEffect::None)
+}
+
+fn saved_chain(name: &str, targets: &[&str], new: bool) -> RoutingEffect {
+    RoutingEffect::Save(RoutingChange::SaveChain {
+        name: name.to_owned(),
+        targets: targets.iter().map(|target| (*target).to_owned()).collect(),
+        new,
+    })
+}
+
+#[test]
+fn targets_are_moved_removed_and_added_after_the_selected_one() {
+    let mut state = on_chains();
+    press(&mut state, KeyCode::Enter);
+    assert!(screen(&state).contains("> 1 codex"));
+    // codex goes down, then the first target gets a new one after it.
+    type_all(
+        &mut state,
+        &[KeyCode::Char('J'), KeyCode::Up, KeyCode::Char('a')],
+    );
+    let adding = screen(&state);
+    assert!(adding.contains("Add a target"), "{adding}");
+    // Only what the chain does not have is offered.
+    assert!(
+        adding.contains("> claude") && !adding.contains("> codex"),
+        "{adding}"
+    );
+    press(&mut state, KeyCode::Enter);
+    assert_eq!(
+        press(&mut state, KeyCode::Enter),
+        saved_chain("coding", &["claude:opus", "claude", "codex"], false)
+    );
+    // A refused save keeps what was edited.
+    assert!(state.editor.is_some());
+    type_all(&mut state, &[KeyCode::Char('d'), KeyCode::Char('K')]);
+    assert_eq!(
+        press(&mut state, KeyCode::Enter),
+        saved_chain("coding", &["codex", "claude:opus"], false)
+    );
+    state.saved(&RoutingChange::SaveChain {
+        name: "coding".to_owned(),
+        targets: Vec::new(),
+        new: false,
+    });
+    assert!(state.editor.is_none());
+}
+
+#[test]
+fn a_new_chain_takes_a_free_name_and_at_least_one_target() {
+    let mut state = on_chains();
+    press(&mut state, KeyCode::Char('n'));
+    for letter in "q?".chars() {
+        press(&mut state, KeyCode::Char(letter));
+    }
+    assert!(screen(&state).contains("name [q?_]"));
+    press(&mut state, KeyCode::Enter);
+    assert!(
+        state
+            .notice
+            .as_deref()
+            .expect("why")
+            .contains("letters, digits")
+    );
+    type_all(&mut state, &[KeyCode::Backspace, KeyCode::Backspace]);
+    for letter in "all-quota".chars() {
+        press(&mut state, KeyCode::Char(letter));
+    }
+    press(&mut state, KeyCode::Enter);
+    assert!(
+        state
+            .notice
+            .as_deref()
+            .expect("why")
+            .contains("already has")
+    );
+    press(&mut state, KeyCode::Char('2'));
+    press(&mut state, KeyCode::Enter);
+
+    assert_eq!(press(&mut state, KeyCode::Enter), RoutingEffect::None);
+    assert!(
+        state
+            .notice
+            .as_deref()
+            .expect("why")
+            .contains("needs a target")
+    );
+    type_all(
+        &mut state,
+        &[
+            KeyCode::Char('a'),
+            KeyCode::Down,
+            KeyCode::Down,
+            KeyCode::Enter,
+        ],
+    );
+    assert_eq!(
+        press(&mut state, KeyCode::Enter),
+        saved_chain("all-quota2", &["codex"], true)
+    );
+    assert_eq!(press(&mut state, KeyCode::Esc), RoutingEffect::None);
+    assert!(state.editor.is_none());
+}
+
+#[test]
+fn deleting_a_chain_starts_on_cancel_and_warns_when_the_project_uses_it() {
+    let mut state = on_chains();
+    press(&mut state, KeyCode::Char('d'));
+    assert!(screen(&state).contains("This project uses it"));
+    assert_eq!(press(&mut state, KeyCode::Enter), RoutingEffect::None);
+    assert!(state.deletion.is_none());
+
+    assert_eq!(
+        type_all(
+            &mut state,
+            &[KeyCode::Char('d'), KeyCode::Down, KeyCode::Enter]
+        ),
+        RoutingEffect::Save(RoutingChange::DeleteChain("coding".to_owned()))
+    );
+}
+
+#[test]
+fn a_built_in_chain_is_not_edited_or_deleted() {
+    let mut state = on_chains();
+    press(&mut state, KeyCode::Down);
+
+    for code in [KeyCode::Enter, KeyCode::Char('d')] {
+        assert_eq!(press(&mut state, code), RoutingEffect::None);
+        assert!(state.editor.is_none() && state.deletion.is_none());
+        assert!(state.notice.as_deref().expect("why").contains("built-in"));
+    }
 }

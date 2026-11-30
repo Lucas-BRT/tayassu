@@ -103,7 +103,8 @@ quota left.
 ## Fallback chains
 
 A chain is an ordered list of `provider:bucket` targets, which may cross
-providers. Define it in `config.toml`; there is no command that edits chains. A
+providers. Define it in `config.toml` or, **Unreleased**, on the
+[routing screen](#routing-in-the-dashboard); there is no command that edits chains. A
 target without `:bucket` means `default`.
 
 ```toml
@@ -188,7 +189,14 @@ not owned by you, and ignores a file with those properties.
   policy. `enter` lists the values; picking one saves it. A project setting can
   also be cleared, which `toly use` cannot do.
 - **chains:** every chain and its targets, with the present order of the built-in
-  ones. It changes nothing.
+  ones. `enter` edits one of yours, `n` creates one and `d` deletes one after
+  asking, starting on cancel. In the editor `a` adds a target after the selected
+  one, `d` removes it, `K` and `J` move it, `enter` saves and `esc` discards.
+  The targets offered are the `default` limit of each provider that has an account
+  and every other limit or model a probe of those accounts showed. A new name has
+  up to 32 letters, digits, hyphens or underscores. Built-in chains cannot be
+  changed. Deleting a chain does not edit the projects that name it; the screen
+  warns only about the current one.
 
 A project change goes to the `.toly.toml` that covers the directory, creating one
 there if there is none. Like `toly use`, it rewrites the file, so comments are

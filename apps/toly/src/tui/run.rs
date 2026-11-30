@@ -143,8 +143,9 @@ pub(crate) trait Host {
     /// Returns an error if it cannot be saved, leaving the file as it was.
     fn set_routing(&mut self, change: RoutingChange) -> Result<()>;
 
-    /// The project line and the default policy, as [`Surroundings`] holds them.
-    fn describe_project(&self) -> (String, String);
+    /// What [`Surroundings`] holds that follows the routing settings: the project
+    /// line, the default policy and the names of the chains.
+    fn describe_project(&self) -> (String, String, Vec<String>);
 
     /// Where the profile of `account` is.
     fn profile_of(&self, account: &AccountConfig) -> String;
@@ -881,7 +882,11 @@ impl Interface {
     /// Reads the surroundings again after the settings behind them changed.
     fn describe(&mut self, host: &impl Host, surroundings: &mut Surroundings<'_>) {
         if std::mem::take(&mut self.redescribe) {
-            (surroundings.project, surroundings.default_policy) = host.describe_project();
+            (
+                surroundings.project,
+                surroundings.default_policy,
+                surroundings.chains,
+            ) = host.describe_project();
         }
     }
 
@@ -894,24 +899,31 @@ impl Interface {
         }
     }
 
-    fn route(&mut self, host: &mut impl Host, state: &RuntimeState, change: RoutingChange) {
-        match host.set_routing(change) {
+    fn route(&mut self, host: &mut impl Host, state: &RuntimeState, change: &RoutingChange) {
+        let saved = match host.set_routing(change.clone()) {
             Ok(()) => {
+                self.routing.saved(change);
                 self.routing.set_notice("Saved.");
                 self.redescribe = true;
+                true
             }
-            Err(error) => self
-                .routing
-                .set_notice(format!("Could not save: {error:#}")),
-        }
+            Err(error) => {
+                self.routing
+                    .set_notice(format!("Could not save: {error:#}"));
+                false
+            }
+        };
         // What is on disk is shown, saved or not.
         self.read_routing(host, state);
+        if let (true, RoutingChange::SaveChain { name, .. }) = (saved, change) {
+            self.routing.select_chain(name);
+        }
     }
 
     fn manage(&mut self, host: &mut impl Host, state: &RuntimeState, change: Manage) {
         match change {
             Manage::ReadRouting => self.read_routing(host, state),
-            Manage::Route(change) => self.route(host, state, change),
+            Manage::Route(change) => self.route(host, state, &change),
             Manage::SetEnabled(account, enabled) => self.set_enabled(host, &account, enabled),
             Manage::Edit(change) => self.edit(host, change),
             Manage::MeasureProfile(account) => self.measure_profile(host, &account),
@@ -1149,7 +1161,7 @@ mod tests {
         fn set_routing(&mut self, _: RoutingChange) -> Result<()> {
             unimplemented!()
         }
-        fn describe_project(&self) -> (String, String) {
+        fn describe_project(&self) -> (String, String, Vec<String>) {
             unimplemented!()
         }
         fn profile_of(&self, _: &AccountConfig) -> String {

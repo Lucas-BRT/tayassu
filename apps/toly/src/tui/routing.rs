@@ -1,6 +1,7 @@
 //! The routing screen: what decides which account a run in this project uses, and the
 //! fallback chains.
 
+mod editor;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -8,6 +9,7 @@ mod view;
 use crossterm::event::{KeyCode, KeyModifiers};
 use toly_core::{AccountId, ProviderKind, SelectionPolicy};
 
+pub(crate) use editor::is_chain_name;
 pub(super) use view::RoutingFrame;
 
 /// The policies, in the order the screen offers them.
@@ -48,6 +50,8 @@ pub(crate) struct RoutingView {
     pub(crate) preferences: Vec<Preference>,
     pub(crate) global_policy: SelectionPolicy,
     pub(crate) chains: Vec<ChainSummary>,
+    /// The targets a chain of the user can be given.
+    pub(crate) known_targets: Vec<String>,
 }
 
 /// One routing setting to save. `None` takes a project setting out of its file.
@@ -57,6 +61,13 @@ pub(crate) enum RoutingChange {
     ProjectChain(Option<String>),
     Preferred(ProviderKind, Option<AccountId>),
     GlobalPolicy(SelectionPolicy),
+    /// Writes a chain of the user; `new` refuses to replace one.
+    SaveChain {
+        name: String,
+        targets: Vec<String>,
+        new: bool,
+    },
+    DeleteChain(String),
 }
 
 /// A line of the settings tab.
@@ -185,6 +196,9 @@ pub(super) struct RoutingState {
     setting: usize,
     chain: usize,
     chooser: Option<Chooser>,
+    editor: Option<editor::ChainEditor>,
+    /// The chain asked to be deleted, and whether the cursor is on deleting it.
+    deletion: Option<(String, bool)>,
     help: bool,
     notice: Option<String>,
 }
@@ -208,6 +222,24 @@ impl RoutingState {
         self.setting = self.setting.min(view.settings().len().saturating_sub(1));
         self.chain = self.chain.min(view.chains.len().saturating_sub(1));
         self.view = Some(view);
+    }
+
+    /// Closes what `change` was saved from.
+    pub(super) fn saved(&mut self, change: &RoutingChange) {
+        match change {
+            RoutingChange::SaveChain { .. } => self.editor = None,
+            RoutingChange::DeleteChain(_) => self.deletion = None,
+            _ => {}
+        }
+    }
+
+    /// Selects the chain called `name`, if it is listed.
+    pub(super) fn select_chain(&mut self, name: &str) {
+        let listed = self
+            .view
+            .as_ref()
+            .and_then(|view| view.chains.iter().position(|chain| chain.name == name));
+        self.chain = listed.unwrap_or(self.chain);
     }
 
     /// Replaces the answer to the last choice.
@@ -243,6 +275,70 @@ impl RoutingState {
         RoutingEffect::None
     }
 
+    fn handle_editor_key(&mut self, code: KeyCode) -> RoutingEffect {
+        let Some(open) = &mut self.editor else {
+            return RoutingEffect::None;
+        };
+        self.notice = None;
+        match open.handle_key(code) {
+            editor::Edited::Open => {}
+            editor::Edited::Refused(why) => self.notice = Some(why.to_owned()),
+            editor::Edited::Discarded => self.editor = None,
+            editor::Edited::Save { name, targets, new } => {
+                return RoutingEffect::Save(RoutingChange::SaveChain { name, targets, new });
+            }
+        }
+        RoutingEffect::None
+    }
+
+    fn handle_deletion_key(&mut self, code: KeyCode) -> RoutingEffect {
+        let Some((name, delete)) = &mut self.deletion else {
+            return RoutingEffect::None;
+        };
+        match code {
+            KeyCode::Down | KeyCode::Up | KeyCode::Char('j' | 'k') => *delete = !*delete,
+            KeyCode::Enter if *delete => {
+                return RoutingEffect::Save(RoutingChange::DeleteChain(name.clone()));
+            }
+            KeyCode::Enter | KeyCode::Esc | KeyCode::Char('q') => self.deletion = None,
+            _ => {}
+        }
+        RoutingEffect::None
+    }
+
+    /// What the keys of the chains tab that change a chain do.
+    fn handle_chain_key(&mut self, code: KeyCode) {
+        let Some(view) = &self.view else {
+            return;
+        };
+        let known = view.known_targets.clone();
+        let selected = view.chains.get(self.chain);
+        match (code, selected) {
+            (KeyCode::Char('n'), _) => {
+                self.notice = None;
+                let taken = view.chains.iter().map(|chain| chain.name.clone()).collect();
+                self.editor = Some(editor::ChainEditor::create(known, taken));
+            }
+            (KeyCode::Enter | KeyCode::Char('d'), Some(chain)) if chain.built_in => {
+                self.notice =
+                    Some("A built-in chain cannot be changed. Press n for your own.".to_owned());
+            }
+            (KeyCode::Enter, Some(chain)) => {
+                self.notice = None;
+                self.editor = Some(editor::ChainEditor::of(
+                    chain.name.clone(),
+                    chain.targets.clone(),
+                    known,
+                ));
+            }
+            (KeyCode::Char('d'), Some(chain)) => {
+                self.notice = None;
+                self.deletion = Some((chain.name.clone(), false));
+            }
+            _ => {}
+        }
+    }
+
     /// Handles one key.
     pub(super) fn handle_key(&mut self, code: KeyCode, modifiers: KeyModifiers) -> RoutingEffect {
         if modifiers.contains(KeyModifiers::CONTROL) {
@@ -251,6 +347,13 @@ impl RoutingState {
             } else {
                 RoutingEffect::None
             };
+        }
+        // Every key is text while a name is typed, `q` and `?` included.
+        if self.editor.is_some() {
+            return self.handle_editor_key(code);
+        }
+        if self.deletion.is_some() {
+            return self.handle_deletion_key(code);
         }
         let closes = matches!(code, KeyCode::Char('q') | KeyCode::Esc);
         if self.help {
@@ -275,6 +378,7 @@ impl RoutingState {
             KeyCode::Down | KeyCode::Char('j') => self.step(true),
             KeyCode::Up | KeyCode::Char('k') => self.step(false),
             KeyCode::Enter if self.tab == Tab::Settings => self.open_chooser(),
+            code if self.tab == Tab::Chains => self.handle_chain_key(code),
             _ => {}
         }
         RoutingEffect::None
