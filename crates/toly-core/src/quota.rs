@@ -167,6 +167,9 @@ pub const PASSIVE_COOLDOWN_REASON_PREFIX: &str = "detected-rate-limit";
 /// Reason prefix for cooldowns derived from AGY quota probes.
 pub const AGY_PROBE_COOLDOWN_REASON_PREFIX: &str = "agy-probe:";
 
+/// Largest difference between two reports of one reset time: sources round it differently.
+const SAME_RESET_TOLERANCE: TimeDelta = TimeDelta::minutes(1);
+
 /// Names providers give the five hour window: `agy`, `codex` in minutes, and `OpenCode`
 /// Go. The `claude` label is matched by its start.
 const FIVE_HOUR_NAMES: [&str; 3] = ["5h", "300m", "rolling"];
@@ -210,6 +213,29 @@ pub struct QuotaWindow {
 }
 
 impl QuotaWindow {
+    fn is_same_window(&self, other: &Self) -> bool {
+        self.window_name == other.window_name && self.bucket == other.bucket
+    }
+
+    /// Whether this reading can only have been taken after `recorded`.
+    fn is_after(&self, recorded: &Self, now: DateTime<Utc>) -> bool {
+        if recorded.has_reset_at(now) {
+            return true;
+        }
+        let less_left = matches!(
+            (self.remaining, recorded.remaining),
+            (Some(new), Some(old)) if new.value() < old.value()
+        );
+        match (self.resets_at, recorded.resets_at) {
+            (Some(new), Some(old)) => {
+                let later = new - old;
+                later > SAME_RESET_TOLERANCE || (later >= -SAME_RESET_TOLERANCE && less_left)
+            }
+            // Without a recorded reset there is nothing to order the two by but usage.
+            _ => less_left,
+        }
+    }
+
     /// Returns `true` when the recorded reset instant has already passed at `now`.
     #[must_use]
     pub fn has_reset_at(&self, now: DateTime<Utc>) -> bool {
@@ -838,6 +864,46 @@ impl AccountStatus {
         }
     }
 
+    /// Takes in readings that carry no time of their own and so may be old.
+    ///
+    /// A reading is used only if it moved forward from the recorded window: the recorded
+    /// one has reset, the reading resets later, or it has less left before the same
+    /// reset. Other windows are kept. The probe time moves only when nothing recorded
+    /// was left unread, so that those windows are still probed. Returns whether anything
+    /// changed.
+    pub fn advance_windows(&mut self, readings: Vec<QuotaWindow>, now: DateTime<Utc>) -> bool {
+        let covers_all = self.windows.iter().all(|window| {
+            readings
+                .iter()
+                .any(|reading| reading.is_same_window(window))
+        });
+        let mut advanced = false;
+        for reading in readings {
+            if reading.has_reset_at(now) {
+                continue;
+            }
+            match self
+                .windows
+                .iter_mut()
+                .find(|window| reading.is_same_window(window))
+            {
+                None => self.windows.push(reading),
+                Some(window) if reading.is_after(window, now) => *window = reading,
+                Some(_) => continue,
+            }
+            advanced = true;
+        }
+        if advanced {
+            if covers_all {
+                self.last_probed_at = Some(now);
+                // Only a signed-in session reports new usage.
+                self.clear_probe_failure();
+            }
+            self.clear_contradicted_passive_cooldowns();
+        }
+        advanced
+    }
+
     /// Removes passively detected cooldowns contradicted by fresh windows that still show quota.
     pub fn clear_contradicted_passive_cooldowns(&mut self) {
         let windows = &self.windows;
@@ -893,5 +959,71 @@ mod window_period_tests {
         for name in ["monthly", "primary", "chat", "auth"] {
             assert_eq!(period(name), None, "{name}");
         }
+    }
+}
+
+#[cfg(test)]
+mod advance_tests {
+    use super::*;
+
+    fn now() -> DateTime<Utc> {
+        DateTime::from_timestamp(1_800_000_000, 0).expect("time")
+    }
+
+    fn window(name: &str, left: u8, resets_in: Option<i64>) -> QuotaWindow {
+        QuotaWindow {
+            window_name: name.to_owned(),
+            bucket: ModelBucket::default_bucket(),
+            remaining: Some(RemainingPercent::try_from(left).expect("percent")),
+            resets_at: resets_in.map(|seconds| now() + TimeDelta::seconds(seconds)),
+        }
+    }
+
+    fn recorded(windows: Vec<QuotaWindow>) -> AccountStatus {
+        let mut status = AccountStatus::empty("work".parse().expect("id"));
+        status.windows = windows;
+        status
+    }
+
+    #[test]
+    fn an_undated_reading_is_used_only_when_it_moved_forward() {
+        let mut status = recorded(vec![
+            window("session", 50, Some(3600)),
+            window("opus", 70, Some(9000)),
+        ]);
+        let before = status.clone();
+
+        // The same, more left, an earlier window and one already reset: all may be old.
+        for stale in [
+            window("session", 50, Some(3600)),
+            window("session", 60, Some(3630)),
+            window("session", 10, Some(600)),
+            window("session", 10, Some(-1)),
+        ] {
+            assert!(!status.advance_windows(vec![stale], now()));
+        }
+        assert_eq!(status, before);
+
+        let used = window("session", 40, Some(3570));
+        assert!(status.advance_windows(vec![used.clone()], now()));
+        assert_eq!(status.windows[0], used);
+        assert!(status.advance_windows(vec![window("session", 100, Some(21_600))], now()));
+        assert_eq!(status.windows[1], window("opus", 70, Some(9000)));
+        // `opus` was not read, so the account is still due for a probe.
+        assert_eq!(status.last_probed_at, None);
+    }
+
+    #[test]
+    fn a_reading_of_every_recorded_window_counts_as_a_probe() {
+        let mut status = recorded(vec![window("session", 5, Some(-1))]);
+        status.set_probe_failure(ProbeFailure::other("offline"));
+
+        assert!(status.advance_windows(vec![window("session", 100, Some(3600))], now()));
+
+        assert_eq!(status.last_probed_at, Some(now()));
+        assert_eq!(status.last_probe_error, None);
+        status.windows = vec![window("session", 30, None)];
+        assert!(!status.advance_windows(vec![window("session", 30, Some(60))], now()));
+        assert!(status.advance_windows(vec![window("session", 29, Some(60))], now()));
     }
 }

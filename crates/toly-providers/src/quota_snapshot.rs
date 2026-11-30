@@ -1,5 +1,7 @@
 mod claude;
 
+pub use claude::parse_claude_statusline;
+
 use crate::{ProbeOutput, ProviderError};
 use chrono::{DateTime, Utc};
 use serde_json::Value;

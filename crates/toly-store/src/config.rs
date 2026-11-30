@@ -117,6 +117,10 @@ pub struct AppConfig {
     /// Automatic refresh of the dashboard.
     #[serde(default, skip_serializing_if = "RefreshSettings::is_default")]
     pub refresh: RefreshSettings,
+    /// Whether sessions toly launches report their quota through the status line. Off
+    /// by default, since it replaces the status line command for those sessions.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub statusline_bridge: bool,
     /// Named cross-provider fallback chains (e.g. `claude = ["agy:claude", "claude:default"]`).
     #[serde(default)]
     pub fallback_chains: BTreeMap<String, Vec<FallbackTarget>>,
@@ -133,6 +137,7 @@ impl Default for AppConfig {
             animations: AnimationSetting::default(),
             theme: ThemeSetting::default(),
             mouse: false,
+            statusline_bridge: false,
             refresh: RefreshSettings::default(),
             fallback_chains: BTreeMap::new(),
             accounts: Vec::new(),

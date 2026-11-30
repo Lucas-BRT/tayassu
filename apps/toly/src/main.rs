@@ -19,6 +19,7 @@ mod routing;
 mod session;
 mod shell;
 mod spawn;
+mod statusline;
 mod systemd;
 mod tui;
 mod update_notifier;
@@ -57,6 +58,10 @@ fn main() -> Result<()> {
         .var(COMPLETION_ENV)
         .complete();
     let cli = Cli::parse();
+    // Claude Code runs it after every response, so it skips everything else.
+    if let Some(Command::Statusline(statusline)) = &cli.command {
+        process::exit(statusline.run(&mut io::stdout())?);
+    }
     // Before anything is loaded or written, so that no empty setup is created next to the
     // old one.
     require_migrated_data(cli.command.as_ref())?;

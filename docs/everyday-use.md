@@ -287,6 +287,40 @@ wait doubles each time, up to 30 minutes, and a success restores it. A failed
 refresh is recorded like any failed probe: the last quota is kept.
 [`[refresh]`](configuration.md#refresh) changes the intervals or turns this off.
 
+### Quota from Claude Code sessions
+
+**Unreleased:** Claude Code tells its status line how much of your plan is used.
+toly can take that reading from the sessions it launches, which costs no extra
+query. It is off by default:
+
+```bash
+toly config set statusline-bridge on
+```
+
+With it on, `toly run` passes `--settings` to `claude` with a status line that
+runs toly, for that session only. No file of yours is changed.
+
+- Your own status line still runs, with the same input, and shows its output as
+  before, along with its other options such as `padding`. toly looks for it in
+  the project's `.claude/settings.local.json` and `.claude/settings.json`, then
+  the account's profile, then `~/.claude/settings.json` (not for accounts with
+  `isolate_tools`). Without one, toly shows the account and what is left.
+- If you pass `--settings` yourself, toly leaves the session alone. `--dry-run`
+  does not list the added option.
+- Only the 5-hour and weekly limits arrive, only for Claude Pro, Max and Ultra
+  plans, and only after the first response of a session
+  ([Claude Code docs](https://code.claude.com/docs/en/statusline)). Per-model
+  limits still come from probes.
+- The reading has no time of its own and may be old, so toly saves it only when
+  it moved forward: the limit reset since, or more of it is used. The periodic
+  probe stays, and is delayed only when the reading covers every limit recorded
+  for the account.
+- Claude Code runs a status line only in trusted folders and in interactive
+  sessions, and not at all with `disableAllHooks`. Sessions started without
+  `toly run` report nothing.
+
+An open dashboard in another terminal picks the saved reading up right away.
+
 ## Run an agent
 
 ```bash

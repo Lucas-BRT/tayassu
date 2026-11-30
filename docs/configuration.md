@@ -42,6 +42,7 @@ sharing = "allowlist"
 | `update_check` | `true` | Daily background release check and notice. |
 | `animations` | `"auto"` | **Unreleased:** `auto`, `full`, `reduced` or `off`, for the terminal interface; `auto` means reduced over SSH. |
 | `theme` | `"auto"` | **Unreleased:** `auto`, `dark` or `light`. `auto` is light only when the terminal reports a light background in `COLORFGBG`. |
+| `statusline_bridge` | `false` | **Unreleased:** [read quota from the status line](everyday-use.md#quota-from-claude-code-sessions) of the Claude Code sessions toly launches. |
 | `mouse` | `false` | **Unreleased:** let the mouse wheel move the selection in the dashboard. Capturing the mouse takes over the terminal's own text selection. |
 | `fallback_chains` | none | Named lists of `provider:bucket` targets. A chain called `auto` is used by [`auto run`](advanced.md#automatic-routing). |
 

@@ -8,6 +8,7 @@ use crate::observer::{NoFailover, RunObserver};
 use crate::probing::probe_accounts;
 use crate::session::{INTERRUPTS, SessionGuard, any_sessions_stale, prune_all_sessions};
 use crate::spawn::{AgentExit, account_executable, spawn_capturing_stderr};
+use crate::statusline;
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use std::env;
@@ -20,7 +21,7 @@ use toly_core::{
 };
 use toly_providers::{AdapterRegistry, LaunchRules};
 use toly_store::{AppConfig, ProjectConfig, RuntimeState};
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 /// Maximum attempts allowed when `--failover` is enabled (primary + 1 fallback account).
 const MAX_FAILOVER_ATTEMPTS: usize = 2;
@@ -184,6 +185,7 @@ impl App {
             if let Some(rules) = adapter.launch_rules() {
                 rules.before_launch(&env_profile, &arguments);
             }
+            let arguments = self.with_status_line(&account, &cwd, arguments);
             let outcome = spawn_capturing_stderr(
                 &account,
                 &executable,
@@ -225,6 +227,33 @@ impl App {
         }
 
         Ok(AgentExit::SUCCESS)
+    }
+
+    /// `arguments` with toly's status line when the user asked for the bridge. A
+    /// launch never fails for it.
+    fn with_status_line(
+        &self,
+        account: &AccountConfig,
+        cwd: &Path,
+        arguments: Vec<String>,
+    ) -> Vec<String> {
+        if !self.config.statusline_bridge || account.provider != ProviderKind::Claude {
+            return arguments;
+        }
+        let added = env::current_exe()
+            .context("cannot find the toly executable")
+            .and_then(|toly| statusline::add_bridge(&toly, &self.paths, account, cwd, &arguments));
+        match added {
+            Ok(Some(added)) => added,
+            Ok(None) => {
+                debug!(account = %account.id, "own --settings given; status line left alone");
+                arguments
+            }
+            Err(error) => {
+                warn!(account = %account.id, %error, "status line bridge unavailable");
+                arguments
+            }
+        }
     }
 
     /// The policy `req` routes with: its own, else the project's, else the global one.
