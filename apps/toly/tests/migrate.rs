@@ -322,3 +322,16 @@ fn purge_also_removes_the_links_a_migration_left() {
         }
     }
 }
+
+/// The background update check writes next to the state, which would fill a destination
+/// before the move. Unlike the other tests, this one leaves the check enabled.
+#[test]
+fn the_update_check_does_not_get_in_the_way_of_the_migration() {
+    let home = Home::legacy();
+    let mut command = home.command(&["migrate", "--yes"]);
+    command.env_remove("TOLY_NO_UPDATE_CHECK");
+    // No network: if the check were started, it must not reach anything.
+    command.env("https_proxy", "http://127.0.0.1:9");
+    let output = command.output().expect("run toly");
+    assert!(output.status.success(), "{output:?}");
+}

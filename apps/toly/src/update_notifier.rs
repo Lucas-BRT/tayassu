@@ -71,6 +71,8 @@ impl UpdateNotifier {
                     | Command::Activate(_)
                     | Command::Update(_)
                     | Command::Uninstall(_)
+                    // It would write next to the state before the old data is moved there.
+                    | Command::Migrate(_)
                     | Command::CheckUpdate
                     | Command::HasAccount { .. }
             )
