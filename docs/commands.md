@@ -124,6 +124,9 @@ tracked.
 `ARGS` after `--` go to the provider CLI. Without a named account, you need a
 provider, `--chain` or a project chain.
 
+**Unreleased:** with `--require-quota`, quota is fetched again before every
+failover launch.
+
 ## where
 
 `tayassu where [PROVIDER|ACCOUNT] [ACCOUNT] [--account <ID>] [--chain <NAME>]

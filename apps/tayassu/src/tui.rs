@@ -1547,6 +1547,7 @@ mod tests {
                     completed: 1,
                     total: 2,
                     state,
+                    measured: None,
                 });
                 reported_sender.send(()).expect("report");
                 gate.lock()

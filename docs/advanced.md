@@ -25,9 +25,9 @@ integration. Account ids such as `claude-work` are placeholders.
    order. Resume and project preferences are ignored.
 3. If the agent arguments contain `-c`, `--continue`, `-r`, `--resume` or
    `--conversation`, tayassu reuses the account last started in this directory for
-   that provider, even if it is in cooldown (a warning is logged). With
-   `--require-quota` the command fails instead when that account has no confirmed
-   quota.
+   that provider, even if it is disabled or in cooldown (a warning is logged for
+   a cooldown). With `--require-quota` the command fails instead when that
+   account has no confirmed quota.
 4. The account preferred in `.tayassu.toml` is used if it is enabled and
    eligible.
 5. Otherwise the [policy](#routing-policies) ranks the eligible accounts.
@@ -180,6 +180,23 @@ all results. It then selects only an account whose last probe succeeded and that
 has a percentage above zero, or an unlimited plan. If none qualifies, the command
 fails and explains why.
 
+**Unreleased:** quota is fetched before the first launch and again before every
+failover launch, because the previous agent may have run for hours. (0.6.1
+fetches once, before the first launch.) With this:
+
+- Each fetch reloads the account list from `config.toml` and probes the accounts
+  routing could still pick, leaving out those that already failed in this run.
+- Selection uses only what that fetch measured. A recorded reading is never
+  accepted, however recent, including one that a background probe saves while the
+  fetch is running. Rate limits recorded by other sessions still apply.
+- An account whose probe fails is not selected.
+- Resuming a conversation probes its account even if it is disabled.
+- If the fetch as a whole fails (for example, a result cannot be saved), nothing
+  is launched. During a failover, tayassu then exits with the status of the agent
+  that already ran, as when there is no fallback account.
+- If tayassu receives `Ctrl-C` before a launch, during the fetch or earlier in
+  the run, it launches nothing more and exits with status 130.
+
 When the selected bucket is one of these, tayassu also adds `--model` to the CLI
 arguments:
 
@@ -190,7 +207,8 @@ arguments:
 | `opencode` | always | the selected `provider/model` id |
 
 In those cases, passing `--model` or `-m` after `--` is an error. With
-`--dry-run`, no probe runs and the last recorded measurement is used.
+`--dry-run`, no probe runs: the last recorded measurement is used, and the output
+says so.
 
 An account that reports only its login state (no percentage and no unlimited
 plan) never qualifies. See [quota sources](configuration.md#quota-sources).
