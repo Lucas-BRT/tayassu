@@ -28,7 +28,7 @@ pub use provider::{
     AuthFlow, CredentialTransfer, HostToken, LaunchRules, Provider, QuotaServer, QuotaSource,
     StructuredReading,
 };
-pub use quota_snapshot::parse_quota_snapshot;
+pub use quota_snapshot::{parse_claude_statusline, parse_quota_snapshot};
 
 #[cfg(test)]
 mod tests {

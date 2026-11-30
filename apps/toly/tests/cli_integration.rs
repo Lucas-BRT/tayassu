@@ -36,7 +36,12 @@ impl TestEnv {
     }
 
     fn command(&self) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_toly"));
+        self.command_for(env!("CARGO_BIN_EXE_toly"))
+    }
+
+    /// `program` in the isolated environment of the tests.
+    fn command_for(&self, program: &str) -> Command {
+        let mut command = Command::new(program);
         command
             .current_dir(self.dir.path())
             .env("PATH", "/usr/bin:/bin")
@@ -450,6 +455,68 @@ fn probe_records_the_claude_plan_usage_asked_for_as_data() {
     for expected in ["current session", "current week (all models)", "75", "40"] {
         assert!(text.contains(expected), "{expected}: {text}");
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_status_line_bridge_keeps_the_users_line_and_records_what_moved_forward() {
+    let env = TestEnv::new();
+    let agent = env.write_mock_script(
+        "mock-claude.sh",
+        "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > \"$HOME/../agent-args\"\n",
+    );
+    env.run_ok(&["add", "claude", "work", "--no-login", "--binary", &agent]);
+    let settings = env.dir.path().join("home/.claude/settings.json");
+    std::fs::create_dir_all(settings.parent().expect("parent")).expect("dir");
+    std::fs::write(
+        &settings,
+        r#"{"statusLine":{"type":"command","command":"printf 'mine: '; wc -c","padding":2}}"#,
+    )
+    .expect("settings");
+    let launched =
+        || std::fs::read_to_string(env.dir.path().join("agent-args")).expect("agent arguments");
+
+    env.run_ok(&["run", "claude", "--", "hello"]);
+    assert_eq!(launched(), "hello\n", "off by default");
+
+    env.run_ok(&["config", "set", "statusline-bridge", "on"]);
+    env.run_ok(&["run", "claude", "--", "hello"]);
+    let arguments = launched();
+    let lines: Vec<_> = arguments.lines().collect();
+    assert_eq!((lines[0], lines[2]), ("--settings", "hello"), "{arguments}");
+    let added: serde_json::Value = serde_json::from_str(lines[1]).expect("json");
+    assert_eq!(added["statusLine"]["padding"], 2);
+    let command = added["statusLine"]["command"].as_str().expect("command");
+
+    env.run_ok(&["run", "claude", "--", "--settings={}"]);
+    assert_eq!(launched(), "--settings={}\n", "the user's settings win");
+
+    let input = r#"{"cwd":"/nowhere","rate_limits":{"five_hour":{"used_percentage":30,"resets_at":4102444800}}}"#;
+    let status_line = || {
+        let mut shell = env.command_for("/bin/sh");
+        let mut child = shell
+            .args(["-c", command])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn status line");
+        let mut stdin = child.stdin.take().expect("stdin");
+        std::io::Write::write_all(&mut stdin, input.as_bytes()).expect("input");
+        drop(stdin);
+        let output = child.wait_with_output().expect("output");
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).expect("utf8")
+    };
+    // The user's command got the whole input, and only its output is shown.
+    assert_eq!(status_line().trim(), format!("mine: {}", input.len()));
+    let saved = env.run_ok(&["ls", "--json"]);
+    assert!(
+        saved.contains("current session") && saved.contains("70"),
+        "{saved}"
+    );
+
+    std::fs::remove_file(&settings).expect("remove");
+    assert_eq!(status_line(), "work | 5h 70% left\n");
 }
 
 #[cfg(unix)]

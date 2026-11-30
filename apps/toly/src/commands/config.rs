@@ -21,10 +21,28 @@ enum Setting {
     DefaultPolicy,
     /// Background release check and terminal update notice (`on`/`off`).
     UpdateCheck,
+    /// Record the quota Claude Code reports to its status line (`on`/`off`).
+    StatuslineBridge,
 }
 
 impl Setting {
-    const ALL: [Self; 2] = [Self::DefaultPolicy, Self::UpdateCheck];
+    const ALL: [Self; 3] = [
+        Self::DefaultPolicy,
+        Self::UpdateCheck,
+        Self::StatuslineBridge,
+    ];
+}
+
+const fn on_or_off(value: bool) -> &'static str {
+    if value { "on" } else { "off" }
+}
+
+fn parse_switch(raw: &str) -> Result<bool> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "on" | "true" | "yes" | "1" => Ok(true),
+        "off" | "false" | "no" | "0" => Ok(false),
+        _ => bail!("invalid boolean '{raw}'; expected on/off"),
+    }
 }
 
 impl ConfigSetting for Setting {
@@ -32,26 +50,23 @@ impl ConfigSetting for Setting {
         match self {
             Self::DefaultPolicy => "default-policy",
             Self::UpdateCheck => "update-check",
+            Self::StatuslineBridge => "statusline-bridge",
         }
     }
 
     fn get(&self, config: &AppConfig) -> String {
         match self {
             Self::DefaultPolicy => config.default_policy.to_string(),
-            Self::UpdateCheck => if config.update_check { "on" } else { "off" }.to_owned(),
+            Self::UpdateCheck => on_or_off(config.update_check).to_owned(),
+            Self::StatuslineBridge => on_or_off(config.statusline_bridge).to_owned(),
         }
     }
 
     fn set(&self, config: &mut AppConfig, raw: &str) -> Result<()> {
         match self {
             Self::DefaultPolicy => config.default_policy = raw.parse()?,
-            Self::UpdateCheck => {
-                config.update_check = match raw.trim().to_ascii_lowercase().as_str() {
-                    "on" | "true" | "yes" | "1" => true,
-                    "off" | "false" | "no" | "0" => false,
-                    _ => bail!("invalid boolean '{raw}'; expected on/off"),
-                };
-            }
+            Self::UpdateCheck => config.update_check = parse_switch(raw)?,
+            Self::StatuslineBridge => config.statusline_bridge = parse_switch(raw)?,
         }
         Ok(())
     }

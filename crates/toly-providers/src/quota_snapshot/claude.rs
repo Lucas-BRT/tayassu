@@ -73,6 +73,32 @@ pub(super) fn windows(answer: &Value) -> Result<Vec<QuotaWindow>, &'static str> 
     Ok(windows)
 }
 
+/// Statusline keys of the two account meters, in the order of [`METERS`].
+const STATUSLINE_METERS: [&str; 2] = ["five_hour", "seven_day"];
+
+/// The account windows in the input Claude Code gives its status line. The input is
+/// optional throughout, so anything missing or invalid is left out.
+#[must_use]
+pub fn parse_claude_statusline(input: &Value) -> Vec<QuotaWindow> {
+    let limits = &input["rate_limits"];
+    METERS
+        .iter()
+        .filter(|(key, ..)| STATUSLINE_METERS.contains(key))
+        .filter_map(|(key, label, _)| {
+            let meter = &limits[*key];
+            let used = meter["used_percentage"].as_f64()?;
+            let resets_at = chrono::DateTime::from_timestamp(meter["resets_at"].as_i64()?, 0)?;
+            let left = percent_left(f64::from(MAX_REMAINING_PERCENT) - used, used).ok()?;
+            Some(QuotaWindow {
+                window_name: (*label).to_owned(),
+                bucket: ModelBucket::default_bucket(),
+                remaining: Some(left),
+                resets_at: Some(resets_at),
+            })
+        })
+        .collect()
+}
+
 /// Whether the answer names a limit that [`METERS`] does not cover.
 fn has_other_limits(limits: &Value) -> bool {
     let scoped = limits["model_scoped"]
@@ -131,6 +157,28 @@ mod tests {
             ]
         );
         assert!(windows[0].resets_at.is_some() && windows[1].resets_at.is_none());
+    }
+
+    #[test]
+    fn the_status_line_input_gives_the_same_two_windows_by_name() {
+        let input = json!({"rate_limits": {
+            "five_hour": {"used_percentage": 23.5, "resets_at": 1_798_876_800},
+            "seven_day": {"used_percentage": 41, "resets_at": 1_799_481_600},
+            "spend_limit": {"used_percentage": 3, "resets_at": 1_799_481_600}
+        }});
+
+        let read = parse_claude_statusline(&input);
+
+        let names: Vec<_> = read.iter().map(|w| w.window_name.as_str()).collect();
+        let asked: Vec<_> = windows(&answer()).expect("windows");
+        assert_eq!(names, [&asked[0].window_name, &asked[1].window_name]);
+        assert_eq!(read[1].remaining.map(RemainingPercent::value), Some(59));
+        for absent in [
+            json!({}),
+            json!({"rate_limits": {"five_hour": {"used_percentage": 5}}}),
+        ] {
+            assert_eq!(parse_claude_statusline(&absent), Vec::new());
+        }
     }
 
     #[test]

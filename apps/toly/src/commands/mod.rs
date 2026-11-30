@@ -76,6 +76,9 @@ pub enum Command {
     /// Manage cooldowns by hand.
     #[command(hide = true)]
     Cooldown(cooldown::Cooldown),
+    /// Internal status line of the Claude Code sessions toly launches.
+    #[command(name = crate::statusline::COMMAND_NAME, hide = true)]
+    Statusline(crate::statusline::Statusline),
     /// Internal background release check spawned by the update notifier.
     #[command(name = "__check-update", hide = true)]
     CheckUpdate,
@@ -122,6 +125,7 @@ impl Execute for Command {
             Self::Uninstall(c) => c.execute(app, out),
             Self::Migrate(c) => c.execute(app, out),
             Self::Cooldown(c) => c.execute(app, out),
+            Self::Statusline(c) => c.run(out).map(drop),
             Self::CheckUpdate => crate::update_notifier::UpdateNotifier::refresh_cache(
                 &crate::release::GitHubReleases::new(),
                 &app.paths.state_file,
