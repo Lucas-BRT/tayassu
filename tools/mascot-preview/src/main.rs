@@ -4,14 +4,14 @@ mod scene;
 mod still;
 
 use crate::scene::{MAX_ROW, SCENE_COLUMNS, Scene, Stage};
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use clap::Parser;
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::DefaultTerminal;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::time::{Duration, Instant};
 use tayassu_mascot::{Appearance, ColorMode, Mascot, Motion};
 
@@ -193,8 +193,17 @@ fn main() -> Result<()> {
         return still::write(&buffer, &mut io::stdout().lock());
     }
 
+    ensure!(
+        io::stdout().is_terminal(),
+        "the preview needs a terminal; use --still to print the scene once"
+    );
     // Also installs a panic hook that restores the terminal.
-    let mut terminal = ratatui::try_init().context("the preview needs a terminal")?;
+    let mut terminal = ratatui::try_init()
+        .inspect_err(|_| {
+            // Setup may have stopped halfway; the setup error is the one to report.
+            let _ = ratatui::try_restore();
+        })
+        .context("failed to set up the terminal")?;
     let outcome = run(&mut terminal, &mut stage, &title, &cli);
     drop(terminal);
     let restored = ratatui::try_restore().context("failed to restore the terminal");
