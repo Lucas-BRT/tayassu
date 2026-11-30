@@ -23,6 +23,10 @@ pub(super) const PALETTE_PREFIX: char = '/';
 pub(super) enum Action {
     /// Leave the interface and run the agent.
     Run(AgentTarget),
+    /// Run one account's agent on that account.
+    RunOn(AccountId),
+    /// Open the run options on one account.
+    Options(AccountId),
     /// Leave the interface and sign the account in.
     Login(AccountId),
     Probe,
@@ -59,6 +63,10 @@ impl Entry {
     }
 }
 
+fn login_entry(id: AccountId) -> Entry {
+    Entry::new(format!("Log in to {id}"), "leaves toly", Action::Login(id))
+}
+
 /// The armadillo of one account.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Member {
@@ -68,6 +76,18 @@ pub(super) struct Member {
     pub(super) posture: Posture,
     /// The state in words, so that it does not depend on the drawing or on colour.
     pub(super) state: &'static str,
+    /// Everything shown about the account while it is selected.
+    pub(super) detail: String,
+    /// The lines listed while it is selected and is not the recommended account.
+    pub(super) actions: Vec<Entry>,
+}
+
+impl Member {
+    /// The state, when the account needs attention.
+    pub(super) fn alert(&self) -> Option<&'static str> {
+        let fine = [Posture::Open.label(), Posture::Rolling.label()];
+        Some(self.state).filter(|state| !fine.contains(state))
+    }
 }
 
 /// What the home is built from.
@@ -92,6 +112,8 @@ pub(in crate::tui) struct HomeModel {
     pub(super) alert: Option<String>,
     /// Enabled accounts from the first connected, which is the main armadillo.
     pub(super) herd: Vec<Member>,
+    /// The armadillo of the account the first suggestion is about, else the main one.
+    pub(super) recommended: usize,
     pub(super) suggestions: Vec<Entry>,
     accounts: Vec<Entry>,
     actions: Vec<Entry>,
@@ -150,9 +172,68 @@ impl<'a> HomeData<'a> {
                     coat,
                     posture,
                     state,
+                    detail: self.detail(reading, state),
+                    actions: self.account_actions(reading, readings),
                 }
             })
             .collect()
+    }
+
+    fn detail(&self, reading: &Reading<'_>, state: &str) -> String {
+        let account = reading.account;
+        let mut parts = vec![
+            account.id.to_string(),
+            account.provider.to_string(),
+            state.to_owned(),
+        ];
+        match reading.health {
+            // The next step is in the list, and old quota would mislead.
+            AccountHealth::AuthRequired | AccountHealth::ProbeError => {}
+            AccountHealth::Cooling(left) => parts
+                .extend(left.map(|left| format!("back in {}", toly_core::format_countdown(left)))),
+            _ => parts.push(
+                reading
+                    .status
+                    .and_then(|status| {
+                        windows_left(status, &ModelBucket::default_bucket(), self.now)
+                    })
+                    .unwrap_or_else(|| "quota unmeasured".to_owned()),
+            ),
+        }
+        parts.join(" | ")
+    }
+
+    fn account_actions(&self, reading: &Reading<'_>, readings: &[Reading<'_>]) -> Vec<Entry> {
+        let id = reading.account.id.clone();
+        let first = if reading.health == AccountHealth::AuthRequired {
+            login_entry(id.clone())
+        } else {
+            Entry::new(
+                format!("Run {} on {id}", reading.account.provider),
+                "this account only, no failover",
+                Action::RunOn(id.clone()),
+            )
+        };
+        vec![
+            first,
+            Entry::new("Account details", "", Action::Accounts(Some(id.clone()))),
+            Entry::new("Run options", "", Action::Options(id)),
+            self.probe_entry(readings),
+            Entry::new("Accounts", "", Action::Accounts(None)),
+        ]
+    }
+
+    /// The account `entry` runs or logs in.
+    fn account_of(&self, entry: &Entry) -> Option<AccountId> {
+        match &entry.action {
+            Action::Login(id) => Some(id.clone()),
+            Action::Run(target) => {
+                let route = self.routes.iter().find(|route| &route.target == target)?;
+                let selection = route.selection.as_ref().ok()?;
+                Some(selection.account.id.clone())
+            }
+            _ => None,
+        }
     }
 
     fn posture(&self, reading: &Reading<'_>) -> (Posture, &'static str) {
@@ -343,10 +424,7 @@ impl HomeModel {
         let logins: Vec<Entry> = readings
             .iter()
             .filter(|reading| reading.health == AccountHealth::AuthRequired)
-            .map(|reading| {
-                let id = reading.account.id.clone();
-                Entry::new(format!("Log in to {id}"), "leaves toly", Action::Login(id))
-            })
+            .map(|reading| login_entry(reading.account.id.clone()))
             .collect();
         let summary = if readings.is_empty() {
             "no accounts".to_owned()
@@ -382,11 +460,18 @@ impl HomeModel {
         actions.extend(logins.iter().cloned());
         actions.push(data.probe_entry(&readings));
         actions.push(Entry::new("Open accounts", "", Action::Accounts(None)));
+        let suggestions = data.suggestions(&readings, &logins);
+        let recommended = suggestions
+            .first()
+            .and_then(|entry| data.account_of(entry))
+            .and_then(|id| herd.iter().position(|member| member.id == id))
+            .unwrap_or(0);
         Self {
             summary,
             alert: data.alert(&readings),
             herd,
-            suggestions: data.suggestions(&readings, &logins),
+            recommended,
+            suggestions,
             accounts,
             actions,
             commands: Self::palette(&logins),

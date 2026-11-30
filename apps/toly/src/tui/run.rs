@@ -2,7 +2,7 @@
 
 use super::EVENT_POLL_MS;
 use super::accounts::{AccountsData, AccountsEffect, AccountsFrame, AccountsState};
-use super::home::{HomeData, HomeEffect, HomeFrame, HomeModel, HomeState};
+use super::home::{HomeData, HomeEffect, HomeFrame, HomeModel, HomeState, OptionsStart};
 use super::launch::flow::{Handoff, Look, run_session, take_back};
 use super::launch::view::SummaryFrame;
 use super::launch::{SessionEnd, SummaryAction, SummaryState};
@@ -291,6 +291,15 @@ struct Ended {
     choice: SummaryState,
 }
 
+/// Runs the agent of account `id` on it, named after its provider.
+fn run_on(id: AccountId, accounts: &[AccountConfig]) -> Step {
+    let asked = accounts
+        .iter()
+        .find(|account| account.id == id)
+        .map_or_else(|| id.to_string(), |account| account.provider.to_string());
+    Step::Launch(Box::new((asked, RunRequest::on_account(id))))
+}
+
 fn launch_of(target: &AgentTarget) -> Step {
     Step::Launch(Box::new((target.name(), target.request(false))))
 }
@@ -381,14 +390,21 @@ impl Interface {
         }
     }
 
-    /// Opens the options on `asked`, or on the recommended agent.
-    fn open_options(&mut self, asked: Option<AgentTarget>, shown: Shown<'_>) {
-        let asked = asked.or_else(|| {
-            let route = shown.routes.first()?;
-            Some(route.target.clone())
-        });
+    fn open_options(&mut self, start: OptionsStart, shown: Shown<'_>) {
+        let recommended = || shown.routes.first().map(|route| route.target.clone());
+        let (asked, account) = match start {
+            OptionsStart::Recommended => (recommended(), None),
+            OptionsStart::Agent(target) => (Some(target), None),
+            OptionsStart::Account(id) => {
+                let account = shown.data.accounts.iter().find(|a| a.id == id);
+                (account.map(|a| AgentTarget::Provider(a.provider)), Some(id))
+            }
+        };
         match OptionsState::open(asked.as_ref(), shown.options_data()) {
-            Some(options) => {
+            Some(mut options) => {
+                if let Some(account) = account {
+                    options.choose_account(account);
+                }
                 self.options = Some(options);
                 self.screen = Screen::Options;
             }
@@ -528,8 +544,9 @@ impl Interface {
                         Step::Stay
                     }
                     HomeEffect::Run(target) => launch_of(&target),
-                    HomeEffect::Options(asked) => {
-                        self.open_options(asked, shown);
+                    HomeEffect::RunOn(id) => run_on(id, shown.data.accounts),
+                    HomeEffect::Options(start) => {
+                        self.open_options(start, shown);
                         Step::Stay
                     }
                     HomeEffect::Login(account) => Step::Login(account),
@@ -547,15 +564,7 @@ impl Interface {
                     Step::Probe
                 }
                 AccountsEffect::Login(account) => Step::Login(account),
-                AccountsEffect::Run(id) => {
-                    let asked = shown
-                        .data
-                        .accounts
-                        .iter()
-                        .find(|account| account.id == id)
-                        .map_or_else(|| id.to_string(), |account| account.provider.to_string());
-                    Step::Launch(Box::new((asked, RunRequest::on_account(id))))
-                }
+                AccountsEffect::Run(id) => run_on(id, shown.data.accounts),
                 AccountsEffect::SetEnabled(account, enabled) => Step::SetEnabled(account, enabled),
             },
             Screen::Options | Screen::DryRun => self.on_options_key(code, modifiers, shown),

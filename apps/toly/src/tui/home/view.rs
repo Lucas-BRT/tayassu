@@ -1,7 +1,7 @@
 //! Drawing the home inside the 80x24 minimum.
 
 use super::HomeState;
-use super::herd::{self, HERD_ROWS, Herd, PAGE_COMPANIONS};
+use super::herd::{self, HERD_ROWS, Herd};
 use super::model::{Entry, HomeModel};
 use crate::tui::theme::Theme;
 use crate::tui::view::{render_keys, stage};
@@ -30,11 +30,11 @@ const HELP_KEYS: &[(&str, &str)] = &[
     ("up down, j k", "choose"),
     ("enter", "do the selected line"),
     ("o", "run options"),
-    ("left right, h l", "turn the armadillos"),
+    ("left right, h l", "select an account"),
     ("/", "commands"),
     ("any text", "search accounts and actions"),
     ("tab", "focus the prompt, complete a command"),
-    ("esc", "clear the prompt"),
+    ("esc", "clear; back to the recommendation"),
     ("? or esc", "close this help"),
     ("ctrl+c", "quit"),
 ];
@@ -57,6 +57,7 @@ impl HomeFrame<'_> {
     fn herd(&self) -> Herd<'_> {
         Herd {
             members: &self.model.herd,
+            selected: self.state.member(self.model),
             scroll: self.state.scroll,
             mascot: self.mascot,
             now: self.elapsed,
@@ -81,8 +82,8 @@ impl HomeFrame<'_> {
             .title(Line::raw(format!(" {} ", self.model.summary)).alignment(Alignment::Right));
         let inner = block.inner(area);
         frame.render_widget(block, area);
-        // Search results take the rows of the notice while there is nothing to say.
-        let notice_rows = if self.state.typing && self.state.notice.is_none() {
+        // The lines take the rows of the notice while there is nothing to say.
+        let notice_rows = if self.state.notice.is_none() && self.status.is_none() {
             0
         } else {
             NOTICE_ROWS
@@ -110,9 +111,7 @@ impl HomeFrame<'_> {
 
     /// The armadillos, the prompt and the suggestions.
     fn render_rest(&self, frame: &mut Frame<'_>, area: Rect) {
-        // The pager's row is blank when there is one page.
-        let [_, alert, _, sprites, pager, prompt, lines] = Layout::vertical([
-            Constraint::Length(1),
+        let [alert, _, sprites, detail, prompt, lines] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Length(1),
             Constraint::Length(HERD_ROWS),
@@ -126,14 +125,9 @@ impl HomeFrame<'_> {
             frame.render_widget(Paragraph::new(balloon).centered(), alert);
         }
         self.herd().render(sprites, self.theme, frame.buffer_mut());
-        self.render_pager(frame, pager);
+        self.render_detail(frame, detail);
         self.render_prompt(frame, prompt);
-        self.render_lines(
-            frame,
-            lines,
-            &self.model.suggestions.iter().collect::<Vec<_>>(),
-            false,
-        );
+        self.render_lines(frame, lines, &self.state.lines(self.model), false);
     }
 
     /// The prompt on top and every match under it.
@@ -156,17 +150,23 @@ impl HomeFrame<'_> {
         }
     }
 
-    fn render_pager(&self, frame: &mut Frame<'_>, area: Rect) {
-        let members = self.model.herd.len();
-        if herd::pages(members) == 1 {
+    /// The selected account, between arrows that say which way more pages are.
+    fn render_detail(&self, frame: &mut Frame<'_>, area: Rect) {
+        let Some(member) = self.model.herd.get(self.state.member(self.model)) else {
             return;
-        }
-        // The main armadillo is not paged.
-        let companions = members - 1;
-        let first = self.state.scroll.page() * PAGE_COMPANIONS + 1;
-        let last = (first + PAGE_COMPANIONS - 1).min(companions);
-        let text = format!("< {first}-{last} of {companions} more, h/l >");
-        let line = Line::styled(text, self.theme.muted());
+        };
+        let page = self.state.scroll.page();
+        let before = if page > 0 { "< " } else { "  " };
+        let after = if page + 1 < herd::pages(self.model.herd.len()) {
+            " >"
+        } else {
+            "  "
+        };
+        let line = Line::from(vec![
+            Span::styled(before, self.theme.heading()),
+            Span::styled(member.detail.clone(), self.theme.ink()),
+            Span::styled(after, self.theme.heading()),
+        ]);
         frame.render_widget(Paragraph::new(line).centered(), area);
     }
 
@@ -274,8 +274,19 @@ impl HomeFrame<'_> {
             }
             keys.push(("esc", "close"));
         } else {
+            // The prompt names the commands, and the help how to quit.
+            let several = self.model.herd.len() > 1;
+            if several {
+                keys.push(("left/right", "account"));
+            }
             keys.extend([("enter", "run"), ("o", "options")]);
-            keys.extend([("/", "commands"), ("?", "help"), ("ctrl+c", "quit")]);
+            if !several {
+                keys.push(("/", "commands"));
+            }
+            keys.push(("?", "help"));
+            if !several {
+                keys.push(("ctrl+c", "quit"));
+            }
         }
         let spans: Vec<_> = keys
             .into_iter()

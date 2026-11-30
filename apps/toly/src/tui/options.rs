@@ -242,6 +242,11 @@ impl OptionsState {
         })
     }
 
+    /// Aims the run at `account`.
+    pub(super) fn choose_account(&mut self, account: AccountId) {
+        self.target = Target::Account(account);
+    }
+
     pub(super) fn set_notice(&mut self, notice: impl Into<String>) {
         self.notice = Some(notice.into());
     }
