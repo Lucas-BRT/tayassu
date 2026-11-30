@@ -19,7 +19,7 @@ use toly_core::{AccountId, CooldownEntry};
 use toly_mascot::Mascot;
 
 /// How long the handoff to an agent is shown.
-const HANDOFF: Duration = Duration::from_millis(400);
+pub(super) const HANDOFF: Duration = Duration::from_millis(400);
 /// Time between two frames of an animation that runs its course.
 const FRAME: Duration = Duration::from_millis(40);
 

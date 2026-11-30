@@ -100,6 +100,17 @@ pub struct ArmadilloWidget {
     moment: Moment,
 }
 
+impl ArmadilloWidget {
+    /// Draws `moment` instead of the armadillo's own, unless nothing may move.
+    #[must_use]
+    pub fn showing(mut self, moment: Moment) -> Self {
+        if self.mascot.animates() {
+            self.moment = moment;
+        }
+        self
+    }
+}
+
 impl Widget for ArmadilloWidget {
     fn render(self, area: Rect, buffer: &mut Buffer) {
         let area = area.intersection(buffer.area);
