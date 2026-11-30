@@ -167,9 +167,9 @@ pub const PASSIVE_COOLDOWN_REASON_PREFIX: &str = "detected-rate-limit";
 /// Reason prefix for cooldowns derived from AGY quota probes.
 pub const AGY_PROBE_COOLDOWN_REASON_PREFIX: &str = "agy-probe:";
 
-/// Names providers give the five hour window: `agy`, `codex` in minutes, and the
-/// start of the label `claude` prints.
-const FIVE_HOUR_NAMES: [&str; 2] = ["5h", "300m"];
+/// Names providers give the five hour window: `agy`, `codex` in minutes, and `OpenCode`
+/// Go. The `claude` label is matched by its start.
+const FIVE_HOUR_NAMES: [&str; 3] = ["5h", "300m", "rolling"];
 /// Names providers give the seven day window.
 const WEEK_NAMES: [&str; 3] = ["weekly", "week", "10080m"];
 /// Start of the `claude` label of its five hour window.
@@ -883,14 +883,14 @@ mod window_period_tests {
             }
             .period()
         };
-        for name in ["5h", "300m", "current session"] {
+        for name in ["5h", "300m", "current session", "rolling"] {
             assert_eq!(period(name), Some(WindowPeriod::FiveHours), "{name}");
         }
         for name in ["weekly", "10080m", "current week (opus only)"] {
             assert_eq!(period(name), Some(WindowPeriod::Week), "{name}");
         }
         // The length of these is not told by the name.
-        for name in ["rolling", "monthly", "primary", "chat", "auth"] {
+        for name in ["monthly", "primary", "chat", "auth"] {
             assert_eq!(period(name), None, "{name}");
         }
     }
