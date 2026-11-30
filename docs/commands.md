@@ -66,6 +66,7 @@ uses `notify-send` when a previously recorded cooldown has cleared.
 | `--isolate-tools` | off | **Unreleased.** [Turn off the default sharing](safety.md#isolating-tooling) of your tools with this account. |
 | `--login-path <PATH>` | none | **Unreleased.** Where a `custom` CLI keeps its login, relative to your home; repeatable. Required for `custom` unless `--isolate-tools` is given. |
 | `--share <PATH>` | none | **Unreleased.** Also link this path, relative to your home, into the profile; repeatable. For `agy`, `opencode` and `custom`. |
+| `--replace-login` | off | **Unreleased.** Delete the login saved in a profile folder left from before under this name. |
 | `--no-login` | off | Do not start the login. |
 
 **Unreleased:** the account is created with `sharing = "allowlist"`: it
@@ -73,8 +74,10 @@ uses `notify-send` when a previously recorded cooldown has cleared.
 [cannot separate every login](safety.md#what-is-not-separated), `add` prints a
 note.
 
-Fails if the id exists. Deletes any login files already in the profile directory
-for this provider and id.
+Fails if the id exists. **Unreleased:** it also fails when the profile directory
+for this provider and id, left from before, holds a login, unless
+`--replace-login` is given to delete it. Version 0.6.1 and earlier delete such a
+login without asking.
 
 ## import
 

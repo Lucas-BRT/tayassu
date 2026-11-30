@@ -862,6 +862,31 @@ pub trait ProviderAdapter: Provider {
         self.spec().auth_paths
     }
 
+    /// Whether [`Self::clear_auth`] would delete anything of `profile`. A link or an
+    /// empty directory in place of a login holds nothing of its own.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProviderError::Io`] if an auth path cannot be inspected.
+    fn holds_login(&self, profile: &ProfileEnvironment) -> Result<bool, ProviderError> {
+        let state_root = profile.state_root();
+        for relative in self.auth_paths() {
+            let path = state_root.join(relative);
+            let held = match path.symlink_metadata() {
+                Ok(meta) if meta.is_dir() => {
+                    fs::read_dir(&path).map(|mut entries| entries.next().is_some())
+                }
+                Ok(meta) => Ok(meta.is_file()),
+                Err(err) if err.kind() == ErrorKind::NotFound => Ok(false),
+                Err(err) => Err(err),
+            };
+            if held.map_err(|source| ProviderError::Io { path, source })? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Removes any pre-existing auth artifacts for this provider from `profile` so a newly added
     /// account always starts logged out.
     ///

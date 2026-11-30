@@ -1772,7 +1772,13 @@ fn add_clears_stale_auth_artifacts_for_every_provider() {
         fs::write(&auth_path, "stale-secret").unwrap();
         fs::write(&keep_path, "keep-me").unwrap();
 
-        env.run_ok(&["add", provider, id, "--no-login"]);
+        let refused = env.run_cli(&["add", provider, id, "--no-login"]);
+        let error = String::from_utf8_lossy(&refused.stderr);
+        assert!(!refused.status.success(), "{refused:?}");
+        assert!(error.contains("--replace-login"), "{error}");
+        assert_eq!(fs::read_to_string(&auth_path).unwrap(), "stale-secret");
+
+        env.run_ok(&["add", provider, id, "--no-login", "--replace-login"]);
 
         assert!(
             !auth_path.exists(),

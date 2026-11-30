@@ -30,9 +30,11 @@ preferred (default 50).
 
 Add `--no-login` to register now and run `toly login claude-work` later.
 
-> **Warning:** if you removed an account without `--purge` and add the same id
-> again for the same provider, `add` deletes the login files left in that profile
-> so that the new account starts logged out.
+> **Warning:** if you removed an account without `--purge`, its login stays in the
+> profile. **Unreleased:** adding the same id again for the same provider is
+> refused unless you pass `--replace-login`, which deletes that login so that the
+> new account starts logged out. Version 0.6.1 and earlier delete it without
+> asking.
 
 ## Connect two accounts from the same provider
 
@@ -390,8 +392,8 @@ provider with the arrows and press `enter`. `tab` or the up and down arrows chan
 line, and `esc` cancels. A `custom` account also asks for its login paths and
 binary; label, priority, binary and extra paths are under "advanced". The account
 is signed in right after, unless you set "log in" to "later". It does what
-`toly add` does, so adding a name whose profile folder was kept clears the login
-saved in it; the screen warns about that.
+`toly add` does: when the name has a login left from a removed account, nothing is
+added until you pick another name or change the "old login" line to delete it.
 
 ## Pause, edit or remove an account
 
