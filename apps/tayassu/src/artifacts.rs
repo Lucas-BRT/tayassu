@@ -363,8 +363,17 @@ impl ManagedArtifact for UserData {
     }
 
     fn remove(&self, app: &App) -> Result<Vec<String>> {
+        // The configuration goes first and its directory, which holds `config.lock`, last:
+        // a `run` that no longer finds the state lock must not find a configured account.
+        let config_file = &app.paths.config_file;
+        if let Err(error) = fs::remove_file(config_file)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(error)
+                .with_context(|| format!("failed to remove {}", config_file.display()));
+        }
         let mut removed = Vec::new();
-        for dir in Self::data_dirs(app) {
+        for dir in Self::data_dirs(app).into_iter().rev() {
             fs::remove_dir_all(&dir)
                 .with_context(|| format!("failed to remove {}", dir.display()))?;
             removed.push(format!("removed {}", dir.display()));

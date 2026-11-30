@@ -230,5 +230,9 @@ custom CLIs; update them the way you installed them.
 `tayassu uninstall [--dry-run] [-y|--yes] [--purge]`
 
 Removes shell hooks, completion, probe units and the binary. `--purge` also
-deletes all configuration, state and profiles, **without checking for running
-sessions**. It asks for confirmation unless `--yes` is given.
+deletes all configuration, state and profiles. It asks for confirmation unless
+`--yes` is given.
+
+**Unreleased:** `--purge` is refused while any account has a live `tayassu run`
+session, even with `--yes`. In 0.6.1 it does not check. See
+[uninstall](everyday-use.md#uninstall) for what is not tracked.

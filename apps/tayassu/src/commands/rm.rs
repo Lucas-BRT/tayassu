@@ -1,5 +1,5 @@
 use crate::app::{App, Execute};
-use crate::session::process_token;
+use crate::session::ActiveSessions;
 use crate::shell::account_candidates;
 use anyhow::{Context, Result, bail};
 use clap::Args;
@@ -33,17 +33,10 @@ impl Rm {
         let account = app.account(id)?.clone();
         let state_file = app.paths.state_file.clone();
         let (state, outcome) = RuntimeState::update_locked(&state_file, |state| {
-            if state.status_for(id).is_some() {
-                let status = state.status_for_mut(id);
-                status.prune_sessions_with(process_token);
-                if !status.session_pids.is_empty() {
-                    let pids: Vec<_> = status.session_pids.iter().map(u32::to_string).collect();
-                    bail!(
-                        "account '{id}' has {} active session(s) (tayassu PID {}); close them before removing it",
-                        pids.len(),
-                        pids.join(", ")
-                    );
-                }
+            if state.status_for(id).is_some()
+                && let Some(active) = ActiveSessions::prune(state.status_for_mut(id))
+            {
+                bail!("{active}; close them before removing it");
             }
             app.config.remove_account(id);
             app.save_config()?;

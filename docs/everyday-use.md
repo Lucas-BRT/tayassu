@@ -210,8 +210,19 @@ Configuration, state and profiles are kept. The command asks for confirmation;
 `--yes` skips it.
 
 > **Warning:** `tayassu uninstall --purge` also deletes the configuration, the
-> state and **every account profile, with its credentials**. It does **not** check
-> for running sessions. Close every agent first and read the
-> [safety notes](safety.md#commands-that-delete-data).
+> state and **every account profile, with its credentials**. Close every agent
+> first and read the [safety notes](safety.md#commands-that-delete-data).
+
+**Unreleased:** `--purge` is refused while any `tayassu run` session (including
+the shell wrappers) is live. The error names each affected account and nothing is
+removed. `--yes` only skips the confirmation, and there is no override flag.
+Records left by processes that have exited do not block. The check is repeated
+after the confirmation, and a `run` started during the deletion does not launch
+an agent. `uninstall` without `--purge` keeps your profiles and does not check.
+In 0.6.1, `--purge` does not check for sessions.
+
+The check has the same limits as the one in
+[removing an account](#removing-an-account): close everything listed there
+yourself, and do not start a `login` or a probe while purging.
 
 Restart your shell afterwards to drop wrapper functions that are already loaded.
