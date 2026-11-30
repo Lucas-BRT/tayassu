@@ -1,4 +1,4 @@
-use crate::quota_rpc;
+use crate::rpc;
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -143,7 +143,7 @@ fn linked_copilot(
     }
     let mut command = Command::new(executable);
     profile.apply_to_command(&mut command);
-    let snapshot = quota_rpc::read_quota(command, toly_providers::QuotaServer::CopilotServer)?;
+    let snapshot = rpc::read_quota(command, toly_providers::QuotaServer::CopilotServer)?;
     let mut windows =
         toly_providers::parse_quota_snapshot(ProviderKind::Copilot, &snapshot)?.windows;
     let bucket: ModelBucket = COPILOT.parse()?;

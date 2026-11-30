@@ -1925,7 +1925,6 @@ dependencies = [
  "crossterm",
  "flate2",
  "mockall",
- "portable-pty",
  "ratatui",
  "semver",
  "serde",
@@ -1939,10 +1938,10 @@ dependencies = [
  "toly-mascot",
  "toly-providers",
  "toly-store",
+ "toly-usage",
  "tracing",
  "tracing-subscriber",
  "ureq",
- "vt100",
 ]
 
 [[package]]
@@ -2008,6 +2007,23 @@ dependencies = [
  "thiserror 2.0.21",
  "toly-core",
  "toml",
+]
+
+[[package]]
+name = "toly-usage"
+version = "0.6.1"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "portable-pty",
+ "serde_json",
+ "tempfile",
+ "toly-core",
+ "toly-providers",
+ "toly-store",
+ "tracing",
+ "ureq",
+ "vt100",
 ]
 
 [[package]]

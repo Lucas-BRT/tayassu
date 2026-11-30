@@ -28,6 +28,7 @@ CI also runs `shellcheck` on the installer and packaging scripts, and
 | `crates/toly-mascot` | Armadillo mascot for the planned terminal interface. The application only reads its number of shades per provider; it does not draw it yet. |
 | `crates/toly-providers` | Provider adapters, their optional capabilities, and Linux profile isolation. |
 | `crates/toly-store` | Configuration, state and XDG paths. |
+| `crates/toly-usage` | Reading how much of each account's plan is left. |
 | `tools` | Packaging, installer tests and asset generators. |
 | `tools/mascot-preview` | Developer-only preview of the mascot, never shipped. See [AGENTS.md](../AGENTS.md#mascot-preview) to run it. |
 

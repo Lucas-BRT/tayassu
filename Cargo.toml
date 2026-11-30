@@ -7,6 +7,7 @@ members = [
     "crates/toly-mascot",
     "crates/toly-providers",
     "crates/toly-store",
+    "crates/toly-usage",
     "tools/mascot-preview",
 ]
 
@@ -49,6 +50,7 @@ toly-macros = { path = "crates/toly-macros" }
 toly-mascot = { path = "crates/toly-mascot" }
 toly-providers = { path = "crates/toly-providers" }
 toly-store = { path = "crates/toly-store" }
+toly-usage = { path = "crates/toly-usage" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
