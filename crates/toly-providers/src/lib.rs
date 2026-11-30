@@ -66,6 +66,80 @@ Claude and GPT models\tFive Hour Limit Remaining\t0%\t2026-11-27T00:38:57Z
     /// Expected Gemini weekly remaining percentage in [`AGY_TAB_USAGE_FIXTURE`].
     const EXPECTED_AGY_TAB_GEMINI_PCT: u8 = 31;
 
+    /// The shape of `agy --print=/usage --output-format json` (agy 1.5.20), with
+    /// invented values.
+    const AGY_JSON_FIXTURE: &str = r#"{"status":"SUCCESS",
+        "response":"Gemini Models\tWeekly Limit Remaining\t77%\t2026-12-03T09:00:00Z\n",
+        "command":{"name":"usage","data":{"groups":[
+        {"name":"Gemini Models","buckets":[
+            {"id":"gemini-weekly","name":"Weekly Limit Remaining","window":"weekly",
+             "remaining_fraction":0.004,"reset_time":"2026-12-03T09:00:00Z"},
+            {"id":"gemini-5h","name":"Five Hour Limit Remaining","window":"5h",
+             "remaining_fraction":0,"reset_time":"2026-12-03T09:00:00Z"}]},
+        {"name":"Claude and GPT models","buckets":[
+            {"id":"3p-5h","name":"Five Hour Limit Remaining","window":"5h",
+             "remaining_fraction":1,"disabled":true}]}]}}}"#;
+
+    fn parse_agy(output: &str) -> Result<ProbeOutput, ProviderError> {
+        let account = AccountConfig::new("g".parse().expect("id"), ProviderKind::Agy, "g");
+        let now = Utc
+            .with_ymd_and_hms(2026, 12, 1, 0, 0, 0)
+            .single()
+            .expect("time");
+        AdapterRegistry
+            .adapter_for(ProviderKind::Agy)
+            .quota_source()
+            .expect("quota source")
+            .parse_usage_output(&account, output, now)
+    }
+
+    fn agy_readings(output: &ProbeOutput) -> Vec<(&str, &str, u8)> {
+        output
+            .windows
+            .iter()
+            .map(|window| {
+                (
+                    window.bucket.as_str(),
+                    window.window_name.as_str(),
+                    window.remaining.expect("remaining").value(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn agy_json_is_read_from_its_typed_limits() {
+        let output = parse_agy(&format!("{AGY_JSON_FIXTURE}\nsome error stream text"))
+            .expect("typed limits");
+
+        // The small remainder is not exhausted and the disabled limit is not full.
+        assert_eq!(
+            agy_readings(&output),
+            [("gemini", "weekly", 1), ("gemini", "5h", 0)]
+        );
+        assert_eq!(output.cooldowns.len(), 1);
+    }
+
+    #[test]
+    fn agy_json_of_another_shape_falls_back_to_its_text() {
+        let answer =
+            r#"{"response":"Gemini Models\tWeekly Limit Remaining\t77%\t2026-12-03T09:00:00Z\n"}"#;
+
+        let output = parse_agy(answer).expect("response text");
+
+        assert_eq!(agy_readings(&output), [("gemini", "weekly", 77)]);
+    }
+
+    #[test]
+    fn agy_json_with_an_unreadable_limit_fails_instead_of_dropping_it() {
+        let answer = AGY_JSON_FIXTURE.replace("\"remaining_fraction\":0,", "");
+
+        assert!(matches!(
+            parse_agy(&answer),
+            Err(ProviderError::ParseUsage { .. })
+        ));
+    }
+
     #[test]
     fn claude_and_codex_use_native_env_vars() {
         let profiles_root = TempDir::new().expect("temp dir");

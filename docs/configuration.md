@@ -143,7 +143,7 @@ output and interfaces, which can change between their versions.
 
 | Provider | Source | When that fails or is missing |
 | --- | --- | --- |
-| `agy` | Percentages and reset times from the CLI's `/usage` command. | The probe fails. |
+| `agy` | Percentages and reset times from the CLI's `/usage` command. **Unreleased:** asked for with `--output-format json` and read from its typed fields; this needs an `agy` that accepts that option. | The probe fails. |
 | `claude` | Login state from `claude auth status`; **Unreleased:** plan usage is asked for as data (the `get_usage` control request of `claude -p`; no message is sent to a model). When that fails or cannot be trusted, it is read from the interactive usage screen, as before. Both run in a temporary directory. **Unreleased:** the data answer also says what was spent on paid usage this month and whether it could pay now; toly saves that in its state and uses it only to [ask before paid usage](everyday-use.md#paid-usage). The screen gives no such reading. | Login confirmed without quota. |
 | `codex` | Rate limits from the CLI's app server. **Unreleased:** also the account's credits, used to [ask before paid usage](everyday-use.md#paid-usage), and its individual spend limit, which toly saves. | Login state from `codex login status`. |
 | `copilot` | Quota from the CLI's server interface, including unlimited plans. | Only checks for stored credential files: the probe records an error, either "login required" (no file) or "unverified". |
