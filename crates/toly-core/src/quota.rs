@@ -1,6 +1,6 @@
 use crate::account::{AccountConfig, AccountId, DEFAULT_MODEL_BUCKET, ModelBucket};
 use crate::error::CoreError;
-use crate::usage::Metric;
+use crate::usage::{Metric, MetricReading, MetricRole, PaidUsageOffer};
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -693,6 +693,40 @@ impl AccountStatus {
             .any(|window| self.covers(&window.bucket, bucket) && window.is_exhausted_at(now))
     }
 
+    /// The paid usage that could serve `bucket` now: only when an included limit is
+    /// used up, never for an account that needs a login or that something other than a
+    /// detected rate limit has put on hold.
+    #[must_use]
+    pub fn paid_usage_offer(
+        &self,
+        bucket: &ModelBucket,
+        now: DateTime<Utc>,
+    ) -> Option<PaidUsageOffer> {
+        let used_up = self
+            .windows
+            .iter()
+            .any(|window| self.covers(&window.bucket, bucket) && window.is_exhausted_at(now));
+        let held = self.cooldowns.iter().any(|entry| {
+            entry.is_active(now)
+                && self.covers(&entry.bucket, bucket)
+                && !entry.reason.starts_with(PASSIVE_COOLDOWN_REASON_PREFIX)
+        });
+        if !used_up || held || self.needs_login() {
+            return None;
+        }
+        self.metrics.iter().find_map(|metric| {
+            let MetricRole::Reserve { usable: true } = metric.role else {
+                return None;
+            };
+            let MetricReading::Spend { used, limit } = &metric.reading;
+            Some(PaidUsageOffer {
+                spent: used.clone(),
+                limit: limit.clone(),
+                resets_at: self.next_available_at(bucket, now),
+            })
+        })
+    }
+
     /// Returns the time at which all currently blocking limits will have lifted, if known.
     #[must_use]
     pub fn next_available_at(
@@ -1030,5 +1064,79 @@ mod advance_tests {
         status.windows = vec![window("session", 30, None)];
         assert!(!status.advance_windows(vec![window("session", 30, Some(60))], now()));
         assert!(status.advance_windows(vec![window("session", 29, Some(60))], now()));
+    }
+}
+
+#[cfg(test)]
+mod paid_usage_tests {
+    use super::*;
+    use crate::usage::{MetricPeriod, MetricScope, Money};
+
+    fn now() -> DateTime<Utc> {
+        DateTime::from_timestamp(1_800_000_000, 0).expect("time")
+    }
+
+    /// An account with `percent` of its plan left and paid usage `usable` or not.
+    fn account(percent: u8, usable: bool) -> AccountStatus {
+        let mut status = AccountStatus::empty("work".parse().expect("id"));
+        status.windows = vec![QuotaWindow {
+            window_name: "current session".to_owned(),
+            bucket: ModelBucket::default_bucket(),
+            remaining: Some(RemainingPercent::try_from(percent).expect("percent")),
+            resets_at: Some(now() + TimeDelta::hours(1)),
+        }];
+        status.metrics = vec![Metric {
+            scope: MetricScope::Account,
+            period: MetricPeriod::Month,
+            reading: MetricReading::Spend {
+                used: Money {
+                    minor: 205,
+                    currency: "USD".to_owned(),
+                    exponent: 2,
+                },
+                limit: None,
+            },
+            role: MetricRole::Reserve { usable },
+        }];
+        status
+    }
+
+    fn offered(status: &AccountStatus) -> bool {
+        status
+            .paid_usage_offer(&ModelBucket::default_bucket(), now())
+            .is_some()
+    }
+
+    fn cooldown(reason: &str) -> CooldownEntry {
+        CooldownEntry {
+            bucket: ModelBucket::default_bucket(),
+            resets_at: now() + TimeDelta::hours(2),
+            reason: reason.to_owned(),
+        }
+    }
+
+    #[test]
+    fn paid_usage_is_offered_only_once_the_included_limit_is_used_up() {
+        let offer = account(0, true)
+            .paid_usage_offer(&ModelBucket::default_bucket(), now())
+            .expect("offer");
+        assert_eq!(offer.spent.to_string(), "USD 2.05");
+        assert_eq!(offer.resets_at, Some(now() + TimeDelta::hours(1)));
+        assert!(!offered(&account(1, true)));
+        assert!(!offered(&account(0, false)));
+    }
+
+    #[test]
+    fn a_login_or_a_hold_of_the_users_rules_it_out() {
+        let mut limited = account(0, true);
+        limited.cooldowns = vec![cooldown("detected-rate-limit:claude")];
+        assert!(offered(&limited));
+
+        limited.cooldowns.push(cooldown("saving it for later"));
+        assert!(!offered(&limited));
+
+        let mut signed_out = account(0, true);
+        signed_out.set_probe_failure(ProbeFailure::authentication("expired"));
+        assert!(!offered(&signed_out));
     }
 }

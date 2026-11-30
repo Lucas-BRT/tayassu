@@ -303,6 +303,7 @@ fn the_dry_run_scrolls_within_its_rows_and_launches_or_goes_back() {
 fn plan() -> RunPlan {
     let fixture = Fixture::new();
     RunPlan {
+        asks_for_paid_usage: false,
         decision: RoutingDecision {
             selection: Selection {
                 account: fixture.accounts[0].clone(),

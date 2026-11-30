@@ -1,6 +1,8 @@
 //! What a provider reports about usage beyond the percentage windows that limit it.
 
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::fmt;
 
 /// An amount of money in the smallest unit of its currency.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -11,6 +13,20 @@ pub struct Money {
     pub currency: String,
     /// Decimal places of the minor unit.
     pub exponent: u8,
+}
+
+impl fmt::Display for Money {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Some(unit) = 10_u64.checked_pow(self.exponent.into()) else {
+            return write!(formatter, "{} {} minor units", self.currency, self.minor);
+        };
+        write!(formatter, "{} {}", self.currency, self.minor / unit)?;
+        if self.exponent > 0 {
+            let width = usize::from(self.exponent);
+            write!(formatter, ".{:0width$}", self.minor % unit)?;
+        }
+        Ok(())
+    }
 }
 
 /// What a metric is about.
@@ -53,4 +69,15 @@ pub struct Metric {
     pub period: MetricPeriod,
     pub reading: MetricReading,
     pub role: MetricRole,
+}
+
+/// An account whose included limit is used up and that could go on at the user's cost.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaidUsageOffer {
+    /// Spent on paid usage this month, at the last probe.
+    pub spent: Money,
+    /// The most that may be spent, when the provider states one.
+    pub limit: Option<Money>,
+    /// When the included limit comes back, if known.
+    pub resets_at: Option<DateTime<Utc>>,
 }

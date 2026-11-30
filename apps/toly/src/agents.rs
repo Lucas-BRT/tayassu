@@ -106,14 +106,7 @@ impl App {
                 let request = target.request(true);
                 let router = AccountRouter::new(self.effective_policy(&request, project));
                 let selection = self
-                    .resolve_run_target(
-                        &request,
-                        project,
-                        cwd,
-                        router,
-                        &self.config.accounts,
-                        state,
-                    )
+                    .planned_target(&request, project, cwd, router, state)
                     .map_err(|error| format!("{error:#}"));
                 AgentRoute { target, selection }
             })

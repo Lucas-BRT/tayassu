@@ -1,6 +1,7 @@
 //! What a run reports while it happens, and the say its host has before it changes account.
 
 use crate::decision::Selection;
+use crate::paid_usage::PaidQuestion;
 use anyhow::Result;
 use toly_core::{AccountId, CooldownEntry};
 
@@ -35,6 +36,16 @@ pub(crate) trait RunObserver {
     /// Returns an error if the answer cannot be asked for; the run then fails.
     fn confirm_failover(&mut self, _next: &Selection) -> Result<bool> {
         Ok(true)
+    }
+
+    /// Whether to run an account that would go on at the user's cost. Nothing of it is
+    /// touched before.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the answer cannot be asked for; the run then fails.
+    fn confirm_paid_usage(&mut self, question: &PaidQuestion) -> Result<bool> {
+        question.ask()
     }
 
     /// A rate limit will not be followed by another attempt.

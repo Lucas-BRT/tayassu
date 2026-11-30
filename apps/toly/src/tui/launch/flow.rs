@@ -4,6 +4,7 @@ use super::view::{FailoverFrame, HandoffFrame};
 use super::{FAILOVER_DELAY, Limit, SessionEnd, SessionRecord, seconds_left, stops_failover};
 use crate::decision::Selection;
 use crate::observer::{NoFailover, RunObserver};
+use crate::paid_usage::PaidQuestion;
 use crate::routing::RunRequest;
 use crate::session::INTERRUPTS;
 use crate::tui::run::Host;
@@ -132,6 +133,13 @@ impl RunObserver for Following<'_> {
             self.record.stopped = true;
         }
         Ok(go)
+    }
+
+    /// The question is asked on the shell screen, which the run has anyway.
+    fn confirm_paid_usage(&mut self, question: &PaidQuestion) -> Result<bool> {
+        take_back(self.guard)?;
+        self.guard.release();
+        question.ask()
     }
 
     fn no_failover(&mut self, reason: NoFailover) {

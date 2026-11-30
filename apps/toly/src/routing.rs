@@ -5,6 +5,7 @@ use crate::decision::{
 };
 use crate::notice;
 use crate::observer::{NoFailover, RunObserver};
+use crate::paid_usage::PaidQuestion;
 use crate::probing::probe_accounts;
 use crate::session::{INTERRUPTS, SessionGuard, any_sessions_stale, prune_all_sessions};
 use crate::spawn::{AgentExit, account_executable, spawn_capturing_stderr};
@@ -149,18 +150,42 @@ impl App {
                 let _ = writeln!(io::stderr(), "toly: interrupted; no agent was launched");
                 bail!("interrupted before launch");
             }
-            let selection = match (selected, failed_accounts.last()) {
-                (Err(error), Some((_, exit))) => {
-                    let _ = writeln!(io::stderr(), "toly: no fallback account: {error:#}");
-                    observer.no_failover(NoFailover::NoAccount(format!("{error:#}")));
-                    return Ok(*exit);
+            let selection = match selected {
+                Ok(selection) => selection,
+                Err(error) => {
+                    let paid = self.paid_selection(
+                        req,
+                        project_cfg.as_ref(),
+                        &failed_accounts,
+                        &self.state,
+                    )?;
+                    match (paid, failed_accounts.last()) {
+                        (Some(selection), _) => selection,
+                        (None, Some((_, exit))) => {
+                            let _ = writeln!(io::stderr(), "toly: no fallback account: {error:#}");
+                            observer.no_failover(NoFailover::NoAccount(format!("{error:#}")));
+                            return Ok(*exit);
+                        }
+                        (None, None) => return Err(error),
+                    }
                 }
-                (result, _) => result?,
             };
             if let Some((_, exit)) = failed_accounts.last()
                 && !observer.confirm_failover(&selection)?
             {
                 return Ok(*exit);
+            }
+            if let Some(question) = self.paid_question(&selection)
+                && !observer.confirm_paid_usage(&question)?
+            {
+                if let Some((_, exit)) = failed_accounts.last() {
+                    return Ok(*exit);
+                }
+                bail!(
+                    "'{}' was not launched: its plan limit is used up and paid usage was not \
+                     accepted (toly asks only in a terminal)",
+                    question.account
+                );
             }
             observer.launching(&selection);
             let Selection {
@@ -278,6 +303,75 @@ impl App {
             debug!(account = %account.id, "agy settings left alone");
         }
         Ok(())
+    }
+
+    /// What to ask before `selection` runs, if it would go on at the user's cost.
+    fn paid_question(&self, selection: &Selection) -> Option<PaidQuestion> {
+        let account = &selection.account.id;
+        let offer = self
+            .state
+            .status_for(account)?
+            .paid_usage_offer(&selection.bucket, Utc::now())?;
+        Some(PaidQuestion {
+            account: account.clone(),
+            offer,
+        })
+    }
+
+    /// The account to offer when routing found none with included quota left: the first
+    /// target with one that could go on at the user's cost, by priority.
+    /// `--require-quota` asks for included quota, so it gets no offer.
+    fn paid_selection(
+        &self,
+        req: &RunRequest,
+        project_cfg: Option<&ProjectConfig>,
+        failed_accounts: &[(AccountId, AgentExit)],
+        state: &RuntimeState,
+    ) -> Result<Option<Selection>> {
+        if req.require_quota || req.account.is_some() {
+            return Ok(None);
+        }
+        let now = Utc::now();
+        Ok(self
+            .run_targets(req, project_cfg)?
+            .iter()
+            .find_map(|target| {
+                self.config
+                    .accounts
+                    .iter()
+                    .filter(|account| account.enabled && account.provider == target.provider)
+                    .filter(|account| !failed_accounts.iter().any(|(id, _)| id == &account.id))
+                    .filter(|account| {
+                        state
+                            .status_for(&account.id)
+                            .and_then(|status| status.paid_usage_offer(&target.bucket, now))
+                            .is_some()
+                    })
+                    .min_by_key(|account| (account.priority, account.id.clone()))
+                    .map(|account| Selection {
+                        account: account.clone(),
+                        bucket: target.bucket.clone(),
+                        reason: SelectionReason::PaidUsage,
+                    })
+            }))
+    }
+
+    /// What `req` would be planned to use: the routed account or, when none has
+    /// included quota left, one that would be asked about before running on paid usage.
+    pub(crate) fn planned_target(
+        &self,
+        req: &RunRequest,
+        project_cfg: Option<&ProjectConfig>,
+        cwd: &Path,
+        router: AccountRouter,
+        state: &RuntimeState,
+    ) -> Result<Selection> {
+        match self.resolve_run_target(req, project_cfg, cwd, router, &self.config.accounts, state) {
+            Ok(selection) => Ok(selection),
+            Err(error) => self
+                .paid_selection(req, project_cfg, &[], state)?
+                .ok_or(error),
+        }
     }
 
     /// The policy `req` routes with: its own, else the project's, else the global one.
@@ -465,11 +559,15 @@ impl App {
             .build_environment(account, &self.paths.profiles_dir)
             .env_vars;
         let arguments = req.arguments_for(account.provider, bucket)?;
+        let asks_for_paid_usage = state
+            .status_for(&account.id)
+            .is_some_and(|status| status.paid_usage_offer(bucket, Utc::now()).is_some());
         Ok(RunPlan {
             decision,
             executable,
             environment,
             arguments,
+            asks_for_paid_usage,
         })
     }
 
@@ -483,8 +581,7 @@ impl App {
     ) -> Result<RoutingDecision> {
         let policy = self.effective_policy(req, project_cfg);
         let router = AccountRouter::new(policy).require_quota(req.require_quota);
-        let selection =
-            self.resolve_run_target(req, project_cfg, cwd, router, &self.config.accounts, state)?;
+        let selection = self.planned_target(req, project_cfg, cwd, router, state)?;
         let chain = (selection.reason == SelectionReason::Chain)
             .then(|| Self::chain_name(req, project_cfg).map(str::to_owned))
             .flatten();
@@ -701,6 +798,19 @@ impl App {
                     );
                     reasons.push(skipped.to_string());
                 }
+                if !require_quota
+                    && account.enabled
+                    && state
+                        .status_for(&account.id)
+                        .and_then(|status| status.paid_usage_offer(&target.bucket, now))
+                        .is_some()
+                {
+                    reasons.push(format!(
+                        "'{}' could go on with paid usage, which toly only uses after asking \
+                         in a terminal",
+                        account.id
+                    ));
+                }
                 if account.enabled
                     && let Some(reset) = state
                         .status_for(&account.id)
@@ -734,11 +844,16 @@ fn is_resume_invocation(args: &[String]) -> bool {
 mod tests {
     use super::*;
     use crate::session::install_ctrlc_handler;
+    use chrono::TimeDelta;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use std::thread;
     use std::time::{Duration, Instant};
     use tempfile::TempDir;
+    use toly_core::{
+        Metric, MetricPeriod, MetricReading, MetricRole, MetricScope, Money, QuotaWindow,
+        RemainingPercent,
+    };
     use toly_store::XdgPaths;
 
     /// Executable file mode of the fake agent.
@@ -832,6 +947,7 @@ mod tests {
     struct Recorder {
         events: Vec<String>,
         refuse_failover: bool,
+        accept_paid_usage: bool,
     }
 
     impl RunObserver for Recorder {
@@ -846,6 +962,11 @@ mod tests {
         fn confirm_failover(&mut self, next: &Selection) -> Result<bool> {
             self.events.push(format!("ask {}", next.account.id));
             Ok(!self.refuse_failover)
+        }
+
+        fn confirm_paid_usage(&mut self, question: &PaidQuestion) -> Result<bool> {
+            self.events.push(format!("pay {}", question.account));
+            Ok(self.accept_paid_usage)
         }
 
         fn no_failover(&mut self, reason: NoFailover) {
@@ -1011,5 +1132,73 @@ mod tests {
             assert_eq!(host.recorded_sessions(), 0);
         }
         assert!(host.dir.path().join("profiles/codex/work/ran").exists());
+    }
+
+    /// Uses up the included limit of `id`, leaving it paid usage to go on with.
+    fn use_up(host: &mut Host, id: &str) {
+        let id = account_id(id);
+        host.app
+            .update_state(|state| {
+                let status = state.status_for_mut(&id);
+                status.windows = vec![QuotaWindow {
+                    window_name: "current session".to_owned(),
+                    bucket: ModelBucket::default_bucket(),
+                    remaining: Some(RemainingPercent::try_from(0).expect("percent")),
+                    resets_at: Some(Utc::now() + TimeDelta::hours(1)),
+                }];
+                status.metrics = vec![Metric {
+                    scope: MetricScope::Account,
+                    period: MetricPeriod::Month,
+                    reading: MetricReading::Spend {
+                        used: Money {
+                            minor: 0,
+                            currency: "USD".to_owned(),
+                            exponent: 2,
+                        },
+                        limit: None,
+                    },
+                    role: MetricRole::Reserve { usable: true },
+                }];
+            })
+            .expect("save state");
+    }
+
+    #[test]
+    fn paid_usage_is_not_asked_about_while_another_account_has_included_quota() {
+        let mut host = Host::with_accounts(&["work", "spare"], "exit 0");
+        use_up(&mut host, "work");
+        let mut seen = Recorder::default();
+
+        assert_eq!(host.follow(&automatic(), &mut seen), AgentExit::SUCCESS);
+
+        assert_eq!(seen.events, ["launch spare"]);
+    }
+
+    #[test]
+    fn with_every_limit_used_up_an_account_runs_on_paid_usage_only_after_a_yes() {
+        let mut host = Host::new("touch \"$CODEX_HOME/ran\"");
+        use_up(&mut host, "work");
+        let ran = host.dir.path().join("profiles/codex/work/ran");
+        let mut named = automatic();
+        named.account = Some(account_id("work"));
+
+        for request in [automatic(), named] {
+            let mut seen = Recorder::default();
+            let refused = host.app.run_agent(&request, &mut seen, &mut Vec::new());
+            let message = refused.expect_err("refused").to_string();
+            assert!(message.contains("paid usage"), "{message}");
+            assert_eq!(seen.events, ["pay work"]);
+            assert!(!ran.exists());
+        }
+
+        let mut seen = Recorder {
+            accept_paid_usage: true,
+            ..Recorder::default()
+        };
+        assert_eq!(host.follow(&automatic(), &mut seen), AgentExit::SUCCESS);
+
+        assert_eq!(seen.events, ["pay work", "launch work"]);
+        assert!(ran.exists());
+        assert_eq!(host.recorded_sessions(), 0);
     }
 }
