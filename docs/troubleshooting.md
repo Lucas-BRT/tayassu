@@ -1,0 +1,93 @@
+# Troubleshooting
+
+Start with these two commands. Neither starts an agent session.
+
+```bash
+tayassu doctor
+tayassu ls
+```
+
+To see why a given account is or is not chosen, use
+`tayassu run <provider> --dry-run`. For more detail, prefix a command with
+`RUST_LOG=debug`. Remove tokens and personal data from logs before you share them.
+
+## Installation
+
+- **`tayassu: command not found`:** add `~/.local/bin`, or your
+  `TAYASSU_INSTALL_DIR`, to `PATH`.
+- **The script installed an old version:** if it cannot look up the latest
+  release (offline, or GitHub's request limit), it falls back to **v0.4.0**. Set
+  `TAYASSU_VERSION` to the [release](https://github.com/Lucas-BRT/tayassu/releases)
+  you want and run it again, as shown in
+  [install](getting-started.md#install).
+- **`could not verify, unpack, or install the release asset`:** the script stops
+  instead of building from source. Retry, and check that the destination
+  directory is writable.
+
+## Accounts and login
+
+- **Nothing found by `import`:** check that the CLI is on `PATH`, in
+  `~/.local/bin` or in `~/.opencode/bin`, then run `tayassu import --dry-run`.
+- **State `AUTH`:** run `tayassu login <id>`. Some providers need a new login
+  after their files are copied.
+- **State `ERROR`:** the line under the account shows the reason. Run
+  `tayassu doctor`, then `tayassu probe <id>`. Custom accounts show this after a
+  probe, which is expected.
+- **A `copilot` account stays `unverified`:** tayassu could not read quota from
+  the CLI. Check the login with `tayassu run copilot <id>`.
+
+## Running
+
+- **"no available account":** the message lists why accounts were skipped and,
+  when known, the next time one becomes available. `tayassu cooldown ls` lists
+  cooldowns, and `tayassu cooldown clear <id>` removes a wrong one.
+- **`--require-quota` or `auto run` selects nothing:** they need a measured
+  percentage or an unlimited plan. See
+  [quota sources](configuration.md#quota-sources).
+- **No failover after a limit:** see
+  [when failover happens](advanced.md#failover-after-a-rate-limit). `auto run`
+  never fails over.
+- **Wrong account, or a wrapper misbehaves:** call the CLI directly with
+  `command <cli>`, or inspect the choice with
+  `tayassu run <provider> --dry-run`.
+- **Codex app server does not become ready:** on Linux, tayassu can restore a
+  missing control link when the profile's daemon is still listening. If the daemon
+  is not available, try `tayassu run codex -- --no-daemon`. For resume and fork
+  arguments, follow the Codex error message.
+- **A provider stopped working after an upgrade:** run
+  `tayassu providers update`, then `tayassu doctor`.
+
+## Background probing
+
+- **Quota never refreshes:** `setup` does not enable the timer. Check
+  `systemctl --user status tayassu-probe.timer` and see
+  [background probing](advanced.md#background-probing).
+- **Probes stopped after an update, or the interval went back to 15 minutes:**
+  see [updates and the probe timer](advanced.md#updates-and-the-probe-timer).
+- **A CLI works in your shell but not in the timer:** the `systemd` user session
+  may have a different `PATH`. Set `binary_override` to the full path of the
+  executable. Read the errors with
+  `journalctl --user -u tayassu-probe.service`.
+- **No `systemd` user session:** run `tayassu probe` yourself.
+
+## Profiles
+
+- **Broken profile links:** run `tayassu doctor --strict`.
+- **`mirror moved an existing entry aside`:** a profile already had its own entry
+  where a link to your home belongs. It was renamed with a `.tayassu-backup`
+  suffix. Compare it, then merge or delete it.
+- **Orphaned profile directory:** it belongs to no configured account, usually
+  after `rm` without `--purge`. It may still contain credentials.
+
+## Updates
+
+- **GitHub rate limit:** wait until the time shown, or set
+  `TAYASSU_GITHUB_TOKEN`. If the GitHub CLI is signed in:
+
+  ```bash
+  TAYASSU_GITHUB_TOKEN="$(gh auth token --hostname github.com)" tayassu update
+  ```
+
+- **"looks managed by Cargo":** update the way you installed it, for example
+  `cargo install --locked --git https://github.com/Lucas-BRT/tayassu`. This
+  builds the repository's default branch.

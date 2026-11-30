@@ -1,0 +1,123 @@
+# Configuration and files
+
+Reference for settings, environment variables, files and quota sources.
+
+## config.toml
+
+Location: `$XDG_CONFIG_HOME/tayassu/config.toml`, by default
+`~/.config/tayassu/config.toml`. `add` and `import` create accounts in it, and
+you can edit it by hand. Commands that change it rewrite the file, so comments
+are not kept.
+
+```toml
+default_policy = "most-quota"
+update_check = true
+
+[fallback_chains]
+claude-first = ["claude:default", "agy:claude"]
+auto = ["claude:default", "codex:default"]
+
+[[accounts]]
+id = "claude-work"
+provider = "claude"
+label = "Work plan"
+priority = 10
+binary_override = "/opt/claude/bin/claude"
+
+[[accounts]]
+id = "agy-student"
+provider = "agy"
+label = "Student plan"
+enabled = false
+shared_home_links = [".config/example-tool"]
+mirror_home = false
+```
+
+### Top-level keys
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `default_policy` | `"most-quota"` | [Routing policy](advanced.md#routing-policies). |
+| `update_check` | `true` | Daily background release check and notice. |
+| `fallback_chains` | none | Named lists of `provider:bucket` targets. A chain called `auto` is used by [`auto run`](advanced.md#automatic-routing). |
+
+### Account keys
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `id` | required | Unique account id. |
+| `provider` | required | `agy`, `claude`, `codex`, `copilot`, `opencode` or `custom`. |
+| `label` | required | Text shown in tables. |
+| `priority` | `50` | Lower is preferred. |
+| `enabled` | `true` | Whether automatic routing may use the account. |
+| `binary_override` | none | Executable name or path to run instead of the provider's command. |
+| `mirror_home` | `true` | For `agy`, `opencode` and `custom`: [link your home directory into the profile](safety.md#what-is-shared). |
+| `shared_home_links` | `[]` | For `agy`, `opencode` and `custom`: extra paths, relative to your home, to link into the profile. They are added to the built-in ones. |
+| `opencode_copilot_account` | none | [Link an OpenCode account to a Copilot account](advanced.md#opencode-specifics). |
+
+## .tayassu.toml
+
+[Per-project overrides](advanced.md#per-project-settings).
+
+| Key | Meaning |
+| --- | --- |
+| `default_policy` | Routing policy in this project. |
+| `fallback_chain` | Chain used when no provider or account is given. |
+| `[preferred_accounts]` | `provider = "account-id"` pairs. |
+
+## Environment variables
+
+| Variable | Meaning |
+| --- | --- |
+| `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_DATA_HOME` | Move tayassu's configuration, state and profiles. |
+| `ZDOTDIR` | Where the shell setup and uninstall commands look for `.zshrc`. |
+| `TAYASSU_NO_UPDATE_CHECK` | `1` or `true` disables the release check and notice. |
+| `TAYASSU_GITHUB_TOKEN` | Optional token for the GitHub release metadata requests made by tayassu. |
+| `RUST_LOG` | Log filter on standard error. Default `warn`; try `info` or `debug`. |
+| `TAYASSU_VERSION`, `TAYASSU_INSTALL_DIR` | [Install script only](getting-started.md#install). |
+
+When tayassu starts an agent it also sets internal `TAYASSU_HOST_*` variables, so
+that a `tayassu` command run inside the agent still finds your real files.
+
+### Update notice
+
+At most once every 24 hours, tayassu checks for a new release in the background.
+When a newer one is known and standard error is a terminal, a command that
+succeeds prints a one-line notice. `run`, `activate`, `update` and `uninstall`
+neither check nor print it. Turn it off with
+`tayassu config set update-check off`.
+
+## Files and directories
+
+Paths below use the default XDG locations.
+
+| Path | Contents |
+| --- | --- |
+| `~/.config/tayassu/config.toml` | Accounts, policy and chains. |
+| `~/.local/state/tayassu/state.json` | Quota, cooldowns, running sessions, last account per directory. |
+| `~/.local/state/tayassu/update-check.json` | Cached release check. |
+| `~/.local/share/tayassu/profiles/<provider>/<id>/` | One profile per account, with its credentials. For `agy`, `opencode` and `custom`, the profile's home is its `home/` subdirectory. |
+| `.tayassu.toml` | Optional per-project settings. |
+| `~/.config/systemd/user/tayassu-probe.service` and `.timer` | Probe units, if installed. |
+| `~/.local/bin/tayassu` | Binary, when installed by the script. |
+
+Small `*.lock` files sit next to some of these. Configuration and state are
+written atomically, and updates take a file lock, so concurrent runs and
+background probes can share them.
+
+## Quota sources
+
+What a probe can report differs by provider. It depends on the provider CLI's
+output and interfaces, which can change between their versions.
+
+| Provider | Source | When that fails or is missing |
+| --- | --- | --- |
+| `agy` | Percentages and reset times from the CLI's `/usage` command. | The probe fails. |
+| `claude` | Login state from `claude auth status`; plan usage read from the interactive usage screen, opened in a temporary directory. | Login confirmed without quota. |
+| `codex` | Rate limits from the CLI's app server. | Login state from `codex login status`. |
+| `copilot` | Quota from the CLI's server interface, including unlimited plans. | Only checks for stored credential files: the probe records an error, either "login required" (no file) or "unverified". |
+| `opencode` | Connections and model list from the CLI. For OpenCode Go and OpenRouter connections, tayassu reads the connection's API key from the profile and queries that service's usage endpoint. | The connections are listed without quota. |
+| `custom` | None. | The probe records an error. |
+
+An OpenRouter key budget is shown separately as an amount of money; it is not a
+request quota.
