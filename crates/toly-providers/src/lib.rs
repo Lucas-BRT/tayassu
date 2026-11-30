@@ -24,7 +24,10 @@ pub use isolation::{
 pub use migration::{
     DiscoveredAgent, HostDiscovery, MigrationFile, MigrationMode, MigrationSummary,
 };
-pub use provider::{AuthFlow, CredentialTransfer, HostToken, LaunchRules, Provider};
+pub use provider::{
+    AuthFlow, CredentialTransfer, HostToken, LaunchRules, Provider, QuotaServer, QuotaSource,
+    StructuredReading,
+};
 pub use quota_snapshot::parse_quota_snapshot;
 
 #[cfg(test)]

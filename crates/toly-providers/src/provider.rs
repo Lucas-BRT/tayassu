@@ -4,8 +4,11 @@
 //! A capability is exposed as an `Option`, so a provider never fakes one, and no provider
 //! refers to another. These traits describe behaviour; the application runs the processes.
 
+use crate::adapter::{ProbeCommand, ProbeOutput};
+use crate::error::ProviderError;
 use crate::isolation::ProfileEnvironment;
-use toly_core::{ModelBucket, ProviderKind};
+use chrono::{DateTime, Utc};
+use toly_core::{AccountConfig, ModelBucket, ProviderKind};
 
 /// The part of a provider that all of them have.
 pub trait Provider: Send + Sync {
@@ -13,6 +16,11 @@ pub trait Provider: Send + Sync {
 
     /// How signing in departs from running the login command in the profile.
     fn auth_flow(&self) -> Option<&dyn AuthFlow> {
+        None
+    }
+
+    /// How the quota and sign-in state of an account are read.
+    fn quota_source(&self) -> Option<&dyn QuotaSource> {
         None
     }
 
@@ -61,6 +69,74 @@ pub trait AuthFlow {
     }
 }
 
+/// The protocol of a quota server a CLI can run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuotaServer {
+    CodexAppServer,
+    CopilotServer,
+}
+
+/// A structured reading tried before the status command, which remains the fallback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StructuredReading {
+    /// The connections and model catalog the CLI lists, with the quotas behind them.
+    ModelCatalog,
+    QuotaServer(QuotaServer),
+}
+
+/// How the quota and sign-in state of an account are read. A reading is tried in this
+/// order: the structured one, the local one, then the status command.
+pub trait QuotaSource {
+    /// The structured reading of this CLI.
+    fn structured_reading(&self) -> Option<StructuredReading> {
+        None
+    }
+
+    /// Reads the profile without running the CLI, for a CLI with no status command.
+    fn probe_local(
+        &self,
+        _account: &AccountConfig,
+        _env: &ProfileEnvironment,
+        _now: DateTime<Utc>,
+    ) -> Option<Result<ProbeOutput, ProviderError>> {
+        None
+    }
+
+    /// The command that reports usage or the sign-in state.
+    fn probe_command(&self) -> Option<ProbeCommand> {
+        None
+    }
+
+    /// Parses the output of [`Self::probe_command`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the output says that a login is needed or cannot be read.
+    fn parse_usage_output(
+        &self,
+        account: &AccountConfig,
+        raw_output: &str,
+        now: DateTime<Utc>,
+    ) -> Result<ProbeOutput, ProviderError>;
+
+    /// Whether a status command that fails is still believed when its output says that a
+    /// login is needed.
+    fn failed_status_may_ask_for_login(&self) -> bool {
+        true
+    }
+
+    /// Whether plan windows are read from the CLI's usage screen once the status command
+    /// has confirmed the login.
+    fn reads_usage_screen(&self) -> bool {
+        false
+    }
+
+    /// Whether two probes of one account must not run at the same time.
+    fn probes_one_at_a_time(&self) -> bool {
+        false
+    }
+}
+
 /// Departures from the plain launch.
 pub trait LaunchRules {
     /// The model that makes the CLI draw on `bucket`, when the bucket calls for one.
@@ -97,6 +173,44 @@ mod tests {
             assert_eq!(adapter.auth_flow().is_some(), auth, "{kind}");
             let launch = !matches!(kind, ProviderKind::Copilot | ProviderKind::Custom);
             assert_eq!(adapter.launch_rules().is_some(), launch, "{kind}");
+        }
+    }
+
+    #[test]
+    fn every_provider_but_the_custom_one_has_a_quota_source() {
+        for kind in ProviderKind::ALL {
+            let adapter = AdapterRegistry.adapter_for(kind);
+            let source = adapter.quota_source();
+            assert_eq!(source.is_some(), kind != ProviderKind::Custom, "{kind}");
+            let Some(source) = source else {
+                continue;
+            };
+            let structured = match kind {
+                ProviderKind::Codex => {
+                    Some(StructuredReading::QuotaServer(QuotaServer::CodexAppServer))
+                }
+                ProviderKind::Copilot => {
+                    Some(StructuredReading::QuotaServer(QuotaServer::CopilotServer))
+                }
+                ProviderKind::Opencode => Some(StructuredReading::ModelCatalog),
+                _ => None,
+            };
+            assert_eq!(source.structured_reading(), structured, "{kind}");
+            assert_eq!(
+                source.failed_status_may_ask_for_login(),
+                kind != ProviderKind::Opencode,
+                "{kind}"
+            );
+            assert_eq!(
+                source.reads_usage_screen(),
+                kind == ProviderKind::Claude,
+                "{kind}"
+            );
+            assert_eq!(
+                source.probes_one_at_a_time(),
+                kind == ProviderKind::Copilot,
+                "{kind}"
+            );
         }
     }
 
