@@ -1,7 +1,7 @@
 use crate::claude_usage;
 use crate::opencode_usage::{self, copilot_probe_mutex};
 use crate::quota_rpc;
-use crate::session::RECEIVED_INT;
+use crate::session::INTERRUPTS;
 use crate::spawn::{account_executable, run_bounded_output};
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
@@ -10,7 +10,6 @@ use std::io::Write;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
 use std::process::{Command as ProcessCommand, Stdio};
-use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -289,7 +288,7 @@ impl ProbeBackend for HostBackend<'_> {
     }
 
     fn interrupted(&self) -> bool {
-        RECEIVED_INT.load(Ordering::SeqCst)
+        INTERRUPTS.pending()
     }
 
     fn notify_cleared(&self, account_id: &AccountId, bucket: &ModelBucket) {
@@ -601,7 +600,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::fs;
     use std::sync::Mutex;
-    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use tayassu_core::{CooldownEntry, QuotaWindow, RemainingPercent};
     use tempfile::TempDir;
 

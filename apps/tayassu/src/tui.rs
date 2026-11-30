@@ -790,7 +790,7 @@ where
         .ok();
 
     loop {
-        if crate::session::RECEIVED_INT.load(std::sync::atomic::Ordering::SeqCst) {
+        if crate::session::INTERRUPTS.pending() {
             break;
         }
         sync_dashboard_state(

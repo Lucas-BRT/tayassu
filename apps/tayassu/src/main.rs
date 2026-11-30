@@ -28,13 +28,12 @@ use clap::{CommandFactory, Parser};
 use clap_complete::CompleteEnv;
 use cli::Cli;
 use commands::Command;
-use session::{RECEIVED_INT, install_ctrlc_handler, prune_all_sessions};
+use session::{INTERRUPTS, install_ctrlc_handler, prune_all_sessions};
 use shell::COMPLETION_ENV;
 use spawn::SIGINT_EXIT_CODE;
 use std::env;
 use std::io::{self, IsTerminal};
 use std::process;
-use std::sync::atomic::Ordering;
 use systemd::{Systemctl, SystemdUnits};
 use tayassu_store::RuntimeState;
 use tracing_subscriber::EnvFilter;
@@ -64,7 +63,7 @@ fn main() -> Result<()> {
         .command
         .unwrap_or_default()
         .execute(&mut app, &mut stdout);
-    if RECEIVED_INT.load(Ordering::SeqCst) {
+    if INTERRUPTS.pending() {
         let _ = RuntimeState::update_locked(&app.paths.state_file, prune_all_sessions);
         process::exit(SIGINT_EXIT_CODE);
     }

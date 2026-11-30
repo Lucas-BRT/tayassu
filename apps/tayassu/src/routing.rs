@@ -2,7 +2,7 @@ use crate::app::App;
 use crate::commands::login::Login;
 use crate::decision::{RoutingDecision, Selection, SelectionReason, SkipCause, SkippedAccount};
 use crate::probing::probe_accounts;
-use crate::session::{RECEIVED_INT, SessionGuard, any_sessions_stale, prune_all_sessions};
+use crate::session::{INTERRUPTS, SessionGuard, any_sessions_stale, prune_all_sessions};
 use crate::spawn::{AgentExit, account_executable, spawn_capturing_stderr};
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
@@ -10,7 +10,6 @@ use std::env;
 use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 use std::process;
-use std::sync::atomic::Ordering;
 use tayassu_core::{
     AccountConfig, AccountId, AccountRouter, AccountStatus, CooldownEntry, FallbackTarget,
     ModelBucket, ProviderKind, SelectionPolicy,
@@ -116,9 +115,10 @@ impl App {
                 writeln!(out, "executable: {}", executable.display())?;
                 return Ok(AgentExit::SUCCESS);
             }
-            let status = process::Command::new(executable)
-                .args(&req.args)
-                .status()
+            let mut command = process::Command::new(executable);
+            command.args(&req.args);
+            let status = INTERRUPTS
+                .during_child(|| command.status())
                 .context("failed to launch OpenCode")?;
             return Ok(status.into());
         }
@@ -145,7 +145,7 @@ impl App {
             let selected =
                 self.select_for_attempt(req, project_cfg.as_ref(), &cwd, router, &failed_accounts);
             // `Ctrl-C` can arrive while every probe still succeeds: never launch after it.
-            if req.require_quota && RECEIVED_INT.load(Ordering::SeqCst) {
+            if req.require_quota && INTERRUPTS.pending() {
                 let _ = writeln!(io::stderr(), "tayassu: interrupted; no agent was launched");
                 bail!("interrupted before launch");
             }
@@ -673,6 +673,7 @@ fn is_resume_invocation(args: &[String]) -> bool {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::session::install_ctrlc_handler;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use tayassu_store::XdgPaths;
@@ -737,6 +738,21 @@ mod tests {
                 .status_for(&"work".parse().expect("id"))
                 .map_or(0, |status| status.active_sessions)
         }
+    }
+
+    /// The agent stands in for a terminal, which signals it and `tayassu` together.
+    /// Installing the handler is process-wide; nextest runs each test in its own process.
+    #[test]
+    fn a_host_can_dismiss_a_ctrl_c_received_while_the_agent_ran() {
+        install_ctrlc_handler();
+        // The wait lets the handler thread run before the agent exits.
+        let mut host = Host::new("kill -INT $PPID\nsleep 0.5");
+
+        assert_eq!(host.run(), AgentExit::SUCCESS);
+
+        assert!(INTERRUPTS.pending(), "the CLI must still see the press");
+        INTERRUPTS.dismiss_child_interrupts();
+        assert!(!INTERRUPTS.pending(), "the host must not end");
     }
 
     /// A host that outlives the agent, such as the TUI, must get the status back.

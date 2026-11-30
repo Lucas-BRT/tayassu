@@ -1,11 +1,10 @@
-use crate::session::RECEIVED_INT;
+use crate::session::INTERRUPTS;
 use anyhow::{Context, Result, bail, ensure};
 use std::collections::VecDeque;
 use std::env;
 use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
-use std::process::{self, Command as ProcessCommand, ExitStatus, Output, Stdio};
-use std::sync::atomic::Ordering;
+use std::process::{self, Child, Command as ProcessCommand, ExitStatus, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 use tayassu_core::{AccountConfig, ProviderKind};
@@ -112,7 +111,7 @@ pub fn run_bounded_output(
         .with_context(|| format!("failed to start {label}"))?;
     let deadline = Instant::now() + timeout;
     let status = loop {
-        if RECEIVED_INT.load(Ordering::SeqCst) {
+        if INTERRUPTS.pending() {
             let _ = child.kill();
             let _ = child.wait();
             bail!("{label} interrupted");
@@ -254,7 +253,7 @@ pub fn spawn_interactive(
     cmd.args(args);
     apply_runtime_spawn_env(&mut cmd, account, profile, paths);
 
-    let exit_status = cmd.status().with_context(|| {
+    let exit_status = INTERRUPTS.during_child(|| cmd.status()).with_context(|| {
         format!(
             "failed to spawn '{}' for account '{}'",
             executable.display(),
@@ -289,14 +288,20 @@ pub fn spawn_capturing_stderr(
         .stderr(Stdio::piped());
     apply_runtime_spawn_env(&mut cmd, account, profile, paths);
 
-    let mut child = cmd.spawn().with_context(|| {
-        format!(
-            "failed to spawn '{}' for account '{}'",
-            executable.display(),
-            account.id
-        )
-    })?;
+    INTERRUPTS.during_child(|| {
+        let child = cmd.spawn().with_context(|| {
+            format!(
+                "failed to spawn '{}' for account '{}'",
+                executable.display(),
+                account.id
+            )
+        })?;
+        tee_until_exit(child, executable)
+    })
+}
 
+/// Waits for `child`, forwarding its stderr and keeping the tail of it.
+fn tee_until_exit(mut child: Child, executable: &Path) -> Result<RunOutcome> {
     let mut stderr_pipe = child.stderr.take().context("child stderr unavailable")?;
     let tee_handle = thread::spawn(move || -> String {
         let mut ring = VecDeque::with_capacity(MAX_CAPTURED_STDERR_BYTES.min(16 * 1024));

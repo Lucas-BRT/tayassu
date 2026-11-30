@@ -3,23 +3,75 @@ use std::fmt;
 use std::fs;
 use std::path::PathBuf;
 use std::process;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use tayassu_core::{AccountConfig, AccountId, AccountStatus};
 use tayassu_store::{AppConfig, RuntimeState, XdgPaths};
 
-/// Atomic flag set when SIGINT (Ctrl-C) is received, to trigger explicit session cleanup.
-pub static RECEIVED_INT: AtomicBool = AtomicBool::new(false);
+/// The `Ctrl-C` presses received by this process.
+pub static INTERRUPTS: Interrupts = Interrupts::new();
+
+/// Counts SIGINT, telling apart the presses that arrived while a child had the terminal.
+///
+/// A terminal delivers `Ctrl-C` to the child and to `tayassu` alike. The CLI ends either
+/// way, but a host that outlives the child must not take that press as meant for itself.
+#[derive(Debug)]
+pub struct Interrupts {
+    pending: AtomicUsize,
+    during_children: AtomicUsize,
+}
+
+impl Interrupts {
+    pub const fn new() -> Self {
+        Self {
+            pending: AtomicUsize::new(0),
+            during_children: AtomicUsize::new(0),
+        }
+    }
+
+    /// Records one press.
+    pub fn raise(&self) {
+        self.pending.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Whether any press is waiting to be acted on.
+    pub fn pending(&self) -> bool {
+        self.pending.load(Ordering::SeqCst) > 0
+    }
+
+    /// Runs `child`, attributing to it the presses that arrive meanwhile. They stay pending.
+    pub fn during_child<T>(&self, child: impl FnOnce() -> T) -> T {
+        let before = self.pending.load(Ordering::SeqCst);
+        let result = child();
+        let arrived = self.pending.load(Ordering::SeqCst).saturating_sub(before);
+        self.during_children.fetch_add(arrived, Ordering::SeqCst);
+        result
+    }
+
+    /// Forgets the pending presses if every one of them arrived while a child was running.
+    ///
+    /// A single press from any other moment keeps them all pending. For a host to call
+    /// once control returns to it.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "for the TUI run flow, delivery 6 of issue #62")
+    )]
+    pub fn dismiss_child_interrupts(&self) {
+        let from_children = self.during_children.swap(0, Ordering::SeqCst);
+        // Fails, keeping the presses, when the total includes any other one.
+        let _ = self
+            .pending
+            .compare_exchange(from_children, 0, Ordering::SeqCst, Ordering::SeqCst);
+    }
+}
 
 /// Zero-based index of `starttime` after `(comm)` inside `/proc/<pid>/stat` (field 22 overall).
 #[cfg(target_os = "linux")]
 const PROC_STAT_STARTTIME_INDEX: usize = 19;
 
-/// Installs a Ctrl-C handler that sets `RECEIVED_INT`.
+/// Installs a Ctrl-C handler that records presses in [`INTERRUPTS`].
 /// On systems where ctrlc isn't available (e.g. some Windows configs), it gracefully no-ops.
 pub fn install_ctrlc_handler() {
-    let _ = ctrlc::set_handler(move || {
-        RECEIVED_INT.store(true, Ordering::SeqCst);
-    });
+    let _ = ctrlc::set_handler(|| INTERRUPTS.raise());
 }
 
 /// Returns an OS start-time token for `pid` when the process is alive, or `None` when exited.
@@ -140,5 +192,54 @@ impl Drop for SessionGuard {
         let _ = RuntimeState::update_locked(&self.state_file, |state| {
             state.status_for_mut(&id).remove_session(process::id());
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn presses_during_a_child_stay_pending_until_dismissed() {
+        let interrupts = Interrupts::new();
+
+        interrupts.during_child(|| {
+            interrupts.raise();
+            interrupts.raise();
+        });
+
+        assert!(interrupts.pending());
+        interrupts.dismiss_child_interrupts();
+        assert!(!interrupts.pending());
+    }
+
+    #[test]
+    fn a_press_outside_any_child_cannot_be_dismissed() {
+        for press_before in [true, false] {
+            let interrupts = Interrupts::new();
+            if press_before {
+                interrupts.raise();
+            }
+            interrupts.during_child(|| interrupts.raise());
+            if !press_before {
+                interrupts.raise();
+            }
+
+            interrupts.dismiss_child_interrupts();
+
+            assert!(interrupts.pending(), "press before: {press_before}");
+        }
+    }
+
+    #[test]
+    fn dismissing_forgets_earlier_children_so_a_later_press_counts() {
+        let interrupts = Interrupts::new();
+        interrupts.during_child(|| interrupts.raise());
+        interrupts.dismiss_child_interrupts();
+
+        interrupts.raise();
+        interrupts.dismiss_child_interrupts();
+
+        assert!(interrupts.pending());
     }
 }

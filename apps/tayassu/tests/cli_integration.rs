@@ -2909,3 +2909,49 @@ fn run_exits_with_the_status_of_the_agent() {
         }
     }
 }
+
+/// A terminal sends `Ctrl-C` to its whole foreground group: `tayassu` and the agent.
+#[cfg(unix)]
+#[test]
+fn ctrl_c_during_an_agent_ends_the_cli_after_the_agent() {
+    use std::os::unix::process::CommandExt as _;
+    /// Exit status of a fake agent that fails.
+    const AGENT_FAILURE_CODE: i32 = 7;
+
+    // An agent that ends cleanly still leaves the CLI interrupted; a failure wins.
+    for (agent_code, expected) in [
+        (0, SIGINT_EXIT_CODE),
+        (AGENT_FAILURE_CODE, AGENT_FAILURE_CODE),
+    ] {
+        let env = TestEnv::new();
+        let started = env.dir.path().join("started");
+        // The loop is bounded so a failing test cannot leave the agent running forever.
+        let agent = env.write_mock_script(
+            "agent.sh",
+            &format!(
+                "#!/bin/sh\ntrap 'exit {agent_code}' INT\n: > '{}'\ni=0\nwhile [ $i -lt 1500 ]; do sleep 0.01; i=$((i+1)); done\n",
+                started.display()
+            ),
+        );
+        env.run_ok(&["add", "codex", "work", "--no-login", "--binary", &agent]);
+        let mut run = env
+            .command()
+            .args(["run", "--account", "work"])
+            .process_group(0)
+            .spawn()
+            .expect("spawn run");
+        wait_until("the agent to start", || started.exists());
+
+        let signalled = Command::new("kill")
+            .args(["-INT", "--", &format!("-{}", run.id())])
+            .status()
+            .expect("send SIGINT to the group");
+        assert!(signalled.success());
+
+        let status = run.wait().expect("wait for run");
+        assert_eq!(status.code(), Some(expected), "agent exit {agent_code}");
+        let state = fs::read_to_string(env.dir.path().join("state/tayassu/state.json"))
+            .expect("read state");
+        assert!(state.contains("\"active_sessions\": 0"), "{state}");
+    }
+}
