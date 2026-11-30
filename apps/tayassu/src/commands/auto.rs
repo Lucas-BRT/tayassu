@@ -168,7 +168,7 @@ impl Execute for Auto {
                 args,
             } => {
                 let chain = Self::resolve_chain(app, chain)?;
-                app.run_agent(
+                let exit = app.run_agent(
                     &RunRequest {
                         account: None,
                         provider: None,
@@ -181,7 +181,9 @@ impl Execute for Auto {
                         args,
                     },
                     &mut out,
-                )
+                )?;
+                exit.exit_process_if_failed();
+                Ok(())
             }
             AutoAction::Probe => Self::probe(app, out),
         }

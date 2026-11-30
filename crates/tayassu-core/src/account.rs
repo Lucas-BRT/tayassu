@@ -1,4 +1,5 @@
 use crate::error::CoreError;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::str::FromStr;
@@ -266,6 +267,12 @@ pub struct AccountConfig {
     /// What the profile takes from the real home.
     #[serde(default, skip_serializing_if = "Sharing::is_legacy")]
     pub sharing: Sharing,
+    /// When the account was registered; `None` for accounts older than this record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connected_at: Option<DateTime<Utc>>,
+    /// Which shade of its provider's color family the account's armadillo wears.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shade: Option<u8>,
 }
 
 const fn default_priority() -> u8 {
@@ -292,6 +299,8 @@ impl AccountConfig {
             // Also `false` so that a release without `sharing` does not mirror the home.
             mirror_home: false,
             sharing: Sharing::Allowlist,
+            connected_at: None,
+            shade: None,
         }
     }
 

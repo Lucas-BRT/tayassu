@@ -1,4 +1,4 @@
-use crate::account::{AccountConfig, ModelBucket, ProviderKind};
+use crate::account::{AccountConfig, AccountId, ModelBucket, ProviderKind};
 use crate::error::CoreError;
 use crate::quota::{AccountStatus, StatusLookup};
 use chrono::{DateTime, Utc};
@@ -123,6 +123,33 @@ impl fmt::Display for FallbackTarget {
     }
 }
 
+/// Why routing cannot use an account for a model bucket right now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unavailability {
+    /// Excluded from automatic routing by the user.
+    Disabled,
+    /// The last probe found no valid credentials.
+    LoginRequired(AccountId),
+    /// A confirmed quota measurement is required and there is none.
+    QuotaUnconfirmed,
+    /// Cooling down or exhausted until a known instant.
+    BlockedUntil(DateTime<Utc>),
+    /// Exhausted, with no known reset time.
+    Exhausted,
+}
+
+impl fmt::Display for Unavailability {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Disabled => f.write_str("disabled"),
+            Self::LoginRequired(id) => write!(f, "login required (tayassu login {id})"),
+            Self::QuotaUnconfirmed => f.write_str("available quota could not be confirmed"),
+            Self::BlockedUntil(reset) => write!(f, "blocked until {}", reset.to_rfc3339()),
+            Self::Exhausted => f.write_str("quota exhausted; reset time unknown"),
+        }
+    }
+}
+
 /// Selects the best available account for a `(provider, model_bucket)` request.
 #[derive(Debug, Clone, Copy)]
 pub struct AccountRouter {
@@ -166,6 +193,39 @@ impl AccountRouter {
             });
         }
         status.is_none_or(|st| st.can_route(bucket, now))
+    }
+
+    /// Explains why `account` cannot serve `bucket` at `now`, or `None` if it is eligible.
+    #[must_use]
+    pub fn unavailability(
+        &self,
+        account: &AccountConfig,
+        status: Option<&AccountStatus>,
+        bucket: &ModelBucket,
+        now: DateTime<Utc>,
+    ) -> Option<Unavailability> {
+        if !account.enabled {
+            return Some(Unavailability::Disabled);
+        }
+        let Some(status) = status else {
+            return self
+                .require_quota
+                .then_some(Unavailability::QuotaUnconfirmed);
+        };
+        if status.needs_login() {
+            return Some(Unavailability::LoginRequired(account.id.clone()));
+        }
+        if status.is_available(bucket, now) {
+            return self
+                .resolve_bucket(account.provider, Some(status), bucket, now)
+                .is_none()
+                .then_some(Unavailability::QuotaUnconfirmed);
+        }
+        Some(
+            status
+                .next_available_at(bucket, now)
+                .map_or(Unavailability::Exhausted, Unavailability::BlockedUntil),
+        )
     }
 
     /// Resolves the concrete bucket eligible for the request.

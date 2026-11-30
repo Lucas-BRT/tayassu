@@ -8,7 +8,7 @@ pub mod project;
 pub mod state;
 
 pub use atomic::{FileLock, Persistable, StorageFormat, create_private_dir_all, write_atomic};
-pub use config::AppConfig;
+pub use config::{AnimationSetting, AppConfig};
 pub use error::StoreError;
 pub use paths::{
     APP_DIR_NAME, CONFIG_FILE_NAME, ENV_HOST_CONFIG_FILE, ENV_HOST_HOME, ENV_HOST_PROFILES_DIR,
@@ -44,6 +44,171 @@ mod tests {
 
         let loaded = AppConfig::load(&paths.config_file).expect("load config");
         assert_eq!(loaded, cfg);
+    }
+
+    /// Shades each provider has in these tests.
+    const TEST_SHADES: usize = 3;
+
+    const fn test_shades(_: ProviderKind) -> usize {
+        TEST_SHADES
+    }
+
+    fn account(id: &str, provider: ProviderKind) -> AccountConfig {
+        AccountConfig::new(id.parse().expect("id"), provider, id)
+    }
+
+    fn connect(config: &mut AppConfig, id: &str, provider: ProviderKind) {
+        let now = Utc::now();
+        config.connect_account(account(id, provider), now, test_shades);
+    }
+
+    fn shades(config: &AppConfig) -> Vec<(&str, u8)> {
+        config
+            .accounts_by_connection()
+            .into_iter()
+            .map(|account| (account.id.as_str(), account.shade.expect("shade")))
+            .collect()
+    }
+
+    #[test]
+    fn replacing_an_account_keeps_when_it_was_connected_and_its_place() {
+        let mut config = AppConfig::default();
+        connect(&mut config, "first", ProviderKind::Claude);
+        connect(&mut config, "second", ProviderKind::Codex);
+        let before = config.clone();
+
+        let mut replacement = account("first", ProviderKind::Claude);
+        replacement.label = "Renamed".to_owned();
+        config.upsert_account(replacement.clone());
+        config.connect_account(replacement, Utc::now() + TimeDelta::days(1), test_shades);
+
+        assert_eq!(config.accounts[0].label, "Renamed");
+        assert_eq!(
+            config.accounts[0].connected_at,
+            before.accounts[0].connected_at
+        );
+        assert_eq!(config.accounts[0].shade, before.accounts[0].shade);
+        assert_eq!(config.accounts[1], before.accounts[1]);
+    }
+
+    #[test]
+    fn companions_take_free_shades_and_removal_does_not_recolor_the_others() {
+        let mut config = AppConfig::default();
+        for id in ["main", "a", "b", "c", "d"] {
+            connect(&mut config, id, ProviderKind::Claude);
+        }
+        connect(&mut config, "other", ProviderKind::Codex);
+        // The main account keeps the natural coat, so its shade is still free; after
+        // every shade is taken they repeat.
+        assert_eq!(
+            shades(&config),
+            [
+                ("main", 0),
+                ("a", 0),
+                ("b", 1),
+                ("c", 2),
+                ("d", 0),
+                ("other", 0)
+            ]
+        );
+
+        assert!(config.remove_account(&"b".parse().expect("id"), test_shades));
+        connect(&mut config, "e", ProviderKind::Claude);
+        assert_eq!(
+            shades(&config),
+            [
+                ("main", 0),
+                ("a", 0),
+                ("c", 2),
+                ("d", 0),
+                ("other", 0),
+                ("e", 1)
+            ]
+        );
+
+        assert!(config.remove_account(&"main".parse().expect("id"), test_shades));
+        assert_eq!(config.accounts_by_connection()[0].id.as_str(), "a");
+        assert_eq!(
+            shades(&config),
+            [("a", 0), ("c", 2), ("d", 0), ("other", 0), ("e", 1)]
+        );
+    }
+
+    #[test]
+    fn accounts_from_before_the_record_come_first_in_file_order() {
+        let mut config: AppConfig = toml::from_str(
+            r#"
+[[accounts]]
+id = "old-main"
+provider = "claude"
+label = "Old"
+
+[[accounts]]
+id = "old-second"
+provider = "claude"
+label = "Old"
+
+[[accounts]]
+id = "old-third"
+provider = "claude"
+label = "Old"
+"#,
+        )
+        .expect("legacy config");
+        assert!(
+            config
+                .accounts
+                .iter()
+                .all(|account| { account.connected_at.is_none() && account.shade.is_none() })
+        );
+        connect(&mut config, "new", ProviderKind::Claude);
+
+        assert_eq!(
+            shades(&config),
+            [
+                ("old-main", 0),
+                ("old-second", 0),
+                ("old-third", 1),
+                ("new", 2)
+            ]
+        );
+        assert!(config.accounts_by_connection()[3].connected_at.is_some());
+        assert!(
+            config.accounts[..3]
+                .iter()
+                .all(|a| a.connected_at.is_none())
+        );
+
+        // The order does not depend on where a timestamped account sits in the file.
+        config.accounts.rotate_right(1);
+        assert_eq!(config.accounts[0].id.as_str(), "new");
+        assert_eq!(config.accounts_by_connection()[0].id.as_str(), "old-main");
+
+        let dir = TempDir::new().expect("temp dir");
+        let path = XdgPaths::under(dir.path()).config_file;
+        config.save_atomic(&path).expect("save");
+        assert_eq!(AppConfig::load(&path).expect("load"), config);
+    }
+
+    #[test]
+    fn interface_settings_default_to_automatic_animation_without_the_mouse() {
+        let legacy: AppConfig = toml::from_str("update_check = false").expect("legacy config");
+        assert_eq!(legacy.animations, AnimationSetting::Auto);
+        assert!(!legacy.mouse);
+
+        for (name, setting) in [
+            ("auto", AnimationSetting::Auto),
+            ("full", AnimationSetting::Full),
+            ("reduced", AnimationSetting::Reduced),
+            ("off", AnimationSetting::Off),
+        ] {
+            let raw = format!("animations = \"{name}\"\nmouse = true");
+            let config: AppConfig = toml::from_str(&raw).expect("settings");
+            assert_eq!((config.animations, config.mouse), (setting, true));
+            let saved = toml::to_string_pretty(&config).expect("serialize");
+            assert_eq!(toml::from_str::<AppConfig>(&saved).expect("reload"), config);
+        }
+        assert!(toml::from_str::<AppConfig>("animations = \"fast\"").is_err());
     }
 
     #[test]

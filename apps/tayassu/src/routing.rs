@@ -1,15 +1,15 @@
 use crate::app::App;
 use crate::commands::login::Login;
+use crate::decision::{RoutingDecision, Selection, SelectionReason, SkipCause, SkippedAccount};
 use crate::probing::probe_accounts;
-use crate::session::{RECEIVED_INT, SessionGuard, any_sessions_stale, prune_all_sessions};
-use crate::spawn::{SIGNAL_FALLBACK_EXIT_CODE, account_executable, spawn_capturing_stderr};
+use crate::session::{INTERRUPTS, SessionGuard, any_sessions_stale, prune_all_sessions};
+use crate::spawn::{AgentExit, account_executable, spawn_capturing_stderr};
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use std::env;
 use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 use std::process;
-use std::sync::atomic::Ordering;
 use tayassu_core::{
     AccountConfig, AccountId, AccountRouter, AccountStatus, CooldownEntry, FallbackTarget,
     ModelBucket, ProviderKind, SelectionPolicy,
@@ -73,33 +73,20 @@ impl RunRequest {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SelectionReason {
-    Forced,
-    Chain,
-    Resume,
-    ProjectPreference,
-    Policy,
-}
-
-impl std::fmt::Display for SelectionReason {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(match self {
-            Self::Forced => "explicit account",
-            Self::Chain => "first available fallback target, ranked by policy",
-            Self::Resume => "previous account for this conversation",
-            Self::ProjectPreference => "preferred account from .tayassu.toml",
-            Self::Policy => "highest-ranked available account",
-        })
-    }
-}
-
 impl App {
+    /// Routes `req` and runs the agent, failing over on a rate limit when allowed.
+    ///
+    /// Returns the status of the last agent that ran without ending this process, so that
+    /// a host that outlives the agent can report it.
     #[expect(
         clippy::too_many_lines,
         reason = "Keep the launch and retry lifecycle together"
     )]
-    pub(crate) fn run_agent(&mut self, req: &RunRequest, out: &mut impl Write) -> Result<()> {
+    pub(crate) fn run_agent(
+        &mut self,
+        req: &RunRequest,
+        out: &mut impl Write,
+    ) -> Result<AgentExit> {
         let cwd = env::current_dir().context("failed to resolve current directory")?;
         let project_cfg = ProjectConfig::discover(&cwd)
             .context("failed to load .tayassu.toml")?
@@ -126,16 +113,14 @@ impl App {
             if req.dry_run {
                 writeln!(out, "selection: native OpenCode configuration")?;
                 writeln!(out, "executable: {}", executable.display())?;
-                return Ok(());
+                return Ok(AgentExit::SUCCESS);
             }
-            let status = process::Command::new(executable)
-                .args(&req.args)
-                .status()
+            let mut command = process::Command::new(executable);
+            command.args(&req.args);
+            let status = INTERRUPTS
+                .during_child(|| command.status())
                 .context("failed to launch OpenCode")?;
-            if !status.success() {
-                process::exit(status.code().unwrap_or(SIGNAL_FALLBACK_EXIT_CODE));
-            }
-            return Ok(());
+            return Ok(status.into());
         }
 
         let effective_policy = req
@@ -150,23 +135,28 @@ impl App {
         };
 
         if req.dry_run {
-            return self.preview_run(req, project_cfg.as_ref(), &cwd, out, effective_policy);
+            self.preview_run(req, project_cfg.as_ref(), &cwd, out, effective_policy)?;
+            return Ok(AgentExit::SUCCESS);
         }
         self.prune_stale_sessions()?;
 
-        let mut failed_accounts: Vec<(AccountId, i32)> = Vec::new();
+        let mut failed_accounts: Vec<(AccountId, AgentExit)> = Vec::new();
         for attempt in 1..=max_attempts {
             let selected =
                 self.select_for_attempt(req, project_cfg.as_ref(), &cwd, router, &failed_accounts);
             // `Ctrl-C` can arrive while every probe still succeeds: never launch after it.
-            if req.require_quota && RECEIVED_INT.load(Ordering::SeqCst) {
+            if req.require_quota && INTERRUPTS.pending() {
                 let _ = writeln!(io::stderr(), "tayassu: interrupted; no agent was launched");
                 bail!("interrupted before launch");
             }
-            let (account, bucket, reason) = match (selected, failed_accounts.last()) {
-                (Err(error), Some((_, code))) => {
+            let Selection {
+                account,
+                bucket,
+                reason,
+            } = match (selected, failed_accounts.last()) {
+                (Err(error), Some((_, exit))) => {
                     let _ = writeln!(io::stderr(), "tayassu: no fallback account: {error:#}");
-                    process::exit(*code);
+                    return Ok(*exit);
                 }
                 (result, _) => result?,
             };
@@ -203,7 +193,7 @@ impl App {
                 &arguments,
             )?;
 
-            let exit_code = outcome.status.code().unwrap_or(SIGNAL_FALLBACK_EXIT_CODE);
+            let exit = AgentExit::from(outcome.status);
             // A clean exit never signals a limit; stderr noise must not cool the account down.
             let rate_limit_hit = if outcome.status.success() {
                 None
@@ -219,21 +209,15 @@ impl App {
                     && !matches!(reason, SelectionReason::Forced | SelectionReason::Resume)
                 {
                     drop(session_guard);
-                    failed_accounts.push((account.id.clone(), exit_code));
+                    failed_accounts.push((account.id.clone(), exit));
                     continue;
                 }
             }
 
-            if !outcome.status.success() {
-                // Release the session counter first: `exit` skips destructors.
-                drop(session_guard);
-                // Propagate the agent's own status so shell wrappers and scripts see it.
-                process::exit(exit_code);
-            }
-            return Ok(());
+            return Ok(exit);
         }
 
-        Ok(())
+        Ok(AgentExit::SUCCESS)
     }
 
     fn prepare_profile_for_run(
@@ -272,8 +256,8 @@ impl App {
         project_cfg: Option<&ProjectConfig>,
         cwd: &Path,
         router: AccountRouter,
-        failed_accounts: &[(AccountId, i32)],
-    ) -> Result<(AccountConfig, ModelBucket, SelectionReason)> {
+        failed_accounts: &[(AccountId, AgentExit)],
+    ) -> Result<Selection> {
         if req.require_quota {
             // The previous agent may have run for hours: probing an account removed
             // meanwhile would recreate its profile.
@@ -399,88 +383,88 @@ impl App {
         out: &mut impl Write,
         policy: SelectionPolicy,
     ) -> Result<()> {
-        let (account, bucket, reason) = self.resolve_run_target(
-            req,
-            project_cfg,
-            cwd,
-            AccountRouter::new(policy).require_quota(req.require_quota),
-            &self.config.accounts,
-            &self.state,
-        )?;
-        self.write_routing_explanation(req, out, &account, (policy, reason), project_cfg)?;
+        let decision = self.routing_decision(req, project_cfg, cwd, policy)?;
+        // Nothing is fetched here: say so when the request would have fetched quota.
+        let quota_note = req
+            .require_quota
+            .then_some("last recorded measurement (dry-run)");
+        decision.write_to(out, quota_note)?;
+        let Selection {
+            account, bucket, ..
+        } = &decision.selection;
         writeln!(out, "target: {}:{bucket}", account.provider)?;
-        let executable = account_executable(&account, &self.paths.home_dir);
+        let executable = account_executable(account, &self.paths.home_dir);
         writeln!(out, "executable: {}", executable.display())?;
         let adapter = AdapterRegistry.adapter_for(account.provider);
-        let profile = adapter.build_environment(&account, &self.paths.profiles_dir);
+        let profile = adapter.build_environment(account, &self.paths.profiles_dir);
         for (key, value) in &profile.env_vars {
             writeln!(out, "env: {key}={value}")?;
         }
-        let arguments = req.arguments_for(account.provider, &bucket)?;
+        let arguments = req.arguments_for(account.provider, bucket)?;
         if !arguments.is_empty() {
             writeln!(out, "args: {arguments:?}")?;
         }
         Ok(())
     }
 
-    fn write_routing_explanation(
+    /// Decides which account `req` would use from the recorded state, and why not the others.
+    fn routing_decision(
         &self,
         req: &RunRequest,
-        out: &mut impl Write,
-        account: &AccountConfig,
-        (effective_policy, reason): (SelectionPolicy, SelectionReason),
         project_cfg: Option<&ProjectConfig>,
-    ) -> Result<()> {
-        writeln!(out, "account: {}", account.id)?;
-        if req.require_quota {
-            writeln!(out, "quota: last recorded measurement (dry-run)")?;
-        }
-        writeln!(out, "policy: {effective_policy}")?;
-        writeln!(out, "selection: {reason}")?;
-        if reason == SelectionReason::Chain
-            && let Some(chain) = Self::chain_name(req, project_cfg)
-        {
-            writeln!(out, "chain: {chain}")?;
-        }
-        if let Some(preferred) = project_cfg
-            .as_ref()
-            .and_then(|cfg| cfg.preferred_account_for(account.provider))
-        {
-            writeln!(
-                out,
-                "project preference for {}: {preferred}",
-                account.provider
-            )?;
-        }
+        cwd: &Path,
+        policy: SelectionPolicy,
+    ) -> Result<RoutingDecision> {
+        let router = AccountRouter::new(policy).require_quota(req.require_quota);
+        let selection = self.resolve_run_target(
+            req,
+            project_cfg,
+            cwd,
+            router,
+            &self.config.accounts,
+            &self.state,
+        )?;
+        let chain = (selection.reason == SelectionReason::Chain)
+            .then(|| Self::chain_name(req, project_cfg).map(str::to_owned))
+            .flatten();
+        let project_preference = project_cfg
+            .and_then(|cfg| cfg.preferred_account_for(selection.account.provider))
+            .cloned();
         let targets = self.run_targets(req, project_cfg)?;
-        for alternative in self
+        let now = Utc::now();
+        let mut skipped = Vec::new();
+        for other in self
             .config
             .accounts
             .iter()
-            .filter(|other| other.id != account.id)
+            .filter(|other| other.id != selection.account.id)
         {
             let mut matching = targets
                 .iter()
-                .filter(|target| target.provider == alternative.provider)
+                .filter(|target| target.provider == other.provider)
                 .peekable();
             if matching.peek().is_none() {
-                writeln!(out, "skipped {}: outside routing targets", alternative.id)?;
+                skipped.push(SkippedAccount::outside_targets(other.id.clone()));
             }
             for target in matching {
-                let explanation = Self::routing_status(
-                    &self.state,
-                    alternative,
-                    &target.bucket,
-                    Utc::now(),
-                    req.require_quota,
-                )
-                .unwrap_or_else(|| {
-                    "eligible; selection precedence or policy favored the chosen account".to_owned()
-                });
-                writeln!(out, "skipped {} ({target}): {explanation}", alternative.id)?;
+                let status = self.state.status_for(&other.id);
+                let cause = router
+                    .unavailability(other, status, &target.bucket, now)
+                    .map_or(SkipCause::Outranked, SkipCause::Unavailable);
+                skipped.push(SkippedAccount::for_target(
+                    other.id.clone(),
+                    target.clone(),
+                    cause,
+                ));
             }
         }
-        Ok(())
+        Ok(RoutingDecision {
+            selection,
+            policy,
+            chain,
+            project_preference,
+            skipped,
+        })
     }
 
     fn resolve_run_target(
@@ -491,7 +475,7 @@ impl App {
         router: AccountRouter,
         accounts: &[AccountConfig],
         state: &RuntimeState,
-    ) -> Result<(AccountConfig, ModelBucket, SelectionReason)> {
+    ) -> Result<Selection> {
         let now = Utc::now();
 
         if let Some(ref forced_id) = req.account {
@@ -501,11 +485,11 @@ impl App {
                 .with_context(|| format!("account '{forced_id}' not found"))?
                 .clone();
             account.ensure_provider(req.provider)?;
-            return Ok((
+            return Ok(Selection {
                 account,
-                req.model.clone().unwrap_or_default(),
-                SelectionReason::Forced,
-            ));
+                bucket: req.model.clone().unwrap_or_default(),
+                reason: SelectionReason::Forced,
+            });
         }
 
         let targets = self.run_targets(req, project_cfg)?;
@@ -518,7 +502,11 @@ impl App {
                         Self::unavailable_summary(state, accounts, &targets, now, req.require_quota)
                     )
                 })?;
-            return Ok((account.clone(), bucket, SelectionReason::Chain));
+            return Ok(Selection {
+                account: account.clone(),
+                bucket,
+                reason: SelectionReason::Chain,
+            });
         }
 
         let target = &targets[0];
@@ -549,7 +537,11 @@ impl App {
             if !req.dry_run {
                 let _ = writeln!(io::stderr(), "tayassu: resuming on account '{last_id}'");
             }
-            return Ok((account.clone(), bucket, SelectionReason::Resume));
+            return Ok(Selection {
+                account: account.clone(),
+                bucket,
+                reason: SelectionReason::Resume,
+            });
         }
 
         if let Some(preferred_id) = project_cfg.and_then(|cfg| cfg.preferred_account_for(provider))
@@ -559,7 +551,11 @@ impl App {
             && let Some(bucket) =
                 router.resolve_bucket(provider, state.status_for(preferred_id), &bucket, now)
         {
-            return Ok((account.clone(), bucket, SelectionReason::ProjectPreference));
+            return Ok(Selection {
+                account: account.clone(),
+                bucket,
+                reason: SelectionReason::ProjectPreference,
+            });
         }
 
         let account = router
@@ -574,7 +570,11 @@ impl App {
         let bucket = router
             .resolve_bucket(provider, state.status_for(&account.id), &bucket, now)
             .context("selected model has no confirmed available quota")?;
-        Ok((account, bucket, SelectionReason::Policy))
+        Ok(Selection {
+            account,
+            bucket,
+            reason: SelectionReason::Policy,
+        })
     }
 
     fn chain_name<'a>(
@@ -617,37 +617,6 @@ impl App {
         Ok(vec![FallbackTarget::new(provider, bucket)])
     }
 
-    fn routing_status(
-        state: &RuntimeState,
-        account: &AccountConfig,
-        bucket: &ModelBucket,
-        now: DateTime<Utc>,
-        require_quota: bool,
-    ) -> Option<String> {
-        if !account.enabled {
-            return Some("disabled".to_owned());
-        }
-        let status = state.status_for(&account.id);
-        let router = AccountRouter::new(SelectionPolicy::default()).require_quota(require_quota);
-        let unknown = || "available quota could not be confirmed".to_owned();
-        let Some(status) = status else {
-            return require_quota.then(unknown);
-        };
-        if status.needs_login() {
-            return Some(format!("login required (tayassu login {})", account.id));
-        }
-        if status.is_available(bucket, now) {
-            return router
-                .resolve_bucket(account.provider, Some(status), bucket, now)
-                .is_none()
-                .then(unknown);
-        }
-        Some(status.next_available_at(bucket, now).map_or_else(
-            || "quota exhausted; reset time unknown".to_owned(),
-            |reset| format!("blocked until {}", reset.to_rfc3339()),
-        ))
-    }
-
     fn unavailable_summary(
         state: &RuntimeState,
         accounts: &[AccountConfig],
@@ -655,6 +624,7 @@ impl App {
         now: DateTime<Utc>,
         require_quota: bool,
     ) -> String {
+        let router = AccountRouter::new(SelectionPolicy::default()).require_quota(require_quota);
         let mut reasons = Vec::new();
         let mut next_release = None;
         for target in targets {
@@ -662,10 +632,14 @@ impl App {
                 .iter()
                 .filter(|account| account.provider == target.provider)
             {
-                if let Some(reason) =
-                    Self::routing_status(state, account, &target.bucket, now, require_quota)
-                {
-                    reasons.push(format!("{} ({target}): {reason}", account.id));
+                let status = state.status_for(&account.id);
+                if let Some(cause) = router.unavailability(account, status, &target.bucket, now) {
+                    let skipped = SkippedAccount::for_target(
+                        account.id.clone(),
+                        target.clone(),
+                        SkipCause::Unavailable(cause),
+                    );
+                    reasons.push(skipped.to_string());
                 }
                 if account.enabled
                     && let Some(reset) = state
@@ -694,4 +668,104 @@ fn is_resume_invocation(args: &[String]) -> bool {
             .iter()
             .any(|flag| arg == flag || arg.starts_with(&format!("{flag}=")))
     })
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::session::install_ctrlc_handler;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use tayassu_store::XdgPaths;
+    use tempfile::TempDir;
+
+    /// Executable file mode of the fake agent.
+    const SCRIPT_MODE: u32 = 0o755;
+    /// Exit status of a fake agent that fails.
+    const AGENT_FAILURE_CODE: i32 = 7;
+
+    /// An application over temporary directories with one account whose agent is a script.
+    struct Host {
+        dir: TempDir,
+        app: App,
+    }
+
+    impl Host {
+        fn new(agent: &str) -> Self {
+            let dir = TempDir::new().expect("temp dir");
+            let paths = XdgPaths::under(dir.path());
+            fs::create_dir_all(&paths.home_dir).expect("create fake home");
+            let script = dir.path().join("agent.sh");
+            fs::write(&script, format!("#!/bin/sh\n{agent}\n")).expect("write agent");
+            fs::set_permissions(&script, fs::Permissions::from_mode(SCRIPT_MODE))
+                .expect("make executable");
+            let mut account =
+                AccountConfig::new("work".parse().expect("id"), ProviderKind::Codex, "Codex");
+            account.binary_override = Some(script.display().to_string());
+            let mut config = AppConfig::default();
+            config.upsert_account(account);
+            config.save_atomic(&paths.config_file).expect("save config");
+            Self {
+                dir,
+                app: App {
+                    paths,
+                    config,
+                    state: RuntimeState::default(),
+                },
+            }
+        }
+
+        fn run(&mut self) -> AgentExit {
+            let request = RunRequest {
+                account: Some("work".parse().expect("id")),
+                provider: None,
+                chain: None,
+                model: None,
+                policy: None,
+                dry_run: false,
+                require_quota: false,
+                failover: false,
+                args: Vec::new(),
+            };
+            self.app
+                .run_agent(&request, &mut Vec::new())
+                .expect("run agent")
+        }
+
+        fn recorded_sessions(&self) -> u32 {
+            RuntimeState::load(&self.app.paths.state_file)
+                .expect("load state")
+                .status_for(&"work".parse().expect("id"))
+                .map_or(0, |status| status.active_sessions)
+        }
+    }
+
+    /// The agent stands in for a terminal, which signals it and `tayassu` together.
+    /// Installing the handler is process-wide; nextest runs each test in its own process.
+    #[test]
+    fn a_host_can_dismiss_a_ctrl_c_received_while_the_agent_ran() {
+        install_ctrlc_handler();
+        // The wait lets the handler thread run before the agent exits.
+        let mut host = Host::new("kill -INT $PPID\nsleep 0.5");
+
+        assert_eq!(host.run(), AgentExit::SUCCESS);
+
+        assert!(INTERRUPTS.pending(), "the CLI must still see the press");
+        INTERRUPTS.dismiss_child_interrupts();
+        assert!(!INTERRUPTS.pending(), "the host must not end");
+    }
+
+    /// A host that outlives the agent, such as the TUI, must get the status back.
+    #[test]
+    fn run_agent_returns_a_failed_status_to_its_caller_and_releases_the_session() {
+        let mut host = Host::new(&format!(
+            "touch \"$CODEX_HOME/ran\"\nexit {AGENT_FAILURE_CODE}"
+        ));
+
+        for _ in 0..2 {
+            assert_eq!(host.run(), AgentExit::from_code(AGENT_FAILURE_CODE));
+            assert_eq!(host.recorded_sessions(), 0);
+        }
+        assert!(host.dir.path().join("profiles/codex/work/ran").exists());
+    }
 }

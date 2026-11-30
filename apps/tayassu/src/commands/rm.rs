@@ -7,6 +7,7 @@ use clap_complete::ArgValueCandidates;
 use std::fs;
 use std::io::{ErrorKind, Write};
 use tayassu_core::{AccountConfig, AccountId};
+use tayassu_mascot::Coat;
 use tayassu_providers::AdapterRegistry;
 use tayassu_store::RuntimeState;
 
@@ -38,7 +39,7 @@ impl Rm {
             {
                 bail!("{active}; close them before removing it");
             }
-            app.config.remove_account(id);
+            app.config.remove_account(id, Coat::shade_count);
             app.save_config()?;
             state.remove_account(id);
             Ok(())

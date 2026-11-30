@@ -28,6 +28,7 @@ ureq.workspace = true
 tempfile.workspace = true
 ctrlc.workspace = true
 tayassu-core.workspace = true
+tayassu-mascot.workspace = true
 tayassu-providers.workspace = true
 tayassu-store.workspace = true
 tracing.workspace = true

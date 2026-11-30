@@ -2730,6 +2730,265 @@ fn uninstall_purge_ignores_dead_and_pid_recycled_sessions() {
     assert!(!fixture.path("data/tayassu").exists());
 }
 
+/// Reset instant far enough ahead for its cooldown to stay active.
+const FAR_RESET: &str = "2099-01-01T00:00:00+00:00";
+
+/// Claude accounts covering every reason to be skipped, plus an account of another provider.
+/// Configuration order is the order of the explanation.
+fn env_with_every_skip_reason() -> TestEnv {
+    let env = TestEnv::new();
+    for (provider, id, priority) in [
+        ("claude", "chosen", "10"),
+        ("claude", "spare", "20"),
+        ("claude", "off", "30"),
+        ("claude", "signed-out", "40"),
+        ("claude", "cooling", "50"),
+        ("claude", "spent", "60"),
+        ("codex", "other", "70"),
+    ] {
+        env.run_ok(&["add", provider, id, "--no-login", "--priority", priority]);
+    }
+    env.run_ok(&["disable", "off"]);
+    let state = serde_json::json!({ "statuses": [
+        {
+            "account_id": "signed-out",
+            "last_probed_at": null,
+            "last_probe_error": { "kind": "authentication", "message": "not logged in" },
+        },
+        {
+            "account_id": "cooling",
+            "last_probed_at": null,
+            "cooldowns": [{ "bucket": "default", "resets_at": FAR_RESET, "reason": "manual" }],
+        },
+        {
+            "account_id": "spent",
+            "last_probed_at": null,
+            "windows": [
+                { "window_name": "weekly", "bucket": "default", "remaining": 0, "resets_at": null },
+            ],
+        },
+    ]});
+    let state_dir = env.dir.path().join("state/tayassu");
+    fs::create_dir_all(&state_dir).expect("create state dir");
+    fs::write(state_dir.join("state.json"), state.to_string()).expect("write state");
+    env
+}
+
+#[test]
+fn dry_run_prints_the_whole_routing_explanation() {
+    let env = env_with_every_skip_reason();
+    let profile = env.dir.path().join("data/tayassu/profiles/claude/chosen");
+
+    let output = env.run_ok(&[
+        "run",
+        "claude",
+        "--policy",
+        "priority",
+        "--dry-run",
+        "--",
+        "--verbose",
+    ]);
+
+    let explanation = format!(
+        "account: chosen
+policy: priority
+selection: highest-ranked available account
+skipped spare (claude:default): eligible; selection precedence or policy favored the chosen account
+skipped off (claude:default): disabled
+skipped signed-out (claude:default): login required (tayassu login signed-out)
+skipped cooling (claude:default): blocked until {FAR_RESET}
+skipped spent (claude:default): quota exhausted; reset time unknown
+skipped other: outside routing targets
+target: claude:default
+executable: "
+    );
+    assert!(output.starts_with(&explanation), "{output}");
+    assert!(
+        output.contains(&format!("env: CLAUDE_CONFIG_DIR={}\n", profile.display())),
+        "{output}"
+    );
+    assert!(output.ends_with("args: [\"--verbose\"]\n"), "{output}");
+}
+
+#[test]
+fn dry_run_explains_chains_preferences_and_forced_accounts() {
+    let env = env_with_every_skip_reason();
+    let config = env.dir.path().join("config/tayassu/config.toml");
+    let raw = fs::read_to_string(&config).expect("read config");
+    assert!(raw.contains("[fallback_chains]"), "{raw}");
+    fs::write(
+        &config,
+        raw.replace(
+            "[fallback_chains]",
+            "[fallback_chains]\nmine = [\"claude:default\", \"claude:opus\"]",
+        ),
+    )
+    .expect("write chain");
+    fs::write(
+        env.dir.path().join(".tayassu.toml"),
+        "[preferred_accounts]\nclaude = \"spare\"\n",
+    )
+    .expect("write project config");
+
+    let output = env.run_ok(&[
+        "run",
+        "--chain",
+        "mine",
+        "--policy",
+        "priority",
+        "--dry-run",
+    ]);
+
+    assert!(
+        output.starts_with(
+            "account: chosen
+policy: priority
+selection: first available fallback target, ranked by policy
+chain: mine
+project preference for claude: spare
+skipped spare (claude:default): eligible; selection precedence or policy favored the chosen account
+skipped spare (claude:opus): eligible; selection precedence or policy favored the chosen account
+skipped off (claude:default): disabled
+skipped off (claude:opus): disabled
+"
+        ),
+        "{output}"
+    );
+
+    let forced = env.run_ok(&["run", "--account", "spare", "--dry-run"]);
+    assert!(
+        forced.starts_with(
+            "account: spare
+policy: most-quota
+selection: explicit account
+project preference for claude: spare
+skipped chosen (claude:default): eligible; selection precedence or policy favored the chosen account
+"
+        ),
+        "{forced}"
+    );
+}
+
+#[test]
+fn routing_failure_lists_every_reason_and_the_next_release() {
+    let env = env_with_every_skip_reason();
+    env.run_ok(&["disable", "chosen"]);
+    env.run_ok(&["disable", "spare"]);
+
+    let output = env.run_cli(&["run", "claude", "--dry-run"]);
+
+    assert!(!output.status.success(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let expected = format!(
+        "chosen (claude:default): disabled; spare (claude:default): disabled; off (claude:default): disabled; signed-out (claude:default): login required (tayassu login signed-out); cooling (claude:default): blocked until {FAR_RESET}; spent (claude:default): quota exhausted; reset time unknown; next known availability: {FAR_RESET}; inspect with `tayassu ls claude` and `tayassu doctor`"
+    );
+    assert!(stderr.contains(&expected), "{stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn run_exits_with_the_status_of_the_agent() {
+    /// Exit status of a fake agent that fails.
+    const AGENT_FAILURE_CODE: i32 = 7;
+    /// Status of `tayassu` when a signal ends the agent, which then has no code.
+    const KILLED_AGENT_CODE: i32 = 1;
+    let env = TestEnv::new();
+    let agent = env.write_mock_script("agent.sh", "#!/bin/sh\nexit 0\n");
+    env.run_ok(&["add", "codex", "work", "--no-login", "--binary", &agent]);
+
+    for (body, expected) in [
+        ("exit 0".to_owned(), 0),
+        (format!("exit {AGENT_FAILURE_CODE}"), AGENT_FAILURE_CODE),
+        ("kill -KILL $$".to_owned(), KILLED_AGENT_CODE),
+    ] {
+        env.write_mock_script("agent.sh", &format!("#!/bin/sh\n{body}\n"));
+        // `auto run` is covered by `auto_run_refreshes_once_and_does_not_fail_over`.
+        for args in [&["run", "codex"][..], &["run", "--account", "work"]] {
+            let output = env.run_cli(args);
+            assert_eq!(output.status.code(), Some(expected), "{body} {output:?}");
+        }
+    }
+}
+
+/// A terminal sends `Ctrl-C` to its whole foreground group: `tayassu` and the agent.
+#[cfg(unix)]
+#[test]
+fn ctrl_c_during_an_agent_ends_the_cli_after_the_agent() {
+    use std::os::unix::process::CommandExt as _;
+    /// Exit status of a fake agent that fails.
+    const AGENT_FAILURE_CODE: i32 = 7;
+
+    // An agent that ends cleanly still leaves the CLI interrupted; a failure wins.
+    for (agent_code, expected) in [
+        (0, SIGINT_EXIT_CODE),
+        (AGENT_FAILURE_CODE, AGENT_FAILURE_CODE),
+    ] {
+        let env = TestEnv::new();
+        let started = env.dir.path().join("started");
+        // The loop is bounded so a failing test cannot leave the agent running forever.
+        let agent = env.write_mock_script(
+            "agent.sh",
+            &format!(
+                "#!/bin/sh\ntrap 'exit {agent_code}' INT\n: > '{}'\ni=0\nwhile [ $i -lt 1500 ]; do sleep 0.01; i=$((i+1)); done\n",
+                started.display()
+            ),
+        );
+        env.run_ok(&["add", "codex", "work", "--no-login", "--binary", &agent]);
+        let mut run = env
+            .command()
+            .args(["run", "--account", "work"])
+            .process_group(0)
+            .spawn()
+            .expect("spawn run");
+        wait_until("the agent to start", || started.exists());
+
+        let signalled = Command::new("kill")
+            .args(["-INT", "--", &format!("-{}", run.id())])
+            .status()
+            .expect("send SIGINT to the group");
+        assert!(signalled.success());
+
+        let status = run.wait().expect("wait for run");
+        assert_eq!(status.code(), Some(expected), "agent exit {agent_code}");
+        let state = fs::read_to_string(env.dir.path().join("state/tayassu/state.json"))
+            .expect("read state");
+        assert!(state.contains("\"active_sessions\": 0"), "{state}");
+    }
+}
+
+#[test]
+fn add_records_the_connection_and_later_commands_keep_it() {
+    let env = TestEnv::new();
+    for id in ["first", "second", "third"] {
+        env.run_ok(&["add", "codex", id, "--no-login"]);
+    }
+    let config = env.dir.path().join("config/tayassu/config.toml");
+    let record = |id: &str| {
+        let raw = fs::read_to_string(&config).expect("read config");
+        let section = raw
+            .split("[[accounts]]")
+            .find(|section| section.contains(&format!("id = \"{id}\"")))
+            .unwrap_or_else(|| panic!("no account {id}: {raw}"))
+            .to_owned();
+        section
+            .lines()
+            .filter(|line| line.starts_with("connected_at = ") || line.starts_with("shade = "))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let third = record("third");
+    assert_eq!(third.len(), 2, "{third:?}");
+    // `second` and `third` are companions of `first`, so they wear different shades.
+    assert_eq!(record("second")[1], "shade = 0");
+    assert_eq!(third[1], "shade = 1");
+
+    env.run_ok(&["edit", "third", "--priority", "1"]);
+    env.run_ok(&["disable", "third"]);
+    env.run_ok(&["rm", "second"]);
+
+    assert_eq!(record("third"), third);
+}
+
 /// Fake CLI keeping its login under `HOME`: stores `LOGIN_AS` when set, else prints it.
 #[cfg(unix)]
 const HOME_LOGIN_CLI: &str = "#!/bin/sh\n\

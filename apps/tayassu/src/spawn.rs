@@ -1,11 +1,10 @@
-use crate::session::RECEIVED_INT;
+use crate::session::INTERRUPTS;
 use anyhow::{Context, Result, bail, ensure};
 use std::collections::VecDeque;
 use std::env;
 use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command as ProcessCommand, ExitStatus, Output, Stdio};
-use std::sync::atomic::Ordering;
+use std::process::{self, Child, Command as ProcessCommand, ExitStatus, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 use tayassu_core::{AccountConfig, ProviderKind};
@@ -48,6 +47,37 @@ const OPENCODE_AUTH_TRANSFER_TIMEOUT: Duration = Duration::from_secs(10);
 /// Maximum credential payload accepted from `opencode auth export`.
 const OPENCODE_AUTH_MAX_BYTES: u64 = 1024 * 1024;
 
+/// The status a run ended with: the agent's own, so wrappers and scripts can see it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
+pub struct AgentExit {
+    code: i32,
+}
+
+impl AgentExit {
+    /// A run with nothing to report: the agent succeeded, or none was launched.
+    pub const SUCCESS: Self = Self { code: 0 };
+
+    /// The exit code of a failed or successful run.
+    pub const fn from_code(code: i32) -> Self {
+        Self { code }
+    }
+
+    /// Ends the CLI with the agent's status if it failed; destructors do not run.
+    pub fn exit_process_if_failed(self) {
+        if self != Self::SUCCESS {
+            process::exit(self.code);
+        }
+    }
+}
+
+impl From<ExitStatus> for AgentExit {
+    /// A process ended by a signal has no code and counts as a plain failure.
+    fn from(status: ExitStatus) -> Self {
+        Self::from_code(status.code().unwrap_or(SIGNAL_FALLBACK_EXIT_CODE))
+    }
+}
+
 pub struct RunOutcome {
     pub status: ExitStatus,
     pub captured_stderr: String,
@@ -81,7 +111,7 @@ pub fn run_bounded_output(
         .with_context(|| format!("failed to start {label}"))?;
     let deadline = Instant::now() + timeout;
     let status = loop {
-        if RECEIVED_INT.load(Ordering::SeqCst) {
+        if INTERRUPTS.pending() {
             let _ = child.kill();
             let _ = child.wait();
             bail!("{label} interrupted");
@@ -223,7 +253,7 @@ pub fn spawn_interactive(
     cmd.args(args);
     apply_runtime_spawn_env(&mut cmd, account, profile, paths);
 
-    let exit_status = cmd.status().with_context(|| {
+    let exit_status = INTERRUPTS.during_child(|| cmd.status()).with_context(|| {
         format!(
             "failed to spawn '{}' for account '{}'",
             executable.display(),
@@ -258,14 +288,20 @@ pub fn spawn_capturing_stderr(
         .stderr(Stdio::piped());
     apply_runtime_spawn_env(&mut cmd, account, profile, paths);
 
-    let mut child = cmd.spawn().with_context(|| {
-        format!(
-            "failed to spawn '{}' for account '{}'",
-            executable.display(),
-            account.id
-        )
-    })?;
+    INTERRUPTS.during_child(|| {
+        let child = cmd.spawn().with_context(|| {
+            format!(
+                "failed to spawn '{}' for account '{}'",
+                executable.display(),
+                account.id
+            )
+        })?;
+        tee_until_exit(child, executable)
+    })
+}
 
+/// Waits for `child`, forwarding its stderr and keeping the tail of it.
+fn tee_until_exit(mut child: Child, executable: &Path) -> Result<RunOutcome> {
     let mut stderr_pipe = child.stderr.take().context("child stderr unavailable")?;
     let tee_handle = thread::spawn(move || -> String {
         let mut ring = VecDeque::with_capacity(MAX_CAPTURED_STDERR_BYTES.min(16 * 1024));

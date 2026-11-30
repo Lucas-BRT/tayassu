@@ -40,6 +40,8 @@ sharing = "allowlist"
 | --- | --- | --- |
 | `default_policy` | `"most-quota"` | [Routing policy](advanced.md#routing-policies). |
 | `update_check` | `true` | Daily background release check and notice. |
+| `animations` | `"auto"` | **Unreleased:** `auto`, `full`, `reduced` or `off`, for the planned terminal interface; `auto` means reduced over SSH. No effect yet. |
+| `mouse` | `false` | **Unreleased:** mouse capture in the planned terminal interface. No effect yet. |
 | `fallback_chains` | none | Named lists of `provider:bucket` targets. A chain called `auto` is used by [`auto run`](advanced.md#automatic-routing). |
 
 ### Account keys
@@ -56,6 +58,8 @@ sharing = "allowlist"
 | `mirror_home` | `true` | For `agy`, `opencode` and `custom` accounts without `sharing`: [link your home directory into the profile](safety.md#older-accounts). Ignored with `sharing = "allowlist"`; new accounts store `false`. |
 | `shared_home_links` | `[]` | For `agy`, `opencode` and `custom`: extra paths, relative to your home, to link into the profile. They are added to the built-in ones. |
 | `opencode_copilot_account` | none | [Link an OpenCode account to a Copilot account](advanced.md#opencode-specifics). |
+| `connected_at` | set by `add` and `import` | **Unreleased:** when the account was registered. Accounts are ordered by it and the first one is the main one. Accounts without it come first, in file order. |
+| `shade` | assigned by tayassu | **Unreleased:** colour shade for the planned account mascot; no visible effect yet. |
 
 ## .tayassu.toml
 
