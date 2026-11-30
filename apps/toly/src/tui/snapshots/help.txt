@@ -2,18 +2,18 @@
 │ 1 ready | 0 partial | 0 unknown | 1 unavailable | 0 failed                   │
 │ sort: state   filter: all   provider: all                                    │
 │                               5H                WEEK                         │
-│   ACCOUNT          STATE      LEFT      RESET   LEFT      RESET   CHECKED    │
-│ > codex╭ Keys ──────────────────────────────────────────────────────╮        │
-│   claud│ j k, arrows      select an account                         │        │
-│        │ Home End         first or last account                     │        │
+│   ACCOU╭ Keys ──────────────────────────────────────────────────────╮CKED    │
+│ > codex│ j k, arrows      select an account                         │        │
+│   claud│ Home End         first or last account                     │        │
 │        │ enter            details                                   │        │
 │        │ l                log in, leaving toly                      │        │
 │        │ space            enable or disable                         │        │
 │        │ r                probe every account                       │        │
 │        │ s                change the sort order                     │        │
 │        │ f                filter by state                           │        │
-│ codex-h│ p                filter by provider                        │        │
-│ default│ a                add an account                            │        │
+│        │ p                filter by provider                        │        │
+│ codex-h│ a                add an account                            │        │
+│ default│ i                import installed CLIs                     │        │
 │        │ ? or esc         close this help                           │        │
 │        │ q or esc         back to the home                          │        │
 │        │ ctrl+c           quit                                      │        │

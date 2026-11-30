@@ -25,6 +25,8 @@ pub(super) enum HomeEffect {
     Accounts(Option<AccountId>),
     /// Open the form that adds an account.
     Add,
+    /// Open the checklist of logins to import.
+    Import,
     /// Open the run options.
     Options(OptionsStart),
     /// Run an agent, which takes the terminal.
@@ -178,6 +180,7 @@ impl HomeState {
             Action::Probe => HomeEffect::Probe,
             Action::Accounts(id) => HomeEffect::Accounts(id),
             Action::Add => HomeEffect::Add,
+            Action::Import => HomeEffect::Import,
             Action::Run(target) => HomeEffect::Run(target),
             Action::RunOn(id) => HomeEffect::RunOn(id),
             Action::Options(id) => HomeEffect::Options(OptionsStart::Account(id)),

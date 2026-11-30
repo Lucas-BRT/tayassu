@@ -386,6 +386,13 @@ example after the usage screen fallback, or when a session reaches its limit whi
 it runs. It cannot cap what a session spends: set a spend limit with the
 provider.
 
+**Unreleased:** to import in the dashboard, press `i` on the accounts screens, or
+choose `/import` on the home. It lists the installed CLIs: mark them with `space`
+and press `enter`. Those that bring a login start marked. One that would write over
+a login left in a kept profile says so and starts unmarked. It imports as `toly
+import` does, keeping the original logins; `--refresh` and `--move-auth` are only
+on the command line.
+
 **Unreleased:** in the dashboard, press `a` on the accounts screens, or choose
 "Add an account" (`/add`) on the home. Everything has a default: choose the
 provider with the arrows and press `enter`. `tab` or the up and down arrows change

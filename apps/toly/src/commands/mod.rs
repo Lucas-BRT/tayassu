@@ -6,7 +6,7 @@ mod config;
 mod cooldown;
 mod dash;
 mod doctor;
-mod import;
+pub(crate) mod import;
 pub(crate) mod login;
 mod ls;
 mod migrate;

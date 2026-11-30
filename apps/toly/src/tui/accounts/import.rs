@@ -1,0 +1,161 @@
+//! The checklist that imports the logins of the CLIs installed on this computer.
+
+use super::view::AccountsFrame;
+use crate::commands::import::{ImportCandidate, ImportSource};
+use crossterm::event::KeyCode;
+use ratatui::Frame;
+use ratatui::layout::Rect;
+use ratatui::text::Line;
+use ratatui::widgets::{Paragraph, Wrap};
+use toly_core::ProviderKind;
+
+/// What a key did to the checklist.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Picked {
+    Open,
+    /// The checklist stays open; the text says why nothing was imported.
+    Refused(&'static str),
+    Cancelled,
+    Import(Vec<ProviderKind>),
+}
+
+/// A line of the checklist.
+#[derive(Debug, Clone)]
+struct Item {
+    candidate: ImportCandidate,
+    marked: bool,
+}
+
+/// The open checklist. There is one line for each installed CLI.
+#[derive(Debug, Clone, Default)]
+pub(super) struct ImportList {
+    /// Absent until the computer has been looked at.
+    items: Option<Vec<Item>>,
+    cursor: usize,
+}
+
+impl ImportList {
+    /// Shows what was found, marking what brings a login and replaces none.
+    pub(super) fn found(&mut self, candidates: Vec<ImportCandidate>) {
+        self.cursor = 0;
+        self.items = Some(
+            candidates
+                .into_iter()
+                .map(|candidate| Item {
+                    marked: !candidate.replaces_login
+                        && matches!(
+                            candidate.source,
+                            ImportSource::Files(_) | ImportSource::Export
+                        ),
+                    candidate,
+                })
+                .collect(),
+        );
+    }
+
+    pub(super) fn handle_key(&mut self, code: KeyCode) -> Picked {
+        if matches!(code, KeyCode::Esc | KeyCode::Char('q')) {
+            return Picked::Cancelled;
+        }
+        let Some(items) = self.items.as_mut().filter(|items| !items.is_empty()) else {
+            return Picked::Open;
+        };
+        let count = items.len();
+        match code {
+            KeyCode::Down | KeyCode::Char('j') => self.cursor = (self.cursor + 1) % count,
+            KeyCode::Up | KeyCode::Char('k') => self.cursor = (self.cursor + count - 1) % count,
+            KeyCode::Char(' ') => {
+                let item = &mut items[self.cursor];
+                if item.candidate.source.can_be_imported() {
+                    item.marked = !item.marked;
+                }
+            }
+            KeyCode::Enter => {
+                let marked: Vec<_> = items
+                    .iter()
+                    .filter(|item| item.marked)
+                    .map(|item| item.candidate.provider)
+                    .collect();
+                // The command reads an empty choice as every provider.
+                if marked.is_empty() {
+                    return Picked::Refused("Mark at least one with space.");
+                }
+                return Picked::Import(marked);
+            }
+            _ => {}
+        }
+        Picked::Open
+    }
+}
+
+/// What importing the line would do, in words.
+fn outcome(candidate: &ImportCandidate) -> String {
+    if candidate.replaces_login {
+        return "replaces the login saved here".to_owned();
+    }
+    match candidate.source {
+        ImportSource::Files(1) => "found 1 file, will copy".to_owned(),
+        ImportSource::Files(count) => format!("found {count} files, will copy"),
+        ImportSource::Export => "the CLI exports its login".to_owned(),
+        ImportSource::Nothing => "no login to copy, needs a login".to_owned(),
+        ImportSource::Registered => "already registered".to_owned(),
+        ImportSource::NameTaken(owner) => format!("name used by a {owner} account"),
+    }
+}
+
+impl AccountsFrame<'_> {
+    pub(super) fn render_import(&self, frame: &mut Frame<'_>, area: Rect, list: &ImportList) {
+        let mut lines = vec![
+            Line::styled("Import accounts", self.theme.heading()),
+            Line::raw(""),
+        ];
+        match &list.items {
+            None => lines.push(Line::raw("Looking for installed CLIs...")),
+            Some(items) if items.is_empty() => lines.extend([
+                Line::raw("No installed agent CLI was found."),
+                Line::raw("Add an account instead: esc, then a."),
+            ]),
+            Some(items) => {
+                lines.extend(items.iter().enumerate().map(|(index, item)| {
+                    let here = index == list.cursor;
+                    let candidate = &item.candidate;
+                    let mark = match (candidate.source.can_be_imported(), item.marked) {
+                        (false, _) => "   ",
+                        (true, true) => "[x]",
+                        (true, false) => "[ ]",
+                    };
+                    let line = Line::raw(format!(
+                        "{} {mark} {:<10}{}",
+                        if here { ">" } else { " " },
+                        candidate.provider.to_string(),
+                        outcome(candidate)
+                    ));
+                    if here {
+                        line.style(self.theme.selected())
+                    } else if candidate.replaces_login {
+                        line.style(self.theme.danger())
+                    } else if candidate.source.can_be_imported() {
+                        line
+                    } else {
+                        line.style(self.theme.muted())
+                    }
+                }));
+                lines.push(Line::raw(""));
+                if let Some(item) = items.get(list.cursor) {
+                    lines.push(Line::raw(format!("  account  {}", item.candidate.id)));
+                }
+                lines.push(Line::styled(
+                    "  The original logins are kept.",
+                    self.theme.muted(),
+                ));
+            }
+        }
+        let padded = Rect::new(
+            area.x + 2,
+            area.y,
+            area.width.saturating_sub(3),
+            area.height,
+        );
+        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), padded);
+    }
+}

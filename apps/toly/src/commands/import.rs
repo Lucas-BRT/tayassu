@@ -8,7 +8,7 @@ use clap::Args;
 use clap_complete::ArgValueCandidates;
 use std::env;
 use std::io::Write;
-use toly_core::{AccountConfig, DEFAULT_ACCOUNT_PRIORITY, ProviderKind};
+use toly_core::{AccountConfig, AccountId, DEFAULT_ACCOUNT_PRIORITY, ProviderKind};
 use toly_mascot::Coat;
 use toly_providers::{
     AdapterRegistry, AuthFlow, DiscoveredAgent, FAKE_HOME_SUBDIR, HostDiscovery, IsolationStrategy,
@@ -42,16 +42,122 @@ pub struct Import {
 impl Execute for Import {
     fn execute(self, app: &mut App, out: &mut dyn Write) -> Result<()> {
         if self.dry_run {
-            return self.run_with(app, out);
+            return self.run_with(app, out).map(drop);
         }
-        app.with_current_config(|locked| self.run_with(locked, out))
+        app.with_current_config(|locked| self.run_with(locked, out).map(drop))
     }
 }
 
+/// Where the login of an installed CLI would come from, or why it is not imported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ImportSource {
+    /// Files of the host to copy.
+    Files(usize),
+    /// The CLI itself hands its login over.
+    Export,
+    /// The account would start signed out.
+    Nothing,
+    /// An account of this provider already has the name.
+    Registered,
+    /// An account of another provider has the name.
+    NameTaken(ProviderKind),
+}
+
+impl ImportSource {
+    pub(crate) const fn can_be_imported(self) -> bool {
+        !matches!(self, Self::Registered | Self::NameTaken(_))
+    }
+}
+
+/// An installed CLI as the dashboard offers to import it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ImportCandidate {
+    pub(crate) provider: ProviderKind,
+    /// The name the account would have.
+    pub(crate) id: AccountId,
+    pub(crate) source: ImportSource,
+    /// A profile left from before under the name holds a login, which importing would
+    /// write over.
+    pub(crate) replaces_login: bool,
+}
+
+/// What became of one imported account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Imported {
+    pub(crate) id: AccountId,
+    /// It cannot be used until it is signed in.
+    pub(crate) needs_login: bool,
+}
+
+fn discover(app: &App) -> Vec<DiscoveredAgent> {
+    HostDiscovery.discover_all(&app.paths.home_dir, env::var_os("PATH").as_deref())
+}
+
+/// The installed CLIs, without changing anything.
+pub(crate) fn candidates(app: &App) -> Vec<ImportCandidate> {
+    discover(app)
+        .into_iter()
+        .map(|agent| {
+            let adapter = AdapterRegistry.adapter_for(agent.provider);
+            let account = AccountConfig::new(agent.default_account_id.clone(), agent.provider, "");
+            let source = match app.config.find_account(&account.id) {
+                Some(owner) if owner.provider == agent.provider => ImportSource::Registered,
+                Some(owner) => ImportSource::NameTaken(owner.provider),
+                None if adapter
+                    .auth_flow()
+                    .and_then(AuthFlow::credential_transfer)
+                    .is_some() =>
+                {
+                    ImportSource::Export
+                }
+                // Files copied for an agent that still asks to sign in hold no login.
+                None if agent.existing_file_count() > 0 && !agent.requires_relogin => {
+                    ImportSource::Files(agent.existing_file_count())
+                }
+                None => ImportSource::Nothing,
+            };
+            let profile = adapter.build_environment(&account, &app.paths.profiles_dir);
+            ImportCandidate {
+                provider: agent.provider,
+                id: account.id,
+                source,
+                // A profile that cannot be inspected is not marked by default either.
+                replaces_login: source.can_be_imported()
+                    && adapter.holds_login(&profile).unwrap_or(true),
+            }
+        })
+        .collect()
+}
+
+/// Imports the CLIs of `providers` the way `toly import` does, keeping the originals and
+/// leaving registered accounts as they are.
+pub(crate) fn import_only(
+    app: &mut App,
+    providers: Vec<ProviderKind>,
+    out: &mut dyn Write,
+) -> Result<Vec<Imported>> {
+    if providers.is_empty() {
+        return Ok(Vec::new());
+    }
+    let import = Import {
+        include: providers,
+        exclude: Vec::new(),
+        dry_run: false,
+        refresh: false,
+        move_auth: false,
+        priority: DEFAULT_ACCOUNT_PRIORITY,
+    };
+    let mut imported = Vec::new();
+    app.with_current_config(|locked| {
+        imported = import.run_with(locked, out)?;
+        Ok(())
+    })?;
+    Ok(imported)
+}
+
 impl Import {
-    fn run_with(&self, app: &mut App, out: &mut dyn Write) -> Result<()> {
-        let discovered: Vec<_> = HostDiscovery
-            .discover_all(&app.paths.home_dir, env::var_os("PATH").as_deref())
+    fn run_with(&self, app: &mut App, out: &mut dyn Write) -> Result<Vec<Imported>> {
+        let discovered: Vec<_> = discover(app)
             .into_iter()
             .filter(|agent| self.include.is_empty() || self.include.contains(&agent.provider))
             .filter(|agent| !self.exclude.contains(&agent.provider))
@@ -62,7 +168,7 @@ impl Import {
                 out,
                 "No matching installed AI CLI agents found. Check PATH or add an account with `toly add <provider> [id]`."
             )?;
-            return Ok(());
+            return Ok(Vec::new());
         }
 
         let mode = if self.move_auth {
@@ -71,6 +177,7 @@ impl Import {
             MigrationMode::Copy
         };
 
+        let mut imported = Vec::new();
         for agent in &discovered {
             let existing = app.config.find_account(&agent.default_account_id);
             if let Some(existing) = existing {
@@ -142,12 +249,18 @@ impl Import {
                         &app.paths.home_dir,
                     )
                 });
+            let transfer_failed = matches!(transferred, Some(Err(_)));
             let credentials_transferred = report_transfer(agent.provider, transferred, out)?;
-            if summary.requires_relogin && !credentials_transferred {
+            let needs_login = summary.requires_relogin && !credentials_transferred;
+            if needs_login {
                 writeln!(out, "  next: run `toly login {}`", agent.default_account_id)?;
             }
+            imported.push(Imported {
+                id: agent.default_account_id.clone(),
+                needs_login: needs_login || transfer_failed,
+            });
         }
-        Ok(())
+        Ok(imported)
     }
 }
 
