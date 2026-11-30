@@ -167,6 +167,34 @@ pub const PASSIVE_COOLDOWN_REASON_PREFIX: &str = "detected-rate-limit";
 /// Reason prefix for cooldowns derived from AGY quota probes.
 pub const AGY_PROBE_COOLDOWN_REASON_PREFIX: &str = "agy-probe:";
 
+/// Names providers give the five hour window: `agy`, `codex` in minutes, and the
+/// start of the label `claude` prints.
+const FIVE_HOUR_NAMES: [&str; 2] = ["5h", "300m"];
+/// Names providers give the seven day window.
+const WEEK_NAMES: [&str; 3] = ["weekly", "week", "10080m"];
+/// Start of the `claude` label of its five hour window.
+const CLAUDE_SESSION_PREFIX: &str = "current session";
+/// Start of the `claude` labels of its weekly windows.
+const CLAUDE_WEEK_PREFIX: &str = "current week";
+
+/// A quota window length that several providers have, whatever each calls it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowPeriod {
+    FiveHours,
+    Week,
+}
+
+impl WindowPeriod {
+    /// Short name shown to the user.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::FiveHours => "5h",
+            Self::Week => "week",
+        }
+    }
+}
+
 /// Snapshot of a single rolling or weekly quota window reported by a provider.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuotaWindow {
@@ -209,6 +237,19 @@ impl QuotaWindow {
     #[must_use]
     pub fn is_unlimited(&self) -> bool {
         self.window_name == "unlimited" || self.window_name.ends_with("-unlimited")
+    }
+
+    /// The known length of this window, if its name tells it.
+    #[must_use]
+    pub fn period(&self) -> Option<WindowPeriod> {
+        let name = self.window_name.to_ascii_lowercase();
+        if FIVE_HOUR_NAMES.contains(&name.as_str()) || name.starts_with(CLAUDE_SESSION_PREFIX) {
+            Some(WindowPeriod::FiveHours)
+        } else if WEEK_NAMES.contains(&name.as_str()) || name.starts_with(CLAUDE_WEEK_PREFIX) {
+            Some(WindowPeriod::Week)
+        } else {
+            None
+        }
     }
 
     /// Returns `true` when this window is exhausted and has not reset yet.
@@ -824,5 +865,33 @@ impl AccountStatus {
     /// Drops cooldown entries that have already expired at `now`.
     pub fn prune_expired(&mut self, now: DateTime<Utc>) {
         self.cooldowns.retain(|entry| entry.is_active(now));
+    }
+}
+
+#[cfg(test)]
+mod window_period_tests {
+    use super::*;
+
+    #[test]
+    fn each_provider_name_of_a_window_length_is_recognized() {
+        let period = |name: &str| {
+            QuotaWindow {
+                window_name: name.to_owned(),
+                bucket: ModelBucket::default_bucket(),
+                remaining: None,
+                resets_at: None,
+            }
+            .period()
+        };
+        for name in ["5h", "300m", "current session"] {
+            assert_eq!(period(name), Some(WindowPeriod::FiveHours), "{name}");
+        }
+        for name in ["weekly", "10080m", "current week (opus only)"] {
+            assert_eq!(period(name), Some(WindowPeriod::Week), "{name}");
+        }
+        // The length of these is not told by the name.
+        for name in ["rolling", "monthly", "primary", "chat", "auth"] {
+            assert_eq!(period(name), None, "{name}");
+        }
     }
 }

@@ -12,7 +12,7 @@
 │        ╭────────────────────────────────────────────────────────────╮        │
 │        │> type to search, / for commands                            │        │
 │        ╰────────────────────────────────────────────────────────────╯        │
-│        > Run claude on claude-work     5h 72% left, weekly 72% left          │
+│        > Run claude on claude-work     5h 72% left, week 72% left            │
 │          Run another agent...                                                │
 │          Probe quotas                  checked 12m ago                       │
 │          Accounts                                                            │

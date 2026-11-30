@@ -6,8 +6,8 @@
 │   ACCOUNTS                                                                   │
 │ > codex-main                    codex, READY                                 │
 │   ACTIONS                                                                    │
-│   Run codex on codex-main       5h 72% left, weekly 72% left                 │
-│   Run claude on claude-work     5h 72% left, weekly 72% left                 │
+│   Run codex on codex-main       5h 72% left, week 72% left                   │
+│   Run claude on claude-work     5h 72% left, week 72% left                   │
 │                                                                              │
 │                                                                              │
 │                                                                              │

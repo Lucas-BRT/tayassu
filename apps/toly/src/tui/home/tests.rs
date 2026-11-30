@@ -204,13 +204,32 @@ fn enter_runs_the_recommended_agent_when_an_account_is_ready() {
             "Accounts"
         ]
     );
-    assert_eq!(model.suggestions[0].detail, "5h 72% left, weekly 72% left");
+    assert_eq!(model.suggestions[0].detail, "5h 72% left, week 72% left");
     assert_eq!(model.suggestions[2].detail, "checked 12m ago");
     assert_eq!(
         press(&mut HomeState::default(), &model, KeyCode::Enter),
         HomeEffect::Leave(Departure::Run(AgentTarget::Provider(ProviderKind::Claude)))
     );
     assert_snapshot("home-ready", &screen(&HomeState::default(), &model));
+}
+
+#[test]
+fn the_run_line_names_windows_alike_for_every_provider() {
+    for names in [
+        ["5h", "weekly"],
+        ["300m", "10080m"],
+        ["current session", "current week (all models)"],
+    ] {
+        let mut world = two_accounts();
+        for (window, name) in world.statuses[0].windows.iter_mut().zip(names) {
+            name.clone_into(&mut window.window_name);
+        }
+        assert_eq!(
+            world.model().suggestions[0].detail,
+            "5h 72% left, week 72% left",
+            "{names:?}"
+        );
+    }
 }
 
 #[test]
