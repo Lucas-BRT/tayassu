@@ -2,6 +2,7 @@ use crate::agents::AgentRoute;
 use crate::app::{App, Execute};
 use crate::commands::account_ops;
 use crate::commands::login::Login;
+use crate::decision::RunPlan;
 use crate::observer::RunObserver;
 use crate::probing::probe_accounts;
 use crate::routing::RunRequest;
@@ -69,6 +70,11 @@ impl tui::Host for DashHost<'_> {
         account_ops::set_enabled(self.app, account, enabled, &mut io::sink())
     }
 
+    fn plan(&self, request: &RunRequest, state: &RuntimeState) -> Result<RunPlan> {
+        self.app
+            .plan_run(request, self.project.as_ref(), &self.cwd, state)
+    }
+
     fn run_agent(
         &mut self,
         request: &RunRequest,
@@ -122,13 +128,20 @@ fn project_line(app: &App, cwd: &Path, project: Option<&ProjectConfig>) -> Strin
     let mut parts = vec![from_home(app, cwd)];
     parts.extend(branch_of(cwd));
     parts.push(match project {
-        Some(project) => project.default_policy.map_or_else(
-            || format!("policy {} (global)", app.config.default_policy),
-            |policy| format!("policy {policy} (project)"),
-        ),
+        Some(_) => format!("policy {}", default_policy(app, project)),
         None => format!("policy {}, no .toly.toml", app.config.default_policy),
     });
     parts.join(", ")
+}
+
+/// The policy a run in the project uses when it names none, and where it comes from.
+fn default_policy(app: &App, project: Option<&ProjectConfig>) -> String {
+    project
+        .and_then(|project| project.default_policy)
+        .map_or_else(
+            || format!("{} (global)", app.config.default_policy),
+            |policy| format!("{policy} (project)"),
+        )
 }
 
 /// Open the interactive terminal interface.
@@ -148,6 +161,8 @@ impl Execute for Dash {
         let surroundings = tui::Surroundings {
             state_file: &paths.state_file,
             project: project_line(app, &cwd, project.as_ref()),
+            default_policy: default_policy(app, project.as_ref()),
+            chains: app.config.fallback_chains.keys().cloned().collect(),
             update: app
                 .config
                 .update_check

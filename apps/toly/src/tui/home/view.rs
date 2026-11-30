@@ -27,6 +27,7 @@ const BOTTOM_ROWS: u16 = 3;
 const HELP_KEYS: &[(&str, &str)] = &[
     ("up down, j k", "choose"),
     ("enter", "do the selected line"),
+    ("o", "run options"),
     ("left right, h l", "turn the armadillos"),
     ("/", "commands"),
     ("any text", "search accounts and actions"),
@@ -159,7 +160,7 @@ impl HomeFrame<'_> {
         let companions = members - 1;
         let first = self.state.scroll.page() * PAGE_COMPANIONS + 1;
         let last = (first + PAGE_COMPANIONS - 1).min(companions);
-        let text = format!("< {first}-{last} of {companions} more >");
+        let text = format!("< {first}-{last} of {companions} more, h/l >");
         let line = Line::styled(text, self.theme.muted());
         frame.render_widget(Paragraph::new(line).centered(), area);
     }
@@ -268,10 +269,7 @@ impl HomeFrame<'_> {
             }
             keys.push(("esc", "close"));
         } else {
-            keys.push(("enter", "run"));
-            if herd::pages(self.model.herd.len()) > 1 {
-                keys.push(("h/l", "armadillos"));
-            }
+            keys.extend([("enter", "run"), ("o", "options")]);
             keys.extend([("/", "commands"), ("?", "help"), ("ctrl+c", "quit")]);
         }
         let spans: Vec<_> = keys

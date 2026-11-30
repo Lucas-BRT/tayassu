@@ -86,8 +86,13 @@ pub struct Run {
     args: Vec<String>,
 }
 
-impl Execute for Run {
-    fn execute(self, app: &mut App, mut out: &mut dyn Write) -> Result<()> {
+impl Run {
+    /// What the command line asks for.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the target is unknown or the options do not go together.
+    pub(crate) fn request(self, app: &App) -> Result<RunRequest> {
         let chain = self.target.chain.clone();
         let model = self.target.model.clone();
         let policy = self.target.policy;
@@ -95,22 +100,26 @@ impl Execute for Run {
         if account.is_some() && (self.require_quota || self.no_failover) {
             bail!("`--require-quota` and `--no-failover` cannot be used with an explicit account");
         }
-        app.run_agent(
-            &RunRequest {
-                account,
-                provider,
-                chain,
-                model,
-                policy,
-                dry_run: self.dry,
-                require_quota: self.require_quota,
-                failover: !self.no_failover,
-                args: self.args,
-            },
-            &mut Unattended,
-            &mut out,
-        )?
-        .exit_process_if_failed();
+        Ok(RunRequest {
+            // A named account never fails over.
+            failover: account.is_none() && !self.no_failover,
+            account,
+            provider,
+            chain,
+            model,
+            policy,
+            dry_run: self.dry,
+            require_quota: self.require_quota,
+            args: self.args,
+        })
+    }
+}
+
+impl Execute for Run {
+    fn execute(self, app: &mut App, mut out: &mut dyn Write) -> Result<()> {
+        let request = self.request(app)?;
+        app.run_agent(&request, &mut Unattended, &mut out)?
+            .exit_process_if_failed();
         Ok(())
     }
 }

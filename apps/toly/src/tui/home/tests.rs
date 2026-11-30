@@ -545,3 +545,27 @@ fn escape_clears_and_only_control_c_quits() {
         HomeEffect::Quit
     );
 }
+
+#[test]
+fn o_opens_the_options_of_the_selected_run_line_and_is_a_letter_in_the_prompt() {
+    let model = two_accounts().model();
+    let mut home = HomeState::default();
+    assert_eq!(
+        press(&mut home, &model, KeyCode::Char('o')),
+        HomeEffect::Options(Some(AgentTarget::Provider(ProviderKind::Claude)))
+    );
+
+    // On a line that runs nothing, the options start on the recommendation.
+    press(&mut home, &model, KeyCode::Up);
+    assert_eq!(
+        press(&mut home, &model, KeyCode::Char('o')),
+        HomeEffect::Options(None)
+    );
+
+    press(&mut home, &model, KeyCode::Tab);
+    assert_eq!(
+        press(&mut home, &model, KeyCode::Char('o')),
+        HomeEffect::None
+    );
+    assert_eq!(home.query, "o");
+}

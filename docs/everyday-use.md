@@ -145,6 +145,7 @@ otherwise offers the fix.
 | --- | --- |
 | `j` / `k` or up / down | Choose a line. |
 | `Enter` | Do the chosen line. |
+| `o` | Run options. |
 | `h` / `l` or left / right | Turn the armadillos, with more than six accounts. |
 | `/` | Open the command list. `Tab` completes a command. |
 | Any other letter | Search accounts and actions. |
@@ -199,6 +200,26 @@ the command line.
 | `Esc` | Go back to the list. |
 
 ### Running from the dashboard
+
+`Enter` on a run line starts it with the defaults. `o`, with the focus on the
+list, opens the options first, on the agent of the selected line or on the
+recommended one:
+
+| Line | Choices |
+| --- | --- |
+| Agent | Providers with an enabled account. |
+| Target | Automatic routing, one account, or a fallback chain from `config.toml`. |
+| Model | The default bucket, or another one measured on those accounts. |
+| Policy | The default, shown with where it comes from, or one policy for this run. |
+| Arguments | Passed to the agent, quoted as in a shell. `Ctrl-U` clears the line. |
+| Failover, Quota | The same as leaving out `--no-failover` and adding `--require-quota`. |
+
+Lines that do not apply to the target say why. The screen shows the account that
+would run and the `toly run` command that asks for the same run. **Dry run** shows
+what `--dry-run` prints: the account and why, the skipped accounts, the
+executable, environment and arguments. It fetches, writes and launches nothing,
+so with required quota it uses the last recorded measurement.
+
 
 A short handoff screen names the agent and the account, unless animations are off.
 The agent then has the terminal exactly as with `toly run`, and `Ctrl-C` goes to

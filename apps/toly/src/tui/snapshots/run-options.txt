@@ -1,0 +1,24 @@
+╭ toly > Run ──────────────────────────────────────────────────────────────────╮
+│                                                                              │
+│   Agent        < claude >  codex                                             │
+│   Target       < automatic >                                                 │
+│   Model        < default >                                                   │
+│   Policy       < default >   most-quota (project)                            │
+│ > Arguments    [--resume_                                                 ]  │
+│   Failover     [x] try the next account on a rate limit                      │
+│   Quota        [ ] require measured quota, probing first                     │
+│                                                                              │
+│   WILL RUN     claude-work, 5h 72% left                                      │
+│                                                                              │
+│   SHELL        toly run claude -- --resume                                   │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│   Launch      Dry run      Cancel                                            │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│──────────────────────────────────────────────────────────────────────────────│
+│ tab next  left/right change  space toggle  enter confirm  esc back           │
+╰──────────────────────────────────────────────────────────────────────────────╯

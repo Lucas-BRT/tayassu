@@ -23,6 +23,8 @@ pub(super) enum HomeEffect {
     Quit,
     Probe,
     Accounts(Option<AccountId>),
+    /// Open the run options, on the agent of the selected line when it runs one.
+    Options(Option<AgentTarget>),
     /// Run an agent, which takes the terminal.
     Run(AgentTarget),
     /// Log an account in, which takes the terminal.
@@ -196,6 +198,13 @@ impl HomeState {
                 self.type_text(query);
             }
             KeyCode::Char('?') => self.help = true,
+            KeyCode::Char('o') => {
+                let selected = self.lines(model).get(self.selected).map(|e| &e.action);
+                return HomeEffect::Options(match selected {
+                    Some(Action::Run(target)) => Some(target.clone()),
+                    _ => None,
+                });
+            }
             KeyCode::Char(letter) if !letter.is_whitespace() => {
                 self.type_text(letter.to_string());
             }

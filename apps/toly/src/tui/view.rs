@@ -37,6 +37,55 @@ pub(super) fn render_backdrop(frame: &mut Frame<'_>, theme: &Theme) -> bool {
     false
 }
 
+/// Frames a screen, with its keys in the last row, and returns the area inside.
+pub(super) fn framed(
+    frame: &mut Frame<'_>,
+    title: &str,
+    keys: &[(&str, &str)],
+    theme: &Theme,
+) -> Rect {
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(theme.line())
+        .title(Span::styled(format!(" {title} "), theme.heading()));
+    let inner = block.inner(frame.area());
+    frame.render_widget(block, frame.area());
+    let footer: Vec<_> = keys
+        .iter()
+        .flat_map(|(key, action)| {
+            [
+                Span::styled(format!(" {key} "), theme.heading()),
+                Span::raw(format!("{action} ")),
+            ]
+        })
+        .collect();
+    let [body, rule, keys_row] = [
+        Rect::new(
+            inner.x,
+            inner.y,
+            inner.width,
+            inner.height.saturating_sub(2),
+        ),
+        Rect::new(inner.x, inner.bottom().saturating_sub(2), inner.width, 1),
+        Rect::new(inner.x, inner.bottom().saturating_sub(1), inner.width, 1),
+    ];
+    frame.render_widget(
+        Block::default()
+            .borders(Borders::TOP)
+            .border_style(theme.line()),
+        rule,
+    );
+    frame.render_widget(Paragraph::new(Line::from(footer)), keys_row);
+    body
+}
+
+/// Writes `line` `row` rows below the top of `area`, if that row is inside it.
+pub(super) fn put_line(frame: &mut Frame<'_>, area: Rect, row: u16, line: Line<'_>) {
+    let at = Rect::new(area.x, area.y.saturating_add(row), area.width, 1).intersection(area);
+    frame.render_widget(Paragraph::new(line), at);
+}
+
 /// Draws the help window listing `keys` over a screen.
 pub(super) fn render_keys(frame: &mut Frame<'_>, area: Rect, keys: &[(&str, &str)], theme: &Theme) {
     let lines: Vec<Line<'_>> = keys

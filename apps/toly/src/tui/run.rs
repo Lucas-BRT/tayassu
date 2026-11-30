@@ -6,11 +6,14 @@ use super::home::{HomeData, HomeEffect, HomeFrame, HomeModel, HomeState};
 use super::launch::flow::{Handoff, Look, run_session, take_back};
 use super::launch::view::SummaryFrame;
 use super::launch::{SessionEnd, SummaryAction, SummaryState};
+use super::options::view::{DryRunFrame, OptionsFrame, dry_run_rows};
+use super::options::{DryRunState, OptionsData, OptionsEffect, OptionsState};
 use super::probe::{PendingProbe, ProbeJob, sync_dashboard_state};
 use super::terminal::TerminalGuard;
 use super::theme::Theme;
 use super::view::{fits_minimum, render_backdrop};
 use crate::agents::{AgentRoute, AgentTarget};
+use crate::decision::RunPlan;
 use crate::observer::RunObserver;
 use crate::routing::RunRequest;
 use crate::spawn::AgentExit;
@@ -78,6 +81,13 @@ pub(crate) trait Host {
     /// Where the profile of `account` is.
     fn profile_of(&self, account: &AccountConfig) -> String;
 
+    /// What `request` would launch from `state`, without fetching or changing anything.
+    ///
+    /// # Errors
+    ///
+    /// Returns why it would launch nothing.
+    fn plan(&self, request: &RunRequest, state: &RuntimeState) -> Result<RunPlan>;
+
     /// Runs the agent `request` asks for, in the terminal as it is.
     ///
     /// # Errors
@@ -105,6 +115,10 @@ pub(crate) struct Surroundings<'a> {
     pub(crate) state_file: &'a Path,
     /// The line naming the project and its routing policy.
     pub(crate) project: String,
+    /// The policy a run uses when it names none, and where it comes from.
+    pub(crate) default_policy: String,
+    /// The names of the fallback chains.
+    pub(crate) chains: Vec<String>,
     /// A newer release known from the last update check.
     pub(crate) update: Option<String>,
 }
@@ -182,6 +196,8 @@ fn is_quit(code: KeyCode, modifiers: KeyModifiers) -> bool {
 enum Screen {
     Home,
     Accounts,
+    Options,
+    DryRun,
     Summary,
 }
 
@@ -201,9 +217,55 @@ enum Step {
 #[derive(Clone, Copy)]
 struct Shown<'a> {
     model: &'a HomeModel,
+    routes: &'a [AgentRoute],
     data: AccountsData<'a>,
     probed: Option<&'a HashSet<AccountId>>,
     profile: &'a dyn Fn(&AccountConfig) -> String,
+    surroundings: &'a Surroundings<'a>,
+    /// What the open options would launch.
+    preview: Option<&'a Preview>,
+}
+
+impl<'a> Shown<'a> {
+    fn options_data(&self) -> OptionsData<'a> {
+        OptionsData {
+            accounts: self.data.accounts,
+            statuses: self.data.statuses,
+            chains: &self.surroundings.chains,
+        }
+    }
+}
+
+/// The run the options ask for, and what it would launch.
+struct Preview {
+    request: Result<RunRequest, String>,
+    plan: Result<RunPlan, String>,
+}
+
+impl Preview {
+    fn new(options: &OptionsState, host: &impl Host, state: &RuntimeState) -> Self {
+        let request = options.request();
+        let plan = request.clone().and_then(|request| {
+            // A plan is a dry run: routing must not announce what it is not doing.
+            let asked = RunRequest {
+                dry_run: true,
+                ..request
+            };
+            host.plan(&asked, state)
+                .map_err(|error| format!("{error:#}"))
+        });
+        Self { request, plan }
+    }
+
+    /// The request to launch, or why it cannot be. A run that measures quota first may
+    /// find an account the recorded readings do not offer.
+    fn launchable(&self) -> Result<RunRequest, String> {
+        let request = self.request.clone()?;
+        match &self.plan {
+            Err(reason) if !request.require_quota => Err(reason.clone()),
+            _ => Ok(request),
+        }
+    }
 }
 
 /// The open screen and what each screen remembers.
@@ -214,6 +276,9 @@ struct Interface {
     status: String,
     home: HomeState,
     accounts: AccountsState,
+    /// The choices of the options screen, while it or the dry run is open.
+    options: Option<OptionsState>,
+    dry_run: DryRunState,
     mascot: Mascot,
     /// The last run, until the next one.
     ended: Option<Ended>,
@@ -224,18 +289,6 @@ struct Ended {
     end: SessionEnd,
     request: RunRequest,
     choice: SummaryState,
-}
-
-/// The account `request` is expected to run on, if the routes tell.
-fn expected_account(request: &RunRequest, routes: &[AgentRoute]) -> Option<AccountId> {
-    request.account.clone().or_else(|| {
-        let route = routes.iter().find(|route| {
-            let asked = route.target.request(false);
-            asked.provider == request.provider && asked.chain == request.chain
-        })?;
-        let selection = route.selection.as_ref().ok()?;
-        Some(selection.account.id.clone())
-    })
 }
 
 fn launch_of(target: &AgentTarget) -> Step {
@@ -250,6 +303,8 @@ impl Interface {
             status: String::new(),
             home: HomeState::default(),
             accounts: AccountsState::default(),
+            options: None,
+            dry_run: DryRunState::default(),
             mascot: Mascot::new(options.motion, options.theme.color_mode()),
             ended: None,
         }
@@ -260,7 +315,6 @@ impl Interface {
         &self,
         terminal: &mut Terminal<impl Backend>,
         shown: Shown<'_>,
-        project: &str,
         elapsed: Duration,
     ) -> Result<(Rect, Duration)> {
         let status = Some(self.status.as_str()).filter(|text| !text.is_empty());
@@ -269,7 +323,7 @@ impl Interface {
             model: shown.model,
             theme: &self.theme,
             mascot: self.mascot,
-            project,
+            project: &shown.surroundings.project,
             status,
             elapsed,
         };
@@ -291,6 +345,7 @@ impl Interface {
                     (Screen::Summary, Some(ended)) => {
                         self.summary(ended, shown, elapsed).render(frame);
                     }
+                    (Screen::Options | Screen::DryRun, _) => self.render_options(frame, shown),
                     (Screen::Home | Screen::Summary, _) => home.render(frame, frame.area()),
                 }
             })
@@ -302,6 +357,95 @@ impl Interface {
             .and_then(|_| home.next_change())
             .map_or(idle, |change| change.min(idle));
         Ok((area, wait))
+    }
+
+    fn render_options(&self, frame: &mut ratatui::Frame<'_>, shown: Shown<'_>) {
+        if self.screen == Screen::DryRun {
+            DryRunFrame {
+                theme: &self.theme,
+                rows: &self.dry_run.rows,
+                scroll: self.dry_run.scroll,
+                back: self.dry_run.back,
+            }
+            .render(frame);
+        } else if let (Some(state), Some(preview)) = (&self.options, shown.preview) {
+            OptionsFrame {
+                state,
+                data: shown.options_data(),
+                theme: &self.theme,
+                plan: &preview.plan,
+                default_policy: &shown.surroundings.default_policy,
+                now: shown.data.now,
+            }
+            .render(frame);
+        }
+    }
+
+    /// Opens the options on `asked`, or on the recommended agent.
+    fn open_options(&mut self, asked: Option<AgentTarget>, shown: Shown<'_>) {
+        let asked = asked.or_else(|| {
+            let route = shown.routes.first()?;
+            Some(route.target.clone())
+        });
+        match OptionsState::open(asked.as_ref(), shown.options_data()) {
+            Some(options) => {
+                self.options = Some(options);
+                self.screen = Screen::Options;
+            }
+            None => self.home.set_notice("No enabled account to run on yet."),
+        }
+    }
+
+    /// Launches what the options ask for, or says why they cannot.
+    fn launch_options(&mut self, preview: &Preview) -> Step {
+        let Some(options) = &mut self.options else {
+            return Step::Stay;
+        };
+        match preview.launchable() {
+            Ok(request) => Step::Launch(Box::new((options.asked(), request))),
+            Err(reason) => {
+                options.set_notice(reason);
+                self.screen = Screen::Options;
+                Step::Stay
+            }
+        }
+    }
+
+    fn on_options_key(&mut self, code: KeyCode, modifiers: KeyModifiers, shown: Shown<'_>) -> Step {
+        let (Some(options), Some(preview)) = (&mut self.options, shown.preview) else {
+            self.screen = Screen::Home;
+            return Step::Stay;
+        };
+        let on_dry_run = self.screen == Screen::DryRun;
+        let effect = if on_dry_run {
+            self.dry_run.handle_key(code, modifiers)
+        } else {
+            options.handle_key(code, modifiers, shown.options_data())
+        };
+        match effect {
+            OptionsEffect::None => Step::Stay,
+            OptionsEffect::Quit => Step::Quit,
+            OptionsEffect::Back => {
+                self.screen = if on_dry_run {
+                    Screen::Options
+                } else {
+                    Screen::Home
+                };
+                Step::Stay
+            }
+            OptionsEffect::Launch => self.launch_options(preview),
+            OptionsEffect::DryRun => {
+                match (&preview.request, &preview.plan) {
+                    (Ok(request), Ok(plan)) => {
+                        let rows = dry_run_rows(plan, request.require_quota);
+                        self.dry_run = DryRunState::new(rows);
+                        self.screen = Screen::DryRun;
+                    }
+                    (Err(reason), _) | (_, Err(reason)) => options.set_notice(reason.clone()),
+                }
+                Step::Stay
+            }
+        }
     }
 
     fn summary<'a>(
@@ -384,6 +528,10 @@ impl Interface {
                         Step::Stay
                     }
                     HomeEffect::Run(target) => launch_of(&target),
+                    HomeEffect::Options(asked) => {
+                        self.open_options(asked, shown);
+                        Step::Stay
+                    }
                     HomeEffect::Login(account) => Step::Login(account),
                 }
             }
@@ -410,6 +558,7 @@ impl Interface {
                 }
                 AccountsEffect::SetEnabled(account, enabled) => Step::SetEnabled(account, enabled),
             },
+            Screen::Options | Screen::DryRun => self.on_options_key(code, modifiers, shown),
             Screen::Summary => self.on_summary_key(code, modifiers),
         }
     }
@@ -474,7 +623,9 @@ impl Interface {
         };
         match self.screen {
             Screen::Accounts => self.accounts.set_notice(notice),
-            Screen::Home | Screen::Summary => self.home.set_notice(notice),
+            Screen::Home | Screen::Options | Screen::DryRun | Screen::Summary => {
+                self.home.set_notice(notice);
+            }
         }
     }
 
@@ -531,14 +682,21 @@ pub(crate) fn run(
         });
         interface.home.clamp(&model, elapsed);
         let profile = |account: &AccountConfig| host.profile_of(account);
+        let preview = interface
+            .options
+            .as_ref()
+            .filter(|_| matches!(interface.screen, Screen::Options | Screen::DryRun))
+            .map(|options| Preview::new(options, host, runtime_state));
         let shown = Shown {
+            surroundings,
+            routes: &routes,
+            preview: preview.as_ref(),
             model: &model,
             data,
             probed,
             profile: &profile,
         };
-        let (area, wait) =
-            interface.draw(&mut guard.terminal, shown, &surroundings.project, elapsed)?;
+        let (area, wait) = interface.draw(&mut guard.terminal, shown, elapsed)?;
 
         if !event::poll(wait).context("failed to poll terminal events")? {
             continue;
@@ -560,9 +718,19 @@ pub(crate) fn run(
             Step::Quit => break,
             Step::Launch(launch) => {
                 let (asked, request) = *launch;
+                // A run that measures quota first may choose another account than planned.
+                let planned = Some(&request)
+                    .filter(|request| !request.require_quota)
+                    .and_then(|request| {
+                        let asked = RunRequest {
+                            dry_run: true,
+                            ..request.clone()
+                        };
+                        host.plan(&asked, runtime_state).ok()
+                    });
                 let handoff = Handoff {
                     asked,
-                    account: expected_account(&request, &routes),
+                    account: planned.map(|plan| plan.decision.selection.account.id),
                     request,
                 };
                 interface.launch(&mut guard, host, &mut feed, runtime_state, handoff)?;
@@ -583,4 +751,26 @@ pub(crate) fn run(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_run_that_measures_quota_first_launches_without_a_plan() {
+        let preview = |require_quota| Preview {
+            request: Ok(RunRequest {
+                require_quota,
+                ..AgentTarget::Provider(toly_core::ProviderKind::Claude).request(false)
+            }),
+            plan: Err("no account has quota left".to_owned()),
+        };
+
+        assert_eq!(
+            preview(false).launchable(),
+            Err("no account has quota left".to_owned())
+        );
+        assert!(preview(true).launchable().is_ok());
+    }
 }

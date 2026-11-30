@@ -3,6 +3,7 @@
 mod accounts;
 mod home;
 mod launch;
+mod options;
 mod probe;
 mod quota;
 mod run;

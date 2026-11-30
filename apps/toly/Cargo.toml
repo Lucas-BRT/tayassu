@@ -16,6 +16,7 @@ flate2.workspace = true
 semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+shlex.workspace = true
 sha2.workspace = true
 tar.workspace = true
 clap.workspace = true

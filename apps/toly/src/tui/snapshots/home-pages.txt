@@ -8,7 +8,7 @@
 │▀▀▀ ▄▀▀     ██▄ ▀ ▀▀▀▄▀▀  ██  ▀▀▀▄▀▀  ██  ▀▀▀▄▀▀  ██  ▀▀▀▄▀▀  ██  ▀▀▀▄▀▀  ██  │
 │    claude-0       claude-1    claude-2    claude-3    claude-4    claude-5   │
 │     claude         claude      claude      claude      claude      claude    │
-│                              < 1-5 of 11 more >                              │
+│                            < 1-5 of 11 more, h/l >                           │
 │        ╭────────────────────────────────────────────────────────────╮        │
 │        │> type to search, / for commands                            │        │
 │        ╰────────────────────────────────────────────────────────────╯        │
@@ -20,5 +20,5 @@
 │                                                                              │
 │ ~/Projects/demo, main, policy most-quota (project)                           │
 │──────────────────────────────────────────────────────────────────────────────│
-│ up/down choose  enter run  h/l armadillos  / commands  ? help  ctrl+c quit   │
+│ up/down choose  enter run  o options  / commands  ? help  ctrl+c quit        │
 ╰──────────────────────────────────────────────────────────────────────────────╯

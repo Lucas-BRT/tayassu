@@ -20,5 +20,5 @@
 │                                                                              │
 │ ~/Projects/demo, main, policy most-quota (project)                           │
 │──────────────────────────────────────────────────────────────────────────────│
-│ up/down choose  enter run  / commands  ? help  ctrl+c quit                   │
+│ up/down choose  enter run  o options  / commands  ? help  ctrl+c quit        │
 ╰──────────────────────────────────────────────────────────────────────────────╯
