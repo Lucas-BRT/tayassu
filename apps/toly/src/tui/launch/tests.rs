@@ -9,6 +9,10 @@ use ratatui::backend::TestBackend;
 use toly_core::{AccountConfig, AccountStatus, ModelBucket, QuotaWindow, RemainingPercent};
 use toly_mascot::{ColorMode, Mascot, Motion};
 
+/// First screen row of the handoff sprite.
+const SPRITE_TOP: usize = 6;
+/// Fewer painted cells than this are a sliver, not an armadillo.
+const BALL_CELLS: usize = 20;
 /// Fixed instant, so that countdowns do not change between runs.
 const NOW: &str = "2026-01-15T12:00:00Z";
 /// Minutes until the limited account of the fixtures is available again.
@@ -286,4 +290,58 @@ fn the_summary_of_a_limit_nothing_could_take_over() {
             .to_owned(),
     ));
     assert_snapshot("run-summary-limit", &summary(&end, None, true));
+}
+
+/// Painted cells of the sprite's rows, as `(count, leftmost column)`.
+fn handoff_sprite(elapsed: Duration) -> (usize, Option<usize>) {
+    let account = id("claude-work");
+    let theme = Theme::default();
+    let mascot = Mascot::new(Motion::Full, ColorMode::TrueColor);
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("test terminal");
+    terminal
+        .draw(|frame| {
+            HandoffFrame {
+                theme: &theme,
+                mascot,
+                asked: "claude",
+                account: &account,
+                elapsed,
+            }
+            .render(frame);
+        })
+        .expect("draw");
+    let painted: Vec<usize> = terminal
+        .backend()
+        .buffer()
+        .content()
+        .chunks(80)
+        .skip(SPRITE_TOP)
+        .take(usize::from(toly_mascot::SPRITE_ROWS))
+        .flat_map(|row| {
+            row.iter()
+                .enumerate()
+                .skip(1)
+                .take(78)
+                .filter(|(_, cell)| cell.symbol() != " ")
+                .map(|(column, _)| column)
+        })
+        .collect();
+    (painted.len(), painted.into_iter().min())
+}
+
+#[test]
+fn the_armadillo_is_seen_rolling_away_for_the_whole_handoff() {
+    let moments: Vec<_> = (0..=flow::HANDOFF.as_millis())
+        .step_by(50)
+        .map(|millis| handoff_sprite(Duration::from_millis(u64::try_from(millis).expect("ms"))))
+        .collect();
+
+    for (cells, _) in &moments {
+        assert!(*cells >= BALL_CELLS, "{moments:?}");
+    }
+    let columns: Vec<_> = moments
+        .iter()
+        .map(|(_, column)| column.expect("seen"))
+        .collect();
+    assert!(columns.first() > columns.last(), "{columns:?}");
 }

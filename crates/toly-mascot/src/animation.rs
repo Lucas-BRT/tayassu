@@ -84,6 +84,15 @@ pub struct Moment {
 }
 
 impl Moment {
+    /// The ball `columns` into rolling away to the left, turning one notch per
+    /// half column. The host moves the drawing; the moment only turns it.
+    #[must_use]
+    pub fn rolling_left(columns: u16) -> Self {
+        let half_columns = u32::from(columns) * 2;
+        let notch = half_columns % u32::from(ROLL_FRAMES);
+        Self::resting(Pose::Roll(u8::try_from(notch).unwrap_or_default()))
+    }
+
     const fn resting(pose: Pose) -> Self {
         Self { pose, column: 0 }
     }

@@ -13,13 +13,16 @@ use ratatui::widgets::{Paragraph, Wrap};
 use std::time::Duration;
 use toly_core::{AccountConfig, AccountId, AccountStatus, ModelBucket};
 use toly_mascot::{
-    Armadillo, COMPANION_COLUMNS, Coat, MAIN_COLUMNS, Mascot, Posture, SPRITE_ROWS, SpriteSize,
+    Armadillo, COMPANION_COLUMNS, Coat, MAIN_COLUMNS, Mascot, Moment, Posture, SPRITE_ROWS,
+    SpriteSize,
 };
 
 /// Columns before the text of the summary.
 const MARGIN: u16 = 4;
 /// Width of the names of the summary's facts.
 const FACT_WIDTH: usize = 16;
+/// Time the ball takes to roll one column away during the handoff.
+const ROLL_AWAY_COLUMN: Duration = Duration::from_millis(25);
 /// Width of the countdown bar.
 const BAR_WIDTH: u16 = 30;
 
@@ -75,13 +78,21 @@ impl HandoffFrame<'_> {
     pub(in crate::tui) fn render(&self, frame: &mut Frame<'_>) {
         let body = framed(frame, "toly", &[], self.theme);
         let middle = body.x + body.width.saturating_sub(MAIN_COLUMNS) / 2;
-        sprite(
-            frame,
-            self.mascot,
-            (SpriteSize::Main, Posture::Rolling),
-            main_coat(),
-            (middle, body.y + 5),
-            self.elapsed,
+        let travelled = u16::try_from(self.elapsed.as_millis() / ROLL_AWAY_COLUMN.as_millis())
+            .unwrap_or(u16::MAX);
+        let area = Rect::new(
+            middle.saturating_sub(travelled).max(body.x),
+            body.y + 5,
+            MAIN_COLUMNS,
+            SPRITE_ROWS,
+        )
+        .intersection(frame.area());
+        let armadillo = Armadillo::new(SpriteSize::Main, Posture::Rolling);
+        frame.render_widget(
+            self.mascot
+                .widget(&armadillo, main_coat(), self.elapsed)
+                .showing(Moment::rolling_left(travelled)),
+            area,
         );
         let ink = self.theme.heading();
         centered(
