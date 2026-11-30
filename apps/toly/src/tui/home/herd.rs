@@ -19,8 +19,20 @@ const SCROLL_FRAME: Duration = Duration::from_millis(16);
 const GAP: u16 = 1;
 /// Columns one companion takes with the gap after it.
 const SLOT_COLUMNS: u16 = COMPANION_COLUMNS + GAP;
-/// Rows of the sprites, the account names and their states.
-pub(super) const HERD_ROWS: u16 = SPRITE_ROWS + 2;
+/// Rows of the names and alerts under the sprites.
+const CAPTION_ROWS: u16 = 2;
+/// The bar under the selected armadillo.
+const MARKER: &str = "\u{2580}";
+/// Rows of the sprites, their captions and the selection bar.
+pub(super) const HERD_ROWS: u16 = SPRITE_ROWS + CAPTION_ROWS + 1;
+
+/// The page `member` is on; `None` for the main armadillo, which is on every page.
+pub(super) const fn page_of(member: usize) -> Option<usize> {
+    match member.checked_sub(1) {
+        Some(companion) => Some(companion / PAGE_COMPANIONS),
+        None => None,
+    }
+}
 
 /// How many pages `members` armadillos need.
 pub(super) const fn pages(members: usize) -> usize {
@@ -92,6 +104,7 @@ impl Scroll {
 /// The armadillos of the accounts, placed for one frame.
 pub(super) struct Herd<'a> {
     pub(super) members: &'a [Member],
+    pub(super) selected: usize,
     pub(super) scroll: Scroll,
     pub(super) mascot: Mascot,
     pub(super) now: Duration,
@@ -153,8 +166,14 @@ impl Herd<'_> {
             .render(main_area, buffer);
         Self::caption(
             buffer,
-            Rect::new(left, area.y + SPRITE_ROWS, MAIN_COLUMNS, 2),
+            Rect::new(
+                left,
+                area.y + SPRITE_ROWS,
+                MAIN_COLUMNS,
+                HERD_ROWS - SPRITE_ROWS,
+            ),
             main,
+            self.selected == 0,
             theme,
         );
 
@@ -185,8 +204,14 @@ impl Herd<'_> {
                 .render(sprite, &mut strip);
             Self::caption(
                 &mut strip,
-                Rect::new(column, SPRITE_ROWS, COMPANION_COLUMNS, 2),
+                Rect::new(
+                    column,
+                    SPRITE_ROWS,
+                    COMPANION_COLUMNS,
+                    HERD_ROWS - SPRITE_ROWS,
+                ),
                 member,
+                self.selected == index + 1,
                 theme,
             );
         }
@@ -200,20 +225,27 @@ impl Herd<'_> {
         }
     }
 
-    /// The account name, then its state in words; a ready account shows its provider.
-    fn caption(buffer: &mut Buffer, area: Rect, member: &Member, theme: &Theme) {
-        let state = if member.state == toly_mascot::Posture::Open.label() {
-            member.provider.as_str()
+    /// The account name, what needs attention and, when selected, the bar under them.
+    fn caption(buffer: &mut Buffer, area: Rect, member: &Member, selected: bool, theme: &Theme) {
+        let width = usize::from(area.width);
+        let name = if selected {
+            theme.selected()
         } else {
-            member.state
+            theme.ink()
         };
-        let lines: [(&str, Style); 2] = [(member.id.as_str(), theme.ink()), (state, theme.muted())];
+        let lines: [(&str, Style); 2] = [
+            (member.id.as_str(), name),
+            (member.alert().unwrap_or_default(), theme.warn()),
+        ];
         for (row, (text, style)) in (area.y..area.bottom()).zip(lines) {
-            let width = usize::from(area.width);
             let shown: String = text.chars().take(width).collect();
             let pad =
                 u16::try_from(width.saturating_sub(shown.chars().count()) / 2).unwrap_or_default();
             buffer.set_stringn(area.x + pad, row, shown, width, style);
+        }
+        if selected && area.height > CAPTION_ROWS {
+            let bar = MARKER.repeat(width);
+            buffer.set_stringn(area.x, area.y + CAPTION_ROWS, bar, width, theme.accent());
         }
     }
 }

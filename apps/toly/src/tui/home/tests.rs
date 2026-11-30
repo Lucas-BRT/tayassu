@@ -400,14 +400,25 @@ fn postures_follow_the_account_and_the_probe() {
     );
 }
 
+/// Presses `code` that many times.
+fn press_times(home: &mut HomeState, model: &HomeModel, code: KeyCode, times: usize) {
+    for _ in 0..times {
+        press(home, model, code);
+        home.clamp(model, Duration::ZERO);
+    }
+}
+
 #[test]
-fn companions_turn_in_pages_that_scroll_and_can_be_interrupted() {
+fn the_page_follows_the_selection_and_scrolls_when_it_leaves() {
     let model = many_accounts(12).model();
     let mut home = HomeState::default();
     assert_snapshot("home-pages", &screen(&home, &model));
 
+    // The five companions of the first page are reached without turning.
+    press_times(&mut home, &model, KeyCode::Char('l'), 5);
+    assert_eq!((home.member(&model), home.scroll.page()), (5, 0));
     press(&mut home, &model, KeyCode::Char('l'));
-    assert_eq!(home.scroll.page(), 1);
+    assert_eq!((home.member(&model), home.scroll.page()), (6, 1));
     let start = home.scroll.offset(Duration::ZERO);
     let middle = home.scroll.offset(SCROLL / 2);
     let end = home.scroll.offset(SCROLL);
@@ -417,39 +428,136 @@ fn companions_turn_in_pages_that_scroll_and_can_be_interrupted() {
     assert!(home.scroll.next_frame(SCROLL / 2).is_some());
     assert_eq!(home.scroll.next_frame(SCROLL), None);
 
-    // A turn in the middle of a scroll starts from where it had got to.
+    // Going back in the middle of a scroll starts from where it had got to.
     home.handle_key(KeyCode::Left, KeyModifiers::NONE, &model, SCROLL / 2, true);
     assert_eq!(home.scroll.offset(SCROLL / 2), middle);
     assert_eq!(home.scroll.offset(SCROLL * 2), 0);
 
-    // The last page is the end of the row.
-    for _ in 0..4 {
-        press(&mut home, &model, KeyCode::Right);
-    }
-    assert_eq!(home.scroll.page(), 2);
+    // The last account is the end of the row.
+    press_times(&mut home, &model, KeyCode::Right, 20);
+    assert_eq!((home.member(&model), home.scroll.page()), (11, 2));
+    // Drawn once the scroll is over.
+    let mut still = HomeState {
+        account: home.account.clone(),
+        ..HomeState::default()
+    };
+    still.clamp(&model, Duration::ZERO);
+    assert_snapshot("home-selected", &screen(&still, &model));
 }
 
 #[test]
 fn reduced_motion_turns_the_page_at_once() {
     let model = many_accounts(7).model();
     let mut home = HomeState::default();
-    home.handle_key(
-        KeyCode::Right,
-        KeyModifiers::NONE,
-        &model,
-        Duration::ZERO,
-        false,
-    );
+    for _ in 0..6 {
+        home.handle_key(
+            KeyCode::Right,
+            KeyModifiers::NONE,
+            &model,
+            Duration::ZERO,
+            false,
+        );
+    }
     assert_eq!(home.scroll.next_frame(Duration::ZERO), None);
     assert_ne!(home.scroll.offset(Duration::ZERO), 0);
 }
 
 #[test]
-fn losing_accounts_brings_the_page_back_into_range() {
+fn losing_accounts_brings_the_selection_and_the_page_back() {
     let mut home = HomeState::default();
-    press(&mut home, &many_accounts(7).model(), KeyCode::Right);
-    home.clamp(&many_accounts(2).model(), Duration::ZERO);
-    assert_eq!(home.scroll.page(), 0);
+    press_times(&mut home, &many_accounts(7).model(), KeyCode::Right, 6);
+    let fewer = many_accounts(2).model();
+    home.clamp(&fewer, Duration::ZERO);
+    assert_eq!((home.member(&fewer), home.scroll.page()), (0, 0));
+}
+
+#[test]
+fn the_selection_starts_on_the_recommendation_and_follows_it() {
+    let mut world = two_accounts();
+    let mut home = HomeState::default();
+    assert_eq!(home.member(&world.model()), 0);
+
+    // The recommendation moves while nothing was chosen.
+    world.routes.reverse();
+    assert_eq!(home.member(&world.model()), 1);
+
+    // Moving away holds the account; coming back follows again.
+    let model = world.model();
+    press(&mut home, &model, KeyCode::Left);
+    assert_eq!(home.account, Some(model.herd[0].id.clone()));
+    press(&mut home, &model, KeyCode::Right);
+    assert_eq!(home.account, None);
+}
+
+#[test]
+fn on_the_recommended_account_enter_still_routes_automatically() {
+    let model = two_accounts().model();
+    let mut home = HomeState::default();
+    press(&mut home, &model, KeyCode::Right);
+    press(&mut home, &model, KeyCode::Left);
+
+    assert_eq!(
+        press(&mut home, &model, KeyCode::Enter),
+        HomeEffect::Run(AgentTarget::Provider(ProviderKind::Claude))
+    );
+}
+
+#[test]
+fn on_another_account_the_lines_and_the_options_are_about_it() {
+    let model = two_accounts().model();
+    let mut home = HomeState::default();
+    press(&mut home, &model, KeyCode::Right);
+    let codex: toly_core::AccountId = "codex-main".parse().expect("id");
+
+    let lines: Vec<_> = home.lines(&model).iter().map(|e| e.label.clone()).collect();
+    assert_eq!(
+        lines,
+        [
+            "Run codex on codex-main",
+            "Account details",
+            "Run options",
+            "Probe quotas",
+            "Accounts"
+        ]
+    );
+    assert_eq!(
+        press(&mut home, &model, KeyCode::Char('o')),
+        HomeEffect::Options(OptionsStart::Account(codex.clone()))
+    );
+    assert_eq!(
+        press(&mut home, &model, KeyCode::Enter),
+        HomeEffect::RunOn(codex)
+    );
+
+    // Running keeps the selection; escape goes back to the recommendation.
+    assert_eq!(home.member(&model), 1);
+    press(&mut home, &model, KeyCode::Esc);
+    assert_eq!(home.member(&model), 0);
+}
+
+#[test]
+fn a_logged_out_account_offers_the_login_and_a_cooling_one_says_when_it_is_back() {
+    let world = World::default()
+        .account("claude-work", ProviderKind::Claude)
+        .quota(PLENTY)
+        .account("codex-main", ProviderKind::Codex)
+        .logged_out()
+        .account("agy-lab", ProviderKind::Agy)
+        .cooling()
+        .route(ProviderKind::Claude, Some("claude-work"));
+    let model = world.model();
+
+    assert_eq!(model.herd[1].alert(), Some("needs login"));
+    assert_eq!(model.herd[1].detail, "codex-main | codex | needs login");
+    assert_eq!(
+        model.herd[1].actions[0].action,
+        Action::Login("codex-main".parse().expect("id"))
+    );
+    assert_eq!(
+        model.herd[2].detail,
+        "agy-lab | agy | cooldown | back in 1h00m"
+    );
+    assert_eq!(model.herd[0].alert(), None);
 }
 
 #[test]
@@ -552,14 +660,16 @@ fn o_opens_the_options_of_the_selected_run_line_and_is_a_letter_in_the_prompt() 
     let mut home = HomeState::default();
     assert_eq!(
         press(&mut home, &model, KeyCode::Char('o')),
-        HomeEffect::Options(Some(AgentTarget::Provider(ProviderKind::Claude)))
+        HomeEffect::Options(OptionsStart::Agent(AgentTarget::Provider(
+            ProviderKind::Claude
+        )))
     );
 
     // On a line that runs nothing, the options start on the recommendation.
     press(&mut home, &model, KeyCode::Up);
     assert_eq!(
         press(&mut home, &model, KeyCode::Char('o')),
-        HomeEffect::Options(None)
+        HomeEffect::Options(OptionsStart::Recommended)
     );
 
     press(&mut home, &model, KeyCode::Tab);

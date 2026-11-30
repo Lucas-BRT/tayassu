@@ -126,9 +126,20 @@ it is reached from there.
 ### Home
 
 Each enabled account is one armadillo. The first account you connected is the main
-one and always stays; the others show five at a time. Its posture and the words
-under it give the state: open is ready, a ball is cooling down or out of quota,
-peeking needs a login, trotting is being probed.
+one and always stays; the others show five at a time. Its posture gives the
+state: open is ready, a ball is cooling down or out of quota, peeking needs a
+login, trotting is being probed. Under it are the account's name and, only when
+it needs attention, the state in words.
+
+`h` / `l` or left / right select an armadillo, marked by a bar under it, and the
+page follows. The line below shows its name, provider, state and quota; `<` and
+`>` beside it mean there are more pages.
+
+- **The selection starts on the recommended account** and follows it. There the
+  suggestions are the general ones described below.
+- **On any other account** the lines are about it: run its agent on that account,
+  which never fails over, or log it in; then its details, the run options aimed
+  at it, probe and accounts. `Esc` goes back to the recommendation.
 
 The balloon names one problem at a time: a login, then a failed probe, then quota
 running out, then a newer release. Under the prompt are up to four suggestions.
@@ -149,12 +160,12 @@ otherwise offers the fix.
 | --- | --- |
 | `j` / `k` or up / down | Choose a line. |
 | `Enter` | Do the chosen line. |
-| `o` | Run options. |
-| `h` / `l` or left / right | Turn the armadillos, with more than six accounts. |
+| `o` | Run options, on the selected account when it is not the recommended one. |
+| `h` / `l` or left / right | Select an account. |
 | `/` | Open the command list. `Tab` completes a command. |
 | Any other letter | Search accounts and actions. |
 | `Tab` | Move to the prompt, to search for text starting with `h`, `j`, `k` or `l`. |
-| `Esc` | Clear the prompt or a message. |
+| `Esc` | Clear the prompt or a message, and go back to the recommended account. |
 | `?` | Show or close the list of keys. |
 | `Ctrl-C` | Quit. `/quit` does too. |
 

@@ -9,7 +9,7 @@ mod view;
 use crate::agents::AgentTarget;
 use crossterm::event::{KeyCode, KeyModifiers};
 use herd::Scroll;
-use model::{Action, Entry, PALETTE_PREFIX};
+use model::{Action, Entry, Member, PALETTE_PREFIX};
 use std::time::Duration;
 use toly_core::AccountId;
 
@@ -23,12 +23,23 @@ pub(super) enum HomeEffect {
     Quit,
     Probe,
     Accounts(Option<AccountId>),
-    /// Open the run options, on the agent of the selected line when it runs one.
-    Options(Option<AgentTarget>),
+    /// Open the run options.
+    Options(OptionsStart),
     /// Run an agent, which takes the terminal.
     Run(AgentTarget),
+    /// Run one account's agent on that account.
+    RunOn(AccountId),
     /// Log an account in, which takes the terminal.
     Login(AccountId),
+}
+
+/// What the run options start on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum OptionsStart {
+    /// The recommended agent.
+    Recommended,
+    Agent(AgentTarget),
+    Account(AccountId),
 }
 
 /// What the user has typed and selected on the home.
@@ -38,6 +49,8 @@ pub(super) struct HomeState {
     /// The prompt has the focus, so every letter is typed into it.
     typing: bool,
     selected: usize,
+    /// The account moved to; `None` follows the recommendation.
+    account: Option<AccountId>,
     /// Answer to the last choice, shown above the project line.
     notice: Option<String>,
     scroll: Scroll,
@@ -47,9 +60,58 @@ pub(super) struct HomeState {
 impl HomeState {
     fn lines<'a>(&self, model: &'a HomeModel) -> Vec<&'a Entry> {
         if self.typing {
-            model.search(&self.query)
+            return model.search(&self.query);
+        }
+        let other = self.other_account(model);
+        other
+            .map_or(&model.suggestions, |member| &member.actions)
+            .iter()
+            .collect()
+    }
+
+    /// Where the selected armadillo is in the herd.
+    pub(super) fn member(&self, model: &HomeModel) -> usize {
+        self.account
+            .as_ref()
+            .and_then(|id| model.herd.iter().position(|member| &member.id == id))
+            .unwrap_or(model.recommended)
+    }
+
+    /// The selected account, when it is not the recommended one.
+    fn other_account<'a>(&self, model: &'a HomeModel) -> Option<&'a Member> {
+        let selected = self.member(model);
+        model
+            .herd
+            .get(selected)
+            .filter(|_| selected != model.recommended)
+    }
+
+    /// Selects the armadillo beside the selected one, turning to its page.
+    fn move_account(&mut self, forward: bool, model: &HomeModel, now: Duration, animate: bool) {
+        let current = self.member(model);
+        let next = if forward {
+            (current + 1).min(model.herd.len().saturating_sub(1))
         } else {
-            model.suggestions.iter().collect()
+            current.saturating_sub(1)
+        };
+        if next == current {
+            return;
+        }
+        // On the recommendation the selection follows it again.
+        self.account = model
+            .herd
+            .get(next)
+            .filter(|_| next != model.recommended)
+            .map(|member| member.id.clone());
+        self.selected = 0;
+        self.notice = None;
+        self.show_member(next, now, animate);
+    }
+
+    /// Turns to the page of `member`; the main armadillo is on every page.
+    fn show_member(&mut self, member: usize, now: Duration, animate: bool) {
+        if let Some(page) = herd::page_of(member) {
+            self.scroll.turn_to(page, now, animate);
         }
     }
 
@@ -65,6 +127,8 @@ impl HomeState {
         if self.scroll.page() > last {
             self.scroll.turn_to(last, now, false);
         }
+        // The selection may have moved by itself, with the recommendation.
+        self.show_member(self.member(model), now, false);
     }
 
     fn move_selection(&mut self, forward: bool, model: &HomeModel) {
@@ -73,17 +137,6 @@ impl HomeState {
             let step = if forward { 1 } else { count - 1 };
             self.selected = (self.selected + step) % count;
         }
-    }
-
-    fn turn_page(&mut self, forward: bool, model: &HomeModel, now: Duration, animate: bool) {
-        let last = herd::pages(model.herd.len()) - 1;
-        let page = self.scroll.page();
-        let next = if forward {
-            (page + 1).min(last)
-        } else {
-            page.saturating_sub(1)
-        };
-        self.scroll.turn_to(next, now, animate);
     }
 
     fn type_text(&mut self, query: String) {
@@ -123,13 +176,15 @@ impl HomeState {
             Action::Probe => HomeEffect::Probe,
             Action::Accounts(id) => HomeEffect::Accounts(id),
             Action::Run(target) => HomeEffect::Run(target),
+            Action::RunOn(id) => HomeEffect::RunOn(id),
+            Action::Options(id) => HomeEffect::Options(OptionsStart::Account(id)),
             Action::Login(id) => HomeEffect::Login(id),
         };
         self.close_prompt();
         effect
     }
 
-    /// Handles one key at `now`. With the focus on the list, `j k` choose, `h l` turn
+    /// Handles one key at `now`. With the focus on the list, `j k` choose, `h l` select an account;
     /// the armadillos and any other letter starts a search; `tab` focuses the prompt.
     pub(super) fn handle_key(
         &mut self,
@@ -172,9 +227,15 @@ impl HomeState {
                     return self.activate(action);
                 }
             }
-            KeyCode::Esc => self.close_prompt(),
-            KeyCode::Right if !self.typing => self.turn_page(true, model, now, animate),
-            KeyCode::Left if !self.typing => self.turn_page(false, model, now, animate),
+            KeyCode::Esc => {
+                if !self.typing {
+                    self.account = None;
+                }
+                self.close_prompt();
+                self.show_member(self.member(model), now, animate);
+            }
+            KeyCode::Right if !self.typing => self.move_account(true, model, now, animate),
+            KeyCode::Left if !self.typing => self.move_account(false, model, now, animate),
             KeyCode::Tab if !self.typing => self.type_text(String::new()),
             // In the palette, tab completes the selected command.
             KeyCode::Tab if self.query.starts_with(PALETTE_PREFIX) => {
@@ -199,10 +260,13 @@ impl HomeState {
             }
             KeyCode::Char('?') => self.help = true,
             KeyCode::Char('o') => {
+                if let Some(member) = self.other_account(model) {
+                    return HomeEffect::Options(OptionsStart::Account(member.id.clone()));
+                }
                 let selected = self.lines(model).get(self.selected).map(|e| &e.action);
                 return HomeEffect::Options(match selected {
-                    Some(Action::Run(target)) => Some(target.clone()),
-                    _ => None,
+                    Some(Action::Run(target)) => OptionsStart::Agent(target.clone()),
+                    _ => OptionsStart::Recommended,
                 });
             }
             KeyCode::Char(letter) if !letter.is_whitespace() => {
