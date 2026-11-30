@@ -1,6 +1,8 @@
 # Command reference
 
-`toly [COMMAND]`. Without a command it runs `ls`. Every command accepts
+`toly [COMMAND]`. **Unreleased:** without a command it runs `dash` in an
+interactive terminal and `ls` otherwise; tayassu 0.6.1 always ran `ls`. Every
+command accepts
 `-h`/`--help`; `-V`/`--version` prints the version. **Unreleased** marks
 behaviour that tayassu 0.6.1 did not have.
 
@@ -37,7 +39,8 @@ Reads saved data only. See
 
 ## dash
 
-`toly dash` (alias `dashboard`). **Unreleased:** it opens on a home that can run
+`toly dash` (alias `dashboard`), or just `toly` in an interactive terminal.
+**Unreleased:** it opens on a home that can run
 an agent or log an account in. Screens and keys are described in
 [everyday use](everyday-use.md#use-the-dashboard).
 

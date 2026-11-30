@@ -113,8 +113,12 @@ account failures.
 ## Use the dashboard
 
 ```bash
-toly dash
+toly            # or toly dash
 ```
+
+**Unreleased:** without a command, `toly` opens the dashboard when standard input
+and output are a terminal (and `TERM` is not `dumb`). In a pipe or a script it
+lists the accounts, as `toly ls` does.
 
 **Unreleased:** it opens on the [home](#home). The account table described after
 it is reached from there.
