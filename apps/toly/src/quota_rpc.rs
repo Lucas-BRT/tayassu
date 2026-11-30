@@ -4,7 +4,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
-use toly_core::ProviderKind;
+use toly_providers::QuotaServer;
 
 /// Maximum time for the entire quota exchange.
 const DEADLINE: Duration = Duration::from_secs(10);
@@ -15,8 +15,8 @@ const MAX_HEADER_LINES: usize = 16;
 const INITIALIZE_ID: u64 = 1;
 const QUOTA_ID: u64 = 2;
 
-pub(crate) fn read_quota(mut command: Command, provider: ProviderKind) -> Result<Value> {
-    let framed = provider == ProviderKind::Copilot;
+pub(crate) fn read_quota(mut command: Command, server: QuotaServer) -> Result<Value> {
+    let framed = server == QuotaServer::CopilotServer;
     if framed {
         command.args(["--server", "--stdio"]);
     } else {

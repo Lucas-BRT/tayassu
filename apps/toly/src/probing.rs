@@ -13,8 +13,10 @@ use std::process::{Command as ProcessCommand, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
-use toly_core::{AccountConfig, AccountId, AccountStatus, ModelBucket, ProbeFailure, ProviderKind};
-use toly_providers::{AdapterRegistry, ProbeOutput, ProviderError};
+use toly_core::{AccountConfig, AccountId, AccountStatus, ModelBucket, ProbeFailure};
+use toly_providers::{
+    AdapterRegistry, ProbeOutput, ProviderError, QuotaServer, QuotaSource, StructuredReading,
+};
 use toly_store::{RuntimeState, XdgPaths};
 use tracing::warn;
 
@@ -472,66 +474,58 @@ pub(crate) fn run_single_probe(
     paths: &XdgPaths,
     now: DateTime<Utc>,
 ) -> Result<ProbeOutput> {
-    let copilot_mutex =
-        (account.provider == ProviderKind::Copilot).then(|| copilot_probe_mutex(&account.id));
-    let _copilot_lock = copilot_mutex.as_ref().map(|mutex| {
+    let adapter = AdapterRegistry.adapter_for(account.provider);
+    let source = adapter.quota_source();
+    let mutex = source
+        .is_some_and(QuotaSource::probes_one_at_a_time)
+        .then(|| copilot_probe_mutex(&account.id));
+    let _lock = mutex.as_ref().map(|mutex| {
         mutex
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     });
 
-    let adapter = AdapterRegistry.adapter_for(account.provider);
     let env_profile = crate::spawn::prepare_profile(account, paths)?;
 
     let executable = account_executable(account, &paths.home_dir);
-    if account.provider == ProviderKind::Opencode {
-        match opencode_usage::probe(
-            account,
-            &executable,
-            &env_profile,
-            configured_accounts,
-            paths,
-        ) {
-            Ok(probe) if !probe.windows.is_empty() || !probe.model_buckets.is_empty() => {
-                return Ok(probe);
-            }
-            Ok(_) => {}
-            Err(error) => {
-                tracing::debug!(account = %account.id, %error, "structured OpenCode probe unavailable");
-            }
+    let Some(source) = source else {
+        return Err(ProviderError::ProbeNotImplemented {
+            provider: account.provider,
         }
-    }
-    if matches!(
-        account.provider,
-        ProviderKind::Codex | ProviderKind::Copilot
-    ) {
-        let mut command = ProcessCommand::new(&executable);
-        env_profile.apply_to_command(&mut command);
-        match quota_rpc::read_quota(command, account.provider) {
-            Ok(snapshot) => {
-                let mut probe = toly_providers::parse_quota_snapshot(account.provider, &snapshot)?;
-                if probe.windows.is_empty() {
-                    probe.windows.push(toly_core::QuotaWindow {
-                        window_name: "auth".to_owned(),
-                        bucket: ModelBucket::default_bucket(),
-                        remaining: None,
-                        resets_at: None,
-                    });
+        .into());
+    };
+    match source.structured_reading() {
+        Some(StructuredReading::ModelCatalog) => {
+            match opencode_usage::probe(
+                account,
+                &executable,
+                &env_profile,
+                configured_accounts,
+                paths,
+            ) {
+                Ok(probe) if !probe.windows.is_empty() || !probe.model_buckets.is_empty() => {
+                    return Ok(probe);
                 }
-                return Ok(probe);
-            }
-            Err(error) => {
-                tracing::debug!(account = %account.id, %error, "quota RPC unavailable; checking authentication");
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::debug!(account = %account.id, %error, "structured OpenCode probe unavailable");
+                }
             }
         }
+        Some(StructuredReading::QuotaServer(server)) => {
+            if let Some(probe) = server_reading(account, &executable, &env_profile, server)? {
+                return Ok(probe);
+            }
+        }
+        None => {}
     }
 
-    if let Some(local_result) = adapter.probe_local(account, &env_profile, now) {
+    if let Some(local_result) = source.probe_local(account, &env_profile, now) {
         return local_result.map_err(Into::into);
     }
 
-    let Some(spec) = adapter.probe_command() else {
-        return adapter
+    let Some(spec) = source.probe_command() else {
+        return source
             .parse_usage_output(account, "", now)
             .map_err(Into::into);
     };
@@ -543,8 +537,8 @@ pub(crate) fn run_single_probe(
         combined.push_str(&String::from_utf8_lossy(&output.stderr));
     }
 
-    let parsed = adapter.parse_usage_output(account, &combined, now);
-    let reported_auth_failure = account.provider != ProviderKind::Opencode
+    let parsed = source.parse_usage_output(account, &combined, now);
+    let reported_auth_failure = source.failed_status_may_ask_for_login()
         && matches!(parsed, Err(ProviderError::AuthenticationRequired { .. }));
     if !output.status.success() && !reported_auth_failure {
         bail!(
@@ -554,7 +548,7 @@ pub(crate) fn run_single_probe(
         );
     }
     let mut parsed = parsed?;
-    if account.provider == ProviderKind::Claude {
+    if source.reads_usage_screen() {
         match claude_usage::probe(&executable, &env_profile, now) {
             Ok(windows) => parsed.windows.extend(windows),
             Err(error) => {
@@ -563,6 +557,35 @@ pub(crate) fn run_single_probe(
         }
     }
     Ok(parsed)
+}
+
+/// The reading of a CLI's quota server; `None` when the server cannot answer, so that the
+/// status command is tried.
+fn server_reading(
+    account: &AccountConfig,
+    executable: &Path,
+    env_profile: &toly_providers::ProfileEnvironment,
+    server: QuotaServer,
+) -> Result<Option<ProbeOutput>> {
+    let mut command = ProcessCommand::new(executable);
+    env_profile.apply_to_command(&mut command);
+    let snapshot = match quota_rpc::read_quota(command, server) {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            tracing::debug!(account = %account.id, %error, "quota RPC unavailable; checking authentication");
+            return Ok(None);
+        }
+    };
+    let mut probe = toly_providers::parse_quota_snapshot(account.provider, &snapshot)?;
+    if probe.windows.is_empty() {
+        probe.windows.push(toly_core::QuotaWindow {
+            window_name: "auth".to_owned(),
+            bucket: ModelBucket::default_bucket(),
+            remaining: None,
+            resets_at: None,
+        });
+    }
+    Ok(Some(probe))
 }
 
 fn probe_process(
@@ -599,6 +622,7 @@ mod tests {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, Ordering};
     use tempfile::TempDir;
+    use toly_core::ProviderKind;
     use toly_core::{CooldownEntry, QuotaWindow, RemainingPercent};
 
     /// Upper bound on a gated fake probe, so a regression fails instead of hanging.

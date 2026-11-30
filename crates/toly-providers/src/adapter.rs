@@ -2,7 +2,10 @@ use crate::error::ProviderError;
 use crate::isolation::{
     DEFAULT_SHARED_HOME_LINKS, IsolationStrategy, JsonKeyMerge, ProfileEnvironment, SharedLink,
 };
-use crate::provider::{AuthFlow, CredentialTransfer, HostToken, LaunchRules, Provider};
+use crate::provider::{
+    AuthFlow, CredentialTransfer, HostToken, LaunchRules, Provider, QuotaServer, QuotaSource,
+    StructuredReading,
+};
 use chrono::{DateTime, Local, NaiveDateTime, TimeDelta, Utc};
 use serde::Deserialize;
 use std::collections::BTreeSet;
@@ -836,21 +839,6 @@ pub trait ProviderAdapter: Provider {
             .map(|args| args.iter().map(|arg| (*arg).to_owned()).collect())
     }
 
-    /// Non-interactive probe command specification, if supported by this provider.
-    fn probe_command(&self) -> Option<ProbeCommand> {
-        None
-    }
-
-    /// Optional local profile probe for providers without a non-interactive status subcommand.
-    fn probe_local(
-        &self,
-        _account: &AccountConfig,
-        _env: &ProfileEnvironment,
-        _now: DateTime<Utc>,
-    ) -> Option<Result<ProbeOutput, ProviderError>> {
-        None
-    }
-
     /// Ambient host environment variables removed before launching this provider's CLI.
     fn stripped_env_vars(&self) -> &'static [&'static str] {
         self.spec().stripped_env_vars
@@ -913,22 +901,6 @@ pub trait ProviderAdapter: Provider {
                 .with_env(self.extra_env_vars().iter().copied())
                 .with_removed_env(self.stripped_env_vars_for(account)),
         )
-    }
-
-    /// Parses raw usage or auth status output into quota windows and cooldowns.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ProviderError::ProbeNotImplemented`] until the provider parser is wired.
-    fn parse_usage_output(
-        &self,
-        _account: &AccountConfig,
-        _raw_output: &str,
-        _now: DateTime<Utc>,
-    ) -> Result<ProbeOutput, ProviderError> {
-        Err(ProviderError::ProbeNotImplemented {
-            provider: self.kind(),
-        })
     }
 
     /// Passively inspects CLI output for rate-limit signals and builds a cooldown entry.
@@ -1046,6 +1018,10 @@ impl Provider for AgyAdapter {
         AGY_SPEC.kind
     }
 
+    fn quota_source(&self) -> Option<&dyn QuotaSource> {
+        Some(self)
+    }
+
     fn auth_flow(&self) -> Option<&dyn AuthFlow> {
         Some(self)
     }
@@ -1083,7 +1059,9 @@ impl ProviderAdapter for AgyAdapter {
     fn extra_env_vars(&self) -> &'static [(&'static str, &'static str)] {
         AGY_EXTRA_ENV_VARS
     }
+}
 
+impl QuotaSource for AgyAdapter {
     fn probe_command(&self) -> Option<ProbeCommand> {
         Some(ProbeCommand {
             args: vec![
@@ -1203,6 +1181,10 @@ impl Provider for ClaudeAdapter {
         CLAUDE_SPEC.kind
     }
 
+    fn quota_source(&self) -> Option<&dyn QuotaSource> {
+        Some(self)
+    }
+
     fn launch_rules(&self) -> Option<&dyn LaunchRules> {
         Some(self)
     }
@@ -1219,6 +1201,12 @@ impl LaunchRules for ClaudeAdapter {
 impl ProviderAdapter for ClaudeAdapter {
     fn spec(&self) -> &'static ProviderSpec {
         &CLAUDE_SPEC
+    }
+}
+
+impl QuotaSource for ClaudeAdapter {
+    fn reads_usage_screen(&self) -> bool {
+        true
     }
 
     fn probe_command(&self) -> Option<ProbeCommand> {
@@ -1283,6 +1271,10 @@ impl Provider for CodexAdapter {
         CODEX_SPEC.kind
     }
 
+    fn quota_source(&self) -> Option<&dyn QuotaSource> {
+        Some(self)
+    }
+
     fn launch_rules(&self) -> Option<&dyn LaunchRules> {
         Some(self)
     }
@@ -1304,6 +1296,12 @@ impl LaunchRules for CodexAdapter {
 impl ProviderAdapter for CodexAdapter {
     fn spec(&self) -> &'static ProviderSpec {
         &CODEX_SPEC
+    }
+}
+
+impl QuotaSource for CodexAdapter {
+    fn structured_reading(&self) -> Option<StructuredReading> {
+        Some(StructuredReading::QuotaServer(QuotaServer::CodexAppServer))
     }
 
     fn probe_command(&self) -> Option<ProbeCommand> {
@@ -1357,11 +1355,25 @@ impl Provider for CopilotAdapter {
     fn kind(&self) -> ProviderKind {
         COPILOT_SPEC.kind
     }
+
+    fn quota_source(&self) -> Option<&dyn QuotaSource> {
+        Some(self)
+    }
 }
 
 impl ProviderAdapter for CopilotAdapter {
     fn spec(&self) -> &'static ProviderSpec {
         &COPILOT_SPEC
+    }
+}
+
+impl QuotaSource for CopilotAdapter {
+    fn structured_reading(&self) -> Option<StructuredReading> {
+        Some(StructuredReading::QuotaServer(QuotaServer::CopilotServer))
+    }
+
+    fn probes_one_at_a_time(&self) -> bool {
+        true
     }
 
     fn probe_local(
@@ -1385,6 +1397,18 @@ impl ProviderAdapter for CopilotAdapter {
             }))
         }
     }
+
+    fn parse_usage_output(
+        &self,
+        _account: &AccountConfig,
+        _raw_output: &str,
+        _now: DateTime<Utc>,
+    ) -> Result<ProbeOutput, ProviderError> {
+        // There is no status command: the local reading always answers.
+        Err(ProviderError::ProbeNotImplemented {
+            provider: ProviderKind::Copilot,
+        })
+    }
 }
 
 /// Adapter for `OpenCode` CLI (`opencode`).
@@ -1394,6 +1418,10 @@ pub struct OpencodeAdapter;
 impl Provider for OpencodeAdapter {
     fn kind(&self) -> ProviderKind {
         OPENCODE_SPEC.kind
+    }
+
+    fn quota_source(&self) -> Option<&dyn QuotaSource> {
+        Some(self)
     }
 
     fn auth_flow(&self) -> Option<&dyn AuthFlow> {
@@ -1450,6 +1478,16 @@ impl ProviderAdapter for OpencodeAdapter {
                 .with_removed_env(self.stripped_env_vars_for(account)),
         )
         .with_service_port(opencode_service_port(account.id.as_str()))
+    }
+}
+
+impl QuotaSource for OpencodeAdapter {
+    fn structured_reading(&self) -> Option<StructuredReading> {
+        Some(StructuredReading::ModelCatalog)
+    }
+
+    fn failed_status_may_ask_for_login(&self) -> bool {
+        false
     }
 
     fn probe_command(&self) -> Option<ProbeCommand> {
