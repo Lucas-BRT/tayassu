@@ -1,5 +1,6 @@
 use crate::agents::AgentRoute;
 use crate::app::{App, Execute};
+use crate::builtin_chains;
 use crate::commands::add::{self, NewAccount};
 use crate::commands::import::{self, ImportCandidate, Imported};
 use crate::commands::login::Login;
@@ -217,7 +218,7 @@ impl Execute for Dash {
             state_file: &paths.state_file,
             project: project_line(app, &cwd, project.as_ref()),
             default_policy: default_policy(app, project.as_ref()),
-            chains: app.config.fallback_chains.keys().cloned().collect(),
+            chains: builtin_chains::chain_names(&app.config),
             update: app
                 .config
                 .update_check

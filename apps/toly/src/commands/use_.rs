@@ -1,4 +1,5 @@
 use crate::app::{App, Execute};
+use crate::builtin_chains::chain_names;
 use crate::shell::{account_candidates, chain_candidates};
 use anyhow::{Context, Result, bail};
 use clap::Args;
@@ -56,7 +57,7 @@ impl Execute for Use {
             writeln!(out, "Prefer '{id}' for {provider}")?;
         }
         if let Some(chain) = self.chain {
-            if !app.config.fallback_chains.contains_key(&chain) {
+            if !chain_names(&app.config).contains(&chain) {
                 bail!("fallback chain '{chain}' not found in config.toml");
             }
             writeln!(out, "Default chain set to '{chain}'")?;

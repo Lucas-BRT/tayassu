@@ -1,3 +1,4 @@
+use crate::builtin_chains::chain_names;
 use clap::ValueEnum;
 use clap_complete::CompletionCandidate;
 use std::collections::BTreeSet;
@@ -347,9 +348,8 @@ pub fn model_candidates() -> Vec<CompletionCandidate> {
 
 pub fn chain_candidates() -> Vec<CompletionCandidate> {
     load_completion_config().map_or_else(Vec::new, |config| {
-        config
-            .fallback_chains
-            .into_keys()
+        chain_names(&config)
+            .into_iter()
             .map(CompletionCandidate::new)
             .collect()
     })

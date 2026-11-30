@@ -124,6 +124,27 @@ after `--` for the CLI of the chain's first target. When the run starts on, or
 [fails over to](#arguments-on-another-provider), another provider, toly rewrites
 them. Version 0.6.1 and earlier pass them as written to whichever CLI wins.
 
+### Built-in chains
+
+**Unreleased:** two chains need no configuration. Each has one target, in the
+`default` bucket, for every provider with an enabled account:
+
+| Chain | Order of the providers |
+| --- | --- |
+| `all-priority` | By the lowest priority number among their enabled accounts. Equal numbers keep the order of the accounts in `config.toml`. |
+| `all-quota` | By the most quota left on one of their accounts at the last reading, an unlimited plan first and a provider without a reading last. Ties keep the order of `all-priority`. |
+
+```bash
+toly run --chain all-quota --dry-run
+toly use --chain all-priority      # default chain of this project
+```
+
+toly does not probe to order them: use [`--require-quota`](#requiring-measured-quota)
+to measure first. The policy still chooses among the accounts of a target. For
+both chains, arguments are taken as written for the first provider of
+`all-priority`, since the order of `all-quota` moves. A chain you configure under
+one of these names replaces the built-in one.
+
 ## Per-project settings
 
 Put `.toly.toml` in a project to override routing there:

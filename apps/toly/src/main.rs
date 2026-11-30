@@ -1,6 +1,7 @@
 mod agents;
 mod app;
 mod artifacts;
+mod builtin_chains;
 mod claude_usage;
 mod cli;
 mod commands;

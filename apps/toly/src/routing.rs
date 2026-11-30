@@ -1,4 +1,5 @@
 use crate::app::App;
+use crate::builtin_chains::{self, BuiltinChain};
 use crate::commands::login::Login;
 use crate::decision::{
     RoutingDecision, RunPlan, Selection, SelectionReason, SkipCause, SkippedAccount,
@@ -324,8 +325,17 @@ impl App {
         if req.account.is_some() {
             return Ok(None);
         }
+        let builtin = Self::chain_name(req, project_cfg)
+            .and_then(|name| BuiltinChain::named(&self.config, name));
+        // The order of a built-in chain moves with the quota, so the arguments are
+        // taken as written for the provider with the best priority.
+        if builtin.is_some() {
+            return Ok(builtin_chains::by_priority(&self.config.accounts)
+                .first()
+                .copied());
+        }
         Ok(self
-            .run_targets(req, project_cfg)?
+            .run_targets(req, project_cfg, &self.state)?
             .first()
             .map(|target| target.provider))
     }
@@ -417,7 +427,7 @@ impl App {
         }
         let now = Utc::now();
         Ok(self
-            .run_targets(req, project_cfg)?
+            .run_targets(req, project_cfg, state)?
             .iter()
             .find_map(|target| {
                 self.config
@@ -540,7 +550,7 @@ impl App {
         cwd: &Path,
         candidates: &[AccountConfig],
     ) -> Result<RuntimeState> {
-        let targets = self.run_targets(req, project_cfg)?;
+        let targets = self.run_targets(req, project_cfg, &self.state)?;
         // A resumed conversation returns to its account even when that one is disabled.
         let resume_owner = Self::resume_owner(req, project_cfg, cwd, &targets, &self.state);
         let accounts: Vec<_> = candidates
@@ -658,7 +668,7 @@ impl App {
             && let Some(from) = self.written_for(req, project_cfg)?
         {
             let planned = decision.selection.account.provider;
-            for target in self.run_targets(req, project_cfg)? {
+            for target in self.run_targets(req, project_cfg, state)? {
                 if target.provider != planned
                     && handovers.iter().all(|known| known.to != target.provider)
                 {
@@ -699,7 +709,7 @@ impl App {
         let project_preference = project_cfg
             .and_then(|cfg| cfg.preferred_account_for(selection.account.provider))
             .cloned();
-        let targets = self.run_targets(req, project_cfg)?;
+        let targets = self.run_targets(req, project_cfg, state)?;
         let now = Utc::now();
         let mut skipped = Vec::new();
         for other in self
@@ -761,7 +771,7 @@ impl App {
             });
         }
 
-        let targets = self.run_targets(req, project_cfg)?;
+        let targets = self.run_targets(req, project_cfg, state)?;
         if let Some(name) = Self::chain_name(req, project_cfg) {
             let (account, bucket) = router
                 .select_from_chain(accounts, &state.statuses, &targets, now)
@@ -857,10 +867,12 @@ impl App {
         })
     }
 
+    /// The targets of `req`, in the order they are tried when routing from `state`.
     fn run_targets(
         &self,
         req: &RunRequest,
         project_cfg: Option<&ProjectConfig>,
+        state: &RuntimeState,
     ) -> Result<Vec<FallbackTarget>> {
         let bucket = req.model.clone().unwrap_or_default();
         if let Some(id) = &req.account {
@@ -872,6 +884,16 @@ impl App {
             return Ok(vec![FallbackTarget::new(account.provider, bucket)]);
         }
         if let Some(name) = Self::chain_name(req, project_cfg) {
+            if let Some(chain) = BuiltinChain::named(&self.config, name) {
+                let router = AccountRouter::new(self.effective_policy(req, project_cfg))
+                    .require_quota(req.require_quota);
+                return Ok(chain.targets(
+                    &self.config.accounts,
+                    &state.statuses,
+                    router,
+                    Utc::now(),
+                ));
+            }
             return self
                 .config
                 .fallback_chains
@@ -1361,6 +1383,42 @@ mod tests {
         assert!(!printed.contains("failover to"), "{printed}");
 
         request.dry_run = false;
+        let mut seen = Recorder::default();
+        assert_eq!(host.follow(&request, &mut seen), AgentExit::SUCCESS);
+        assert_eq!(seen.events, ["launch spare"]);
+        assert_eq!(
+            arguments_of_claude(&host).as_deref(),
+            Some("-p\n--\nfix it\n")
+        );
+    }
+
+    #[test]
+    fn a_built_in_chain_runs_unconfigured_and_hands_over_from_the_best_priority() {
+        let mut host = codex_then_claude();
+        let spare = account_id("spare");
+        host.app
+            .update_state(|state| {
+                state.status_for_mut(&spare).windows = vec![QuotaWindow {
+                    window_name: "weekly".to_owned(),
+                    bucket: ModelBucket::default_bucket(),
+                    remaining: Some(RemainingPercent::try_from(90).expect("percent")),
+                    resets_at: None,
+                }];
+            })
+            .expect("save state");
+        let mut request = over_both(&["exec", "fix it"]);
+
+        // By priority the Codex account comes first and gets the arguments as written.
+        request.chain = Some("all-priority".to_owned());
+        let mut seen = Recorder::default();
+        assert_eq!(host.follow(&request, &mut seen), AgentExit::SUCCESS);
+        assert_eq!(
+            seen.events,
+            ["launch work", "limit work", "ask spare", "launch spare"]
+        );
+
+        // By quota the Claude one comes first, and still reads them as Codex arguments.
+        request.chain = Some("all-quota".to_owned());
         let mut seen = Recorder::default();
         assert_eq!(host.follow(&request, &mut seen), AgentExit::SUCCESS);
         assert_eq!(seen.events, ["launch spare"]);
