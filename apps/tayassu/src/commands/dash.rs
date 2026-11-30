@@ -16,10 +16,13 @@ impl Execute for Dash {
         let probe_accounts_list = accounts.clone();
         let probe_paths = paths.clone();
 
+        let options = tui::UiOptions::resolve(&app.config, |name| std::env::var_os(name));
+
         tui::run_dashboard(
             &accounts,
             &mut app.state,
             &paths.state_file,
+            options,
             move |state, on_result| {
                 let (ok_count, err_count) = probe_accounts(
                     &probe_accounts_list,

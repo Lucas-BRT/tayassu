@@ -31,6 +31,16 @@ CI also runs `shellcheck` on the installer and packaging scripts, and
 | `tools` | Packaging, installer tests and asset generators. |
 | `tools/mascot-preview` | Developer-only preview of the mascot, never shipped. See [AGENTS.md](../AGENTS.md#mascot-preview) to run it. |
 
+## Screen snapshots
+
+Whole dashboard screens are compared with the text files in
+`apps/tayassu/src/tui/snapshots/`. After an intended change, rewrite them and
+review the difference:
+
+```bash
+UPDATE_SNAPSHOTS=1 cargo nextest run --locked -p tayassu snapshots
+```
+
 ## Documentation
 
 User documentation lives in [docs](README.md). Check flags against the `--help`

@@ -1,0 +1,23 @@
+                              Terminal too small
+                                  need 80x24
+                                   now 79x23
+                                    q quits
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

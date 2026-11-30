@@ -1,6 +1,7 @@
 //! Account health and quota text.
 
 use super::state::AccountState;
+use super::theme::Theme;
 use super::{
     COL_ACCOUNT_WIDTH, COL_CELL_PADDING, COL_LABEL_MIN_WIDTH, COL_PRIORITY_WIDTH,
     COL_PROVIDER_WIDTH, COL_QUOTA_HEADER, COL_QUOTA_MIN_WIDTH, COL_SESSIONS_WIDTH, COL_STATE_WIDTH,
@@ -9,7 +10,7 @@ use super::{
 };
 use crate::render::format_countdown;
 use chrono::{DateTime, Utc};
-use ratatui::style::{Color, Style};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use std::collections::BTreeSet;
 use tayassu_core::{AccountConfig, AccountStatus, ModelBucket};
@@ -35,9 +36,10 @@ pub(super) fn quota_view_lines(
     now: DateTime<Utc>,
     show_models: bool,
     scope_index: usize,
+    theme: &Theme,
 ) -> Vec<Line<'static>> {
     let Some(status) = status else {
-        return vec![Line::from("  No quota data · press r")];
+        return vec![Line::from("  No quota data, press r")];
     };
     let mut entries = Vec::new();
     if show_models {
@@ -50,6 +52,7 @@ pub(super) fn quota_view_lines(
                     status.lowest_remaining_percent(model, now),
                     status.active_cooldown(model, now).is_some(),
                     None,
+                    theme,
                 ));
             }
         }
@@ -71,7 +74,7 @@ pub(super) fn quota_view_lines(
             };
             let name = format!("{bucket_label}/{}", window.window_name);
             if window.is_unlimited() {
-                entries.push(Line::from(format!("  ∞ unlimited · {name}")));
+                entries.push(Line::from(format!("  unlimited  {name}")));
                 continue;
             }
             let expired = window.resets_at.is_some_and(|reset| reset <= now);
@@ -84,14 +87,15 @@ pub(super) fn quota_view_lines(
             });
             let remaining = if expired { None } else { window.remaining };
             if let Some(reset) = reset {
-                let percent = remaining.map_or_else(|| "—".to_owned(), |value| value.to_string());
-                entries.push(Line::from(format!("  {percent} · {reset} · {name}")));
+                let percent = remaining.map_or_else(|| "-".to_owned(), |value| value.to_string());
+                entries.push(Line::from(format!("  {percent}  {reset}  {name}")));
             } else {
                 entries.push(quota_line(
                     &name,
                     remaining,
                     window.is_exhausted_at(now),
                     None,
+                    theme,
                 ));
             }
         }
@@ -101,9 +105,9 @@ pub(super) fn quota_view_lines(
         }
         if entries.is_empty() {
             if status.has_confirmed_auth() {
-                entries.push(Line::from("  Authenticated · quota unmeasured"));
+                entries.push(Line::from("  Authenticated, quota unmeasured"));
             } else {
-                entries.push(Line::from("  No measured quota · press r"));
+                entries.push(Line::from("  No measured quota, press r"));
             }
         }
     }
@@ -115,12 +119,13 @@ pub(super) fn quota_line(
     remaining: Option<tayassu_core::RemainingPercent>,
     blocked: bool,
     reset: Option<&str>,
+    theme: &Theme,
 ) -> Line<'static> {
-    let (bar, mut color, label) = remaining.map_or_else(
+    let (bar, mut style, label) = remaining.map_or_else(
         || {
             (
                 "░".repeat(QUOTA_BAR_WIDTH),
-                Color::Gray,
+                theme.muted(),
                 "unknown".to_owned(),
             )
         },
@@ -133,22 +138,22 @@ pub(super) fn quota_line(
                 "█".repeat(filled),
                 "░".repeat(QUOTA_BAR_WIDTH - filled)
             );
-            let color = if pct < QUOTA_CRITICAL_PERCENT {
-                Color::Red
+            let style = if pct < QUOTA_CRITICAL_PERCENT {
+                theme.danger()
             } else if pct < QUOTA_LOW_PERCENT {
-                Color::Rgb(255, 165, 0)
+                theme.warn()
             } else {
-                Color::Green
+                theme.leaf()
             };
-            (bar, color, value.to_string())
+            (bar, style, value.to_string())
         },
     );
     if blocked {
-        color = Color::Red;
+        style = theme.danger();
     }
-    let suffix = reset.map_or_else(String::new, |text| format!(" · {text}"));
+    let suffix = reset.map_or_else(String::new, |text| format!("  {text}"));
     Line::from(vec![
-        Span::styled(format!("  {bar} {label} "), Style::default().fg(color)),
+        Span::styled(format!("  {bar} {label} "), style),
         Span::raw(format!("{name}{suffix}")),
     ])
 }
@@ -277,18 +282,20 @@ pub(super) fn account_state_cell(
     status: Option<&AccountStatus>,
     bucket: &ModelBucket,
     now: DateTime<Utc>,
-) -> (String, Color) {
+    theme: &Theme,
+) -> (String, Style) {
     let health = tayassu_core::AccountStatus::classify(account, status, bucket, now);
-    let color = match health {
-        tayassu_core::AccountHealth::Disabled => Color::DarkGray,
+    let style = match health {
+        tayassu_core::AccountHealth::Disabled | tayassu_core::AccountHealth::Unknown => {
+            theme.muted()
+        }
         tayassu_core::AccountHealth::AuthRequired | tayassu_core::AccountHealth::Partial => {
-            Color::Yellow
+            theme.warn()
         }
         tayassu_core::AccountHealth::ProbeError
         | tayassu_core::AccountHealth::Cooling(_)
-        | tayassu_core::AccountHealth::Exhausted => Color::Red,
-        tayassu_core::AccountHealth::Unknown => Color::Gray,
-        tayassu_core::AccountHealth::Ready => Color::Green,
+        | tayassu_core::AccountHealth::Exhausted => theme.danger(),
+        tayassu_core::AccountHealth::Ready => theme.leaf(),
     };
-    (health.dashboard_badge(), color)
+    (health.dashboard_badge(), style)
 }

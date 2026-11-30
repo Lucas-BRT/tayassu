@@ -3,6 +3,7 @@
 use super::QUOTA_PAGE_SIZE;
 use super::mascot::Mascot;
 use super::quota::account_state;
+use super::theme::Theme;
 use chrono::{DateTime, Utc};
 use crossterm::event::{KeyCode, KeyModifiers};
 use tayassu_core::{AccountConfig, AccountStatus, ModelBucket};
@@ -146,6 +147,8 @@ pub struct DashboardState {
     pub(super) show_models: bool,
     pub(super) scope_index: usize,
     pub(super) mascot: Mascot,
+    pub(super) theme: Theme,
+    pub(super) show_help: bool,
 }
 
 impl Default for DashboardState {
@@ -160,6 +163,8 @@ impl Default for DashboardState {
             show_models: false,
             scope_index: 0,
             mascot: Mascot::default(),
+            theme: Theme::default(),
+            show_help: false,
         }
     }
 }
@@ -274,8 +279,28 @@ impl DashboardState {
         if modifiers.contains(KeyModifiers::CONTROL) && code == KeyCode::Char('c') {
             return DashAction::Quit;
         }
+        if self.show_help {
+            if matches!(code, KeyCode::Char('?' | 'q') | KeyCode::Esc) {
+                self.show_help = false;
+            }
+            return DashAction::None;
+        }
         match code {
             KeyCode::Char('q') | KeyCode::Esc => DashAction::Quit,
+            KeyCode::Char('?') => {
+                self.show_help = true;
+                DashAction::None
+            }
+            KeyCode::Home | KeyCode::End => {
+                self.selected = if code == KeyCode::End {
+                    account_count.saturating_sub(1)
+                } else {
+                    0
+                };
+                self.detail_scroll = 0;
+                self.scope_index = 0;
+                DashAction::None
+            }
             KeyCode::Down | KeyCode::Char('j') => {
                 self.select_next(account_count);
                 self.detail_scroll = 0;

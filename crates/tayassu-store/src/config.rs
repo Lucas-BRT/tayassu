@@ -28,6 +28,17 @@ pub enum AnimationSetting {
     Off,
 }
 
+/// Colour theme of the terminal interface.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ThemeSetting {
+    /// Light when the terminal reports a light background, dark otherwise.
+    #[default]
+    Auto,
+    Dark,
+    Light,
+}
+
 /// Top-level user configuration persisted in `config.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppConfig {
@@ -40,6 +51,9 @@ pub struct AppConfig {
     /// Animation level of the terminal interface.
     #[serde(default)]
     pub animations: AnimationSetting,
+    /// Colour theme of the terminal interface.
+    #[serde(default)]
+    pub theme: ThemeSetting,
     /// Whether the terminal interface captures the mouse. Off by default, since capturing
     /// it takes over the terminal's own text selection.
     #[serde(default)]
@@ -58,6 +72,7 @@ impl Default for AppConfig {
             default_policy: SelectionPolicy::default(),
             update_check: true,
             animations: AnimationSetting::default(),
+            theme: ThemeSetting::default(),
             mouse: false,
             fallback_chains: BTreeMap::new(),
             accounts: Vec::new(),

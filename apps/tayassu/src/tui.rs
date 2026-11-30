@@ -4,13 +4,16 @@ mod mascot;
 mod probe;
 mod quota;
 mod run;
+#[cfg(test)]
+mod snapshots;
 mod state;
 mod terminal;
 #[cfg(test)]
 mod tests;
+mod theme;
 mod view;
 
-pub use run::run_dashboard;
+pub use run::{UiOptions, run_dashboard};
 
 /// Poll interval in milliseconds for live cooldown countdown ticks in the TUI.
 pub(super) const EVENT_POLL_MS: u64 = 500;

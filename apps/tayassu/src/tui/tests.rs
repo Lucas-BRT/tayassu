@@ -1,6 +1,7 @@
 use super::probe::{PendingProbe, sync_dashboard_state};
 use super::quota::*;
 use super::state::*;
+use super::theme::Theme;
 use super::*;
 use crate::probing::ProbeProgress;
 use chrono::TimeDelta;
@@ -8,7 +9,6 @@ use chrono::Utc;
 use crossterm::event::{KeyCode, KeyModifiers};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
-use ratatui::style::Color;
 use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -236,10 +236,10 @@ fn quota_bars_show_threshold_colors() {
             resets_at: None,
         });
     }
-    let lines = quota_view_lines(None, Some(&status), now, false, 0);
-    assert_eq!(lines[0].spans[0].style.fg, Some(Color::Red));
-    assert_eq!(lines[1].spans[0].style.fg, Some(Color::Rgb(255, 165, 0)));
-    assert_eq!(lines[2].spans[0].style.fg, Some(Color::Green));
+    let lines = quota_view_lines(None, Some(&status), now, false, 0, &Theme::default());
+    assert_eq!(lines[0].spans[0].style.fg, Theme::default().danger().fg);
+    assert_eq!(lines[1].spans[0].style.fg, Theme::default().warn().fg);
+    assert_eq!(lines[2].spans[0].style.fg, Theme::default().leaf().fg);
 }
 
 #[test]
@@ -261,7 +261,14 @@ fn quota_windows_show_each_period_and_catalog_is_paged() {
             "gemini".parse().expect("scope"),
         );
     }
-    let lines = quota_view_lines(Some(ProviderKind::Agy), Some(&status), now, false, 0);
+    let lines = quota_view_lines(
+        Some(ProviderKind::Agy),
+        Some(&status),
+        now,
+        false,
+        0,
+        &Theme::default(),
+    );
     assert_eq!(lines.len(), 2);
     assert!(lines[0].to_string().contains("gemini/weekly"));
     assert!(lines[1].to_string().contains("gemini/5h"));
@@ -283,7 +290,7 @@ fn quota_windows_show_each_period_and_catalog_is_paged() {
         .iter()
         .map(ratatui::buffer::Cell::symbol)
         .collect();
-    assert!(rendered.contains("Models: gemini 6–10/15"), "{rendered}");
+    assert!(rendered.contains("Models: gemini 6-10/15"), "{rendered}");
 }
 
 #[test]
@@ -508,7 +515,7 @@ fn dashboard_renders_copilot_unlimited_auth_unmeasured_and_agy_shared_pool() {
         .collect();
     assert!(rendered.contains("READY"), "{rendered}");
     assert!(rendered.contains("default:unlimited"), "{rendered}");
-    assert!(rendered.contains("∞ unlimited"), "{rendered}");
+    assert!(rendered.contains("unlimited  default"), "{rendered}");
     assert!(rendered.contains("SESS"), "{rendered}");
 
     let mut auth_only = AccountStatus::empty("codex-auth".parse().expect("id"));
@@ -519,11 +526,18 @@ fn dashboard_renders_copilot_unlimited_auth_unmeasured_and_agy_shared_pool() {
         remaining: None,
         resets_at: None,
     });
-    let auth_lines = quota_view_lines(Some(ProviderKind::Codex), Some(&auth_only), now, false, 0);
+    let auth_lines = quota_view_lines(
+        Some(ProviderKind::Codex),
+        Some(&auth_only),
+        now,
+        false,
+        0,
+        &Theme::default(),
+    );
     assert!(
         auth_lines[0]
             .to_string()
-            .contains("Authenticated · quota unmeasured")
+            .contains("Authenticated, quota unmeasured")
     );
 
     let mut agy_status = AccountStatus::empty("agy-pool".parse().expect("id"));
@@ -534,6 +548,13 @@ fn dashboard_renders_copilot_unlimited_auth_unmeasured_and_agy_shared_pool() {
         remaining: Some(RemainingPercent::try_from(TEST_CLAUDE_PCT).expect("pct")),
         resets_at: None,
     });
-    let agy_lines = quota_view_lines(Some(ProviderKind::Agy), Some(&agy_status), now, false, 0);
+    let agy_lines = quota_view_lines(
+        Some(ProviderKind::Agy),
+        Some(&agy_status),
+        now,
+        false,
+        0,
+        &Theme::default(),
+    );
     assert!(agy_lines[0].to_string().contains("claude+gpt/weekly"));
 }
