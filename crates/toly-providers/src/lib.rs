@@ -1,6 +1,7 @@
 //! Provider adapters and Linux profile isolation for `toly`.
 
 pub mod adapter;
+mod agy_statusline;
 #[cfg(target_os = "linux")]
 mod codex_daemon;
 pub mod error;
@@ -15,6 +16,7 @@ pub use adapter::{
     CODEX_HOME_ENV, COPILOT_HOME_ENV, ClaudeAdapter, CodexAdapter, CopilotAdapter, CustomAdapter,
     HostMigrationSpec, OpencodeAdapter, ProbeCommand, ProbeOutput, ProviderAdapter, ProviderSpec,
 };
+pub use agy_statusline::AgyStatusLine;
 pub use error::ProviderError;
 pub use isolation::{
     DEFAULT_SHARED_HOME_LINKS, ENV_HOME, ENV_XDG_CACHE_HOME, ENV_XDG_CONFIG_HOME,
@@ -28,7 +30,7 @@ pub use provider::{
     AuthFlow, CredentialTransfer, HostToken, LaunchRules, Provider, QuotaServer, QuotaSource,
     StructuredReading,
 };
-pub use quota_snapshot::{parse_claude_statusline, parse_quota_snapshot};
+pub use quota_snapshot::{parse_agy_statusline, parse_claude_statusline, parse_quota_snapshot};
 
 #[cfg(test)]
 mod tests {

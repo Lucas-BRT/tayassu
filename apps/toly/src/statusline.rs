@@ -1,5 +1,5 @@
-//! The status line toly gives Claude Code, when asked to: it records the quota Claude Code
-//! reports and shows the user's own status line as if toly were not there.
+//! The status line toly gives Claude Code and `agy`, when asked to: it records the quota
+//! they report and shows the user's own status line as if toly were not there.
 
 use anyhow::{Context, Result};
 use chrono::Utc;
@@ -8,11 +8,13 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use toly_core::{AccountConfig, AccountId, ProviderKind, QuotaWindow};
-use toly_providers::{AdapterRegistry, parse_claude_statusline};
+use toly_core::{AccountConfig, AccountId, ModelBucket, ProviderKind, QuotaWindow};
+use toly_providers::{
+    AdapterRegistry, AgyStatusLine, parse_agy_statusline, parse_claude_statusline,
+};
 use toly_store::{AppConfig, RuntimeState, XdgPaths};
 
-/// Hidden command Claude Code runs as its status line.
+/// Hidden command Claude Code and `agy` run as their status line.
 pub(crate) const COMMAND_NAME: &str = "__statusline";
 /// Claude Code option that adds settings to one session.
 const SETTINGS_OPTION: &str = "--settings";
@@ -72,9 +74,7 @@ pub(crate) fn add_bridge(
     if own_settings {
         return Ok(None);
     }
-    let toly = toly.to_str().context("the toly path is not valid UTF-8")?;
-    let command = shlex::try_join([toly, COMMAND_NAME, account.id.as_str()])
-        .context("cannot quote the status line command")?;
+    let command = bridge_command(toly, &account.id)?;
     let mut line = users_status_line(&settings_files(paths, account, project)).unwrap_or_default();
     line.insert("type".to_owned(), json!("command"));
     line.insert("command".to_owned(), json!(command));
@@ -84,6 +84,54 @@ pub(crate) fn add_bridge(
     Ok(Some(added))
 }
 
+/// The shell command that runs the bridge for `account`.
+pub(crate) fn bridge_command(toly: &Path, account: &AccountId) -> Result<String> {
+    let toly = toly.to_str().context("the toly path is not valid UTF-8")?;
+    shlex::try_join([toly, COMMAND_NAME, account.as_str()])
+        .context("cannot quote the status line command")
+}
+
+/// The status line entry of an `agy` account's profile.
+pub(crate) fn agy_profile_line(paths: &XdgPaths, account: &AccountConfig) -> AgyStatusLine {
+    let profile = AdapterRegistry
+        .adapter_for(account.provider)
+        .build_environment(account, &paths.profiles_dir);
+    AgyStatusLine::new(&profile.profile_dir, &profile.state_root(), COMMAND_NAME)
+}
+
+/// What one status line call reported, and the command the user wants shown.
+struct Report {
+    windows: Vec<QuotaWindow>,
+    users_command: Option<String>,
+}
+
+impl Report {
+    /// `None` for a provider without a status line bridge.
+    fn read(paths: &XdgPaths, account: &AccountConfig, input: &[u8]) -> Option<Self> {
+        let reported: Value = serde_json::from_slice(input).unwrap_or_default();
+        match account.provider {
+            ProviderKind::Claude => {
+                let project = reported["workspace"]["project_dir"]
+                    .as_str()
+                    .or_else(|| reported["cwd"].as_str())
+                    .unwrap_or(".");
+                let files = settings_files(paths, account, Path::new(project));
+                let users_command = users_status_line(&files)
+                    .and_then(|line| Some(line.get("command")?.as_str()?.to_owned()));
+                Some(Self {
+                    windows: parse_claude_statusline(&reported),
+                    users_command,
+                })
+            }
+            ProviderKind::Agy => Some(Self {
+                windows: parse_agy_statusline(&reported),
+                users_command: agy_profile_line(paths, account).users_command(),
+            }),
+            _ => None,
+        }
+    }
+}
+
 /// Shows the status line of one session of an account and records what it reports.
 #[derive(Debug, clap::Args)]
 pub struct Statusline {
@@ -91,7 +139,7 @@ pub struct Statusline {
 }
 
 impl Statusline {
-    /// Runs as Claude Code's status line. It loads only what it needs and writes nothing
+    /// Runs as a status line. It loads only what it needs and writes nothing
     /// else, because it runs after every response.
     ///
     /// Returns the exit code of the user's status line.
@@ -108,27 +156,20 @@ impl Statusline {
         let paths = XdgPaths::from_env().context("failed to resolve XDG directories")?;
         let config = AppConfig::load(&paths.config_file)
             .with_context(|| format!("failed to load {}", paths.config_file.display()))?;
-        let account = config
+        let (account, report) = config
             .accounts
             .iter()
-            .find(|account| account.id == self.account && account.provider == ProviderKind::Claude)
-            .with_context(|| format!("no claude account '{}'", self.account))?;
-        let reported: Value = serde_json::from_slice(&input).unwrap_or_default();
-        let windows = parse_claude_statusline(&reported);
-
-        let project = reported["workspace"]["project_dir"]
-            .as_str()
-            .or_else(|| reported["cwd"].as_str())
-            .unwrap_or(".");
-        let files = settings_files(&paths, account, Path::new(project));
-        let code = if let Some(line) = users_status_line(&files) {
-            show(line.get("command").and_then(Value::as_str), &input)?
+            .find(|account| account.id == self.account)
+            .and_then(|account| Some((account, Report::read(&paths, account, &input)?)))
+            .with_context(|| format!("no status line for account '{}'", self.account))?;
+        let code = if let Some(command) = &report.users_command {
+            show(command, &input)?
         } else {
-            writeln!(out, "{}", own_line(&account.id, &windows))?;
+            writeln!(out, "{}", own_line(&account.id, &report.windows))?;
             0
         };
         if config.statusline_bridge
-            && let Err(error) = record(&paths.state_file, &account.id, windows)
+            && let Err(error) = record(&paths.state_file, &account.id, report.windows)
         {
             tracing::debug!(account = %account.id, %error, "status line quota not saved");
         }
@@ -137,10 +178,10 @@ impl Statusline {
 }
 
 /// Runs the user's status line with the same input, its output going where ours would.
-fn show(command: Option<&str>, input: &[u8]) -> Result<i32> {
+fn show(command: &str, input: &[u8]) -> Result<i32> {
     let mut child = Command::new("sh")
         .arg("-c")
-        .arg(command.unwrap_or_default())
+        .arg(command)
         .stdin(Stdio::piped())
         .spawn()
         .context("failed to run your status line")?;
@@ -162,7 +203,12 @@ fn own_line(account: &AccountId, windows: &[QuotaWindow]) -> String {
             continue;
         };
         let name = window.period().map_or("quota", |period| period.label());
-        parts.push(format!("{name} {}% left", left.value()));
+        let group = if window.bucket == ModelBucket::default_bucket() {
+            String::new()
+        } else {
+            format!("{} ", window.bucket)
+        };
+        parts.push(format!("{group}{name} {}% left", left.value()));
     }
     parts.join(" | ")
 }

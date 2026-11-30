@@ -13,7 +13,7 @@ use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use std::env;
 use std::io::{self, IsTerminal, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process;
 use toly_core::{
     AccountConfig, AccountId, AccountRouter, AccountStatus, CooldownEntry, FallbackTarget,
@@ -25,6 +25,11 @@ use tracing::{debug, info, warn};
 
 /// Maximum attempts allowed when `--failover` is enabled (primary + 1 fallback account).
 const MAX_FAILOVER_ATTEMPTS: usize = 2;
+
+/// The running toly binary, which status lines call back.
+fn toly_executable() -> Result<PathBuf> {
+    env::current_exe().context("cannot find the toly executable")
+}
 
 /// CLI flags indicating the user is resuming an existing conversation in the current directory.
 const RESUME_FLAGS: &[&str] = &["-c", "--continue", "-r", "--resume", "--conversation"];
@@ -229,31 +234,50 @@ impl App {
         Ok(AgentExit::SUCCESS)
     }
 
-    /// `arguments` with toly's status line when the user asked for the bridge. A
-    /// launch never fails for it.
+    /// Sets up the status line bridge for one launch, returning the arguments to use.
+    /// A launch never fails for it.
     fn with_status_line(
         &self,
         account: &AccountConfig,
         cwd: &Path,
         arguments: Vec<String>,
     ) -> Vec<String> {
-        if !self.config.statusline_bridge || account.provider != ProviderKind::Claude {
-            return arguments;
-        }
-        let added = env::current_exe()
-            .context("cannot find the toly executable")
-            .and_then(|toly| statusline::add_bridge(&toly, &self.paths, account, cwd, &arguments));
+        let added = match account.provider {
+            ProviderKind::Claude if self.config.statusline_bridge => toly_executable()
+                .and_then(|toly| {
+                    let added =
+                        statusline::add_bridge(&toly, &self.paths, account, cwd, &arguments)?;
+                    if added.is_none() {
+                        debug!(account = %account.id, "own --settings given; status line left alone");
+                    }
+                    Ok(added)
+                }),
+            ProviderKind::Agy => self.set_agy_status_line(account).map(|()| None),
+            _ => return arguments,
+        };
         match added {
             Ok(Some(added)) => added,
-            Ok(None) => {
-                debug!(account = %account.id, "own --settings given; status line left alone");
-                arguments
-            }
+            Ok(None) => arguments,
             Err(error) => {
                 warn!(account = %account.id, %error, "status line bridge unavailable");
                 arguments
             }
         }
+    }
+
+    /// `agy` only takes a status line from its settings, so the profile gets the
+    /// bridge while the user wants it and its own entry back afterwards.
+    fn set_agy_status_line(&self, account: &AccountConfig) -> Result<()> {
+        let line = statusline::agy_profile_line(&self.paths, account);
+        if !self.config.statusline_bridge {
+            line.restore()?;
+        } else if !line.install(&statusline::bridge_command(
+            &toly_executable()?,
+            &account.id,
+        )?)? {
+            debug!(account = %account.id, "agy settings left alone");
+        }
+        Ok(())
     }
 
     /// The policy `req` routes with: its own, else the project's, else the global one.

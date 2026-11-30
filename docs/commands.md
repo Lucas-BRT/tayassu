@@ -193,7 +193,8 @@ Prints wrapper functions and completion code to standard output.
 Keys: `default-policy` (`priority`, `most-quota`, `soonest-reset`) and
 `update-check` (`on`/`off`; also `true`/`false`, `yes`/`no`, `1`/`0`).
 **Unreleased:** `statusline-bridge` (`on`/`off`), see
-[quota from Claude Code sessions](everyday-use.md#quota-from-claude-code-sessions).
+[quota from Claude Code sessions](everyday-use.md#quota-from-claude-code-sessions)
+and [from agy sessions](everyday-use.md#quota-from-agy-sessions).
 
 ## cooldown
 

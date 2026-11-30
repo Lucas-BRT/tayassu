@@ -1,5 +1,7 @@
+mod agy;
 mod claude;
 
+pub use agy::parse_agy_statusline;
 pub use claude::parse_claude_statusline;
 
 use crate::{ProbeOutput, ProviderError};
