@@ -84,9 +84,15 @@ pub enum Command {
     HasAccount { provider: toly_core::ProviderKind },
 }
 
-impl Default for Command {
-    fn default() -> Self {
-        Self::Ls(ls::Ls::default())
+impl Command {
+    /// What `toly` without a command does: the dashboard for someone at a terminal, and
+    /// the account list for pipes and scripts.
+    pub(crate) fn bare(interactive: bool) -> Self {
+        if interactive {
+            Self::Dash(dash::Dash)
+        } else {
+            Self::Ls(ls::Ls::default())
+        }
     }
 }
 
@@ -133,5 +139,16 @@ impl Execute for Command {
                 Ok(())
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bare_toly_opens_the_dashboard_only_for_someone_at_a_terminal() {
+        assert!(matches!(Command::bare(true), Command::Dash(_)));
+        assert!(matches!(Command::bare(false), Command::Ls(_)));
     }
 }

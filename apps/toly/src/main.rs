@@ -43,6 +43,10 @@ use toly_store::{RuntimeState, XdgPaths};
 use tracing_subscriber::EnvFilter;
 use update_notifier::UpdateNotifier;
 
+/// Variable that names the kind of terminal.
+const TERM_VAR: &str = "TERM";
+/// The kind of terminal that cannot move the cursor.
+const DUMB_TERMINAL: &str = "dumb";
 /// Tracing filter when `RUST_LOG` is unset: the log is only shown when asked for.
 const DEFAULT_LOG_FILTER: &str = "off";
 
@@ -68,7 +72,7 @@ fn main() -> Result<()> {
 
     let result = cli
         .command
-        .unwrap_or_default()
+        .unwrap_or_else(|| Command::bare(at_a_terminal()))
         .execute(&mut app, &mut stdout);
     if INTERRUPTS.pending() {
         let _ = RuntimeState::update_locked(&app.paths.state_file, prune_all_sessions);
@@ -80,6 +84,14 @@ fn main() -> Result<()> {
         UpdateNotifier::maybe_notify(&app.paths.state_file, Utc::now(), is_tty, &mut stderr);
     }
     result
+}
+
+/// Whether someone can use an interface here: input and output are a terminal that can
+/// move the cursor.
+fn at_a_terminal() -> bool {
+    io::stdin().is_terminal()
+        && io::stdout().is_terminal()
+        && env::var_os(TERM_VAR).is_none_or(|term| term != DUMB_TERMINAL)
 }
 
 /// Stops every command but `migrate` while data of the former name is still in place.

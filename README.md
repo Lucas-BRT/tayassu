@@ -47,6 +47,8 @@ from source.
 
 You need at least one supported CLI installed. This example uses Claude Code.
 
+**Unreleased:** in a terminal, `toly` alone opens the dashboard.
+
 ```bash
 toly import --dry-run        # preview: changes nothing
 toly import                  # copy existing logins into isolated profiles

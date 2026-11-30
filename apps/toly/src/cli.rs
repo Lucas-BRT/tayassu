@@ -5,7 +5,7 @@ use clap::Parser;
 #[derive(Debug, Parser)]
 #[command(name = "toly", version, about)]
 pub struct Cli {
-    /// Subcommand to execute (defaults to `ls`).
+    /// Without one, opens the dashboard in a terminal and runs `ls` otherwise.
     #[command(subcommand)]
     pub command: Option<Command>,
 }
