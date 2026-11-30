@@ -48,6 +48,7 @@ cargo run --locked --release -p toly-mascot-preview
 - Make atomic commits: one cohesive logical change per commit, never mixing unrelated edits.
 - `commit-msg` enforces Conventional Commits (`feat|fix|chore|docs|refactor|test|ci|build|perf|style|revert`).
 - `pre-push` runs `cargo fmt --check` and `cargo clippy --locked --workspace --all-targets -- -D warnings`.
+- CodeRabbit reviews pull requests into `develop` and `main` (`.coderabbit.yaml`).
 
 ## Former name
 
