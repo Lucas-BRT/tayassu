@@ -1,20 +1,21 @@
 use crate::app::App;
 use crate::commands::login::Login;
 use crate::probing::probe_accounts;
-use crate::session::{SessionGuard, any_sessions_stale, prune_all_sessions};
+use crate::session::{RECEIVED_INT, SessionGuard, any_sessions_stale, prune_all_sessions};
 use crate::spawn::{SIGNAL_FALLBACK_EXIT_CODE, account_executable, spawn_capturing_stderr};
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use std::env;
 use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 use std::process;
+use std::sync::atomic::Ordering;
 use tayassu_core::{
     AccountConfig, AccountId, AccountRouter, AccountStatus, CooldownEntry, FallbackTarget,
     ModelBucket, ProviderKind, SelectionPolicy,
 };
 use tayassu_providers::AdapterRegistry;
-use tayassu_store::ProjectConfig;
+use tayassu_store::{AppConfig, ProjectConfig, RuntimeState};
 use tracing::{info, warn};
 
 /// Maximum attempts allowed when `--failover` is enabled (primary + 1 fallback account).
@@ -151,29 +152,17 @@ impl App {
         if req.dry_run {
             return self.preview_run(req, project_cfg.as_ref(), &cwd, out, effective_policy);
         }
-        if req.require_quota {
-            self.refresh_routing_quota(req, project_cfg.as_ref())?;
-        }
         self.prune_stale_sessions()?;
 
         let mut failed_accounts: Vec<(AccountId, i32)> = Vec::new();
         for attempt in 1..=max_attempts {
-            let candidates;
-            let accounts = if failed_accounts.is_empty() {
-                self.config.accounts.as_slice()
-            } else {
-                candidates = self
-                    .config
-                    .accounts
-                    .iter()
-                    .filter(|account| !failed_accounts.iter().any(|(id, _)| id == &account.id))
-                    .cloned()
-                    .collect::<Vec<_>>();
-                candidates.as_slice()
-            };
-
             let selected =
-                self.resolve_run_target(req, project_cfg.as_ref(), &cwd, router, accounts);
+                self.select_for_attempt(req, project_cfg.as_ref(), &cwd, router, &failed_accounts);
+            // `Ctrl-C` can arrive while every probe still succeeds: never launch after it.
+            if req.require_quota && RECEIVED_INT.load(Ordering::SeqCst) {
+                let _ = writeln!(io::stderr(), "tayassu: interrupted; no agent was launched");
+                bail!("interrupted before launch");
+            }
             let (account, bucket, reason) = match (selected, failed_accounts.last()) {
                 (Err(error), Some((_, code))) => {
                     let _ = writeln!(io::stderr(), "tayassu: no fallback account: {error:#}");
@@ -274,24 +263,65 @@ impl App {
         Ok(())
     }
 
+    /// Chooses the account for one launch attempt, leaving out those that already failed.
+    ///
+    /// With `--require-quota` the choice only sees quota fetched by this call.
+    fn select_for_attempt(
+        &mut self,
+        req: &RunRequest,
+        project_cfg: Option<&ProjectConfig>,
+        cwd: &Path,
+        router: AccountRouter,
+        failed_accounts: &[(AccountId, i32)],
+    ) -> Result<(AccountConfig, ModelBucket, SelectionReason)> {
+        if req.require_quota {
+            // The previous agent may have run for hours: probing an account removed
+            // meanwhile would recreate its profile.
+            self.config.accounts = AppConfig::load(&self.paths.config_file)
+                .with_context(|| format!("failed to load {}", self.paths.config_file.display()))?
+                .accounts;
+        }
+        let candidates: Vec<_> = self
+            .config
+            .accounts
+            .iter()
+            .filter(|account| !failed_accounts.iter().any(|(id, _)| id == &account.id))
+            .cloned()
+            .collect();
+        let measured;
+        let state = if req.require_quota {
+            measured = self.refresh_routing_quota(req, project_cfg, cwd, &candidates)?;
+            &measured
+        } else {
+            &self.state
+        };
+        self.resolve_run_target(req, project_cfg, cwd, router, &candidates, state)
+    }
+
+    /// Probes every candidate that routing could select and returns a state whose account
+    /// statuses are only those measured now, so no cached reading can satisfy the router.
     fn refresh_routing_quota(
         &mut self,
         req: &RunRequest,
         project_cfg: Option<&ProjectConfig>,
-    ) -> Result<()> {
+        cwd: &Path,
+        candidates: &[AccountConfig],
+    ) -> Result<RuntimeState> {
         let targets = self.run_targets(req, project_cfg)?;
-        let accounts: Vec<_> = self
-            .config
-            .accounts
+        // A resumed conversation returns to its account even when that one is disabled.
+        let resume_owner = Self::resume_owner(req, project_cfg, cwd, &targets, &self.state);
+        let accounts: Vec<_> = candidates
             .iter()
             .filter(|account| {
-                account.enabled
-                    && targets
-                        .iter()
-                        .any(|target| target.provider == account.provider)
+                resume_owner.as_ref() == Some(&account.id)
+                    || account.enabled
+                        && targets
+                            .iter()
+                            .any(|target| target.provider == account.provider)
             })
             .cloned()
             .collect();
+        let mut measured = Vec::new();
         if !accounts.is_empty() {
             probe_accounts(
                 &accounts,
@@ -300,10 +330,40 @@ impl App {
                 &mut self.state,
                 false,
                 None,
-                &mut |_| {},
-            )?;
+                &mut |progress| measured.extend(progress.measured.cloned()),
+            )
+            .context("failed to refresh quota")?;
         }
-        Ok(())
+        // Another session may have hit a limit while slower probes were still running.
+        for status in &mut measured {
+            if let Some(latest) = self.state.status_for(&status.account_id) {
+                status.adopt_passive_cooldowns(latest);
+            }
+        }
+        Ok(RuntimeState {
+            statuses: measured,
+            ..self.state.clone()
+        })
+    }
+
+    /// Returns the account owning the conversation being resumed in `cwd`, if this request
+    /// would be routed back to it.
+    fn resume_owner(
+        req: &RunRequest,
+        project_cfg: Option<&ProjectConfig>,
+        cwd: &Path,
+        targets: &[FallbackTarget],
+        state: &RuntimeState,
+    ) -> Option<AccountId> {
+        if req.account.is_some()
+            || Self::chain_name(req, project_cfg).is_some()
+            || !is_resume_invocation(&req.args)
+        {
+            return None;
+        }
+        state
+            .last_cwd_account(cwd, targets.first()?.provider)
+            .cloned()
     }
 
     fn record_rate_limit(&mut self, account: &AccountId, cooldown: CooldownEntry) -> Result<()> {
@@ -345,6 +405,7 @@ impl App {
             cwd,
             AccountRouter::new(policy).require_quota(req.require_quota),
             &self.config.accounts,
+            &self.state,
         )?;
         self.write_routing_explanation(req, out, &account, (policy, reason), project_cfg)?;
         writeln!(out, "target: {}:{bucket}", account.provider)?;
@@ -406,12 +467,16 @@ impl App {
                 writeln!(out, "skipped {}: outside routing targets", alternative.id)?;
             }
             for target in matching {
-                let explanation = self
-                    .routing_status(alternative, &target.bucket, Utc::now(), req.require_quota)
-                    .unwrap_or_else(|| {
-                        "eligible; selection precedence or policy favored the chosen account"
-                            .to_owned()
-                    });
+                let explanation = Self::routing_status(
+                    &self.state,
+                    alternative,
+                    &target.bucket,
+                    Utc::now(),
+                    req.require_quota,
+                )
+                .unwrap_or_else(|| {
+                    "eligible; selection precedence or policy favored the chosen account".to_owned()
+                });
                 writeln!(out, "skipped {} ({target}): {explanation}", alternative.id)?;
             }
         }
@@ -425,6 +490,7 @@ impl App {
         cwd: &Path,
         router: AccountRouter,
         accounts: &[AccountConfig],
+        state: &RuntimeState,
     ) -> Result<(AccountConfig, ModelBucket, SelectionReason)> {
         let now = Utc::now();
 
@@ -445,11 +511,11 @@ impl App {
         let targets = self.run_targets(req, project_cfg)?;
         if let Some(name) = Self::chain_name(req, project_cfg) {
             let (account, bucket) = router
-                .select_from_chain(accounts, &self.state.statuses, &targets, now)
+                .select_from_chain(accounts, &state.statuses, &targets, now)
                 .with_context(|| {
                     format!(
                         "no available account in fallback chain '{name}'; {}; inspect with `tayassu ls` and `tayassu doctor`",
-                        self.unavailable_summary(accounts, &targets, now, req.require_quota)
+                        Self::unavailable_summary(state, accounts, &targets, now, req.require_quota)
                     )
                 })?;
             return Ok((account.clone(), bucket, SelectionReason::Chain));
@@ -459,11 +525,10 @@ impl App {
         let provider = target.provider;
         let bucket = target.bucket.clone();
 
-        if is_resume_invocation(&req.args)
-            && let Some(last_id) = self.state.last_cwd_account(cwd, provider)
-            && let Some(account) = accounts.iter().find(|account| &account.id == last_id)
+        if let Some(last_id) = Self::resume_owner(req, project_cfg, cwd, &targets, state)
+            && let Some(account) = accounts.iter().find(|account| account.id == last_id)
         {
-            if let Some(status) = self.state.status_for(last_id)
+            if let Some(status) = state.status_for(&last_id)
                 && !status.is_available(&bucket, now)
             {
                 warn!(
@@ -473,7 +538,7 @@ impl App {
             }
             if req.require_quota
                 && (router
-                    .resolve_bucket(provider, self.state.status_for(last_id), &bucket, now)
+                    .resolve_bucket(provider, state.status_for(&last_id), &bucket, now)
                     .as_ref()
                     != Some(&bucket))
             {
@@ -492,22 +557,22 @@ impl App {
             && account.enabled
             && account.provider == provider
             && let Some(bucket) =
-                router.resolve_bucket(provider, self.state.status_for(preferred_id), &bucket, now)
+                router.resolve_bucket(provider, state.status_for(preferred_id), &bucket, now)
         {
             return Ok((account.clone(), bucket, SelectionReason::ProjectPreference));
         }
 
         let account = router
-            .select(accounts, &self.state.statuses, provider, &bucket, now)
+            .select(accounts, &state.statuses, provider, &bucket, now)
             .with_context(|| {
                 format!(
                     "{}; inspect with `tayassu ls {provider}` and `tayassu doctor`",
-                    self.unavailable_summary(accounts, &targets, now, req.require_quota)
+                    Self::unavailable_summary(state, accounts, &targets, now, req.require_quota)
                 )
             })?
             .clone();
         let bucket = router
-            .resolve_bucket(provider, self.state.status_for(&account.id), &bucket, now)
+            .resolve_bucket(provider, state.status_for(&account.id), &bucket, now)
             .context("selected model has no confirmed available quota")?;
         Ok((account, bucket, SelectionReason::Policy))
     }
@@ -553,7 +618,7 @@ impl App {
     }
 
     fn routing_status(
-        &self,
+        state: &RuntimeState,
         account: &AccountConfig,
         bucket: &ModelBucket,
         now: DateTime<Utc>,
@@ -562,7 +627,7 @@ impl App {
         if !account.enabled {
             return Some("disabled".to_owned());
         }
-        let status = self.state.status_for(&account.id);
+        let status = state.status_for(&account.id);
         let router = AccountRouter::new(SelectionPolicy::default()).require_quota(require_quota);
         let unknown = || "available quota could not be confirmed".to_owned();
         let Some(status) = status else {
@@ -584,7 +649,7 @@ impl App {
     }
 
     fn unavailable_summary(
-        &self,
+        state: &RuntimeState,
         accounts: &[AccountConfig],
         targets: &[FallbackTarget],
         now: DateTime<Utc>,
@@ -598,13 +663,12 @@ impl App {
                 .filter(|account| account.provider == target.provider)
             {
                 if let Some(reason) =
-                    self.routing_status(account, &target.bucket, now, require_quota)
+                    Self::routing_status(state, account, &target.bucket, now, require_quota)
                 {
                     reasons.push(format!("{} ({target}): {reason}", account.id));
                 }
                 if account.enabled
-                    && let Some(reset) = self
-                        .state
+                    && let Some(reset) = state
                         .status_for(&account.id)
                         .filter(|status| !status.needs_login())
                         .and_then(|status| status.next_available_at(&target.bucket, now))

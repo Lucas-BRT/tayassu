@@ -57,6 +57,8 @@ struct Applied {
     verdict: Verdict,
     report: Vec<String>,
     cleared: Vec<ModelBucket>,
+    /// The account as this run measured it; absent when the probe was interrupted.
+    measured: Option<AccountStatus>,
 }
 
 impl Applied {
@@ -65,6 +67,7 @@ impl Applied {
             verdict,
             report: Vec::new(),
             cleared: Vec::new(),
+            measured: None,
         }
     }
 
@@ -73,7 +76,13 @@ impl Applied {
             verdict: Verdict::Failed { authentication },
             report: vec![line],
             cleared: Vec::new(),
+            measured: None,
         }
+    }
+
+    /// Returns `status` unless this result left it untouched, and so unmeasured.
+    fn measurement(&self, status: AccountStatus) -> Option<AccountStatus> {
+        (self.verdict != Verdict::Interrupted).then_some(status)
     }
 
     fn record_auth_only_failure(status: &mut AccountStatus, account_id: &AccountId) -> Self {
@@ -110,8 +119,26 @@ impl FinishedProbe {
             .last_probed_at
             .is_some_and(|last| last > self.completed_at && last > batch.started_at)
         {
-            return Applied::silent(Verdict::Superseded);
+            // The newer reading stays persisted, but it may have been measured before this
+            // run started, so this run's own result is still handed on, applied to a copy.
+            let mut own = status.clone();
+            let applied = self.apply_to(&mut own, batch, interrupted);
+            return Applied {
+                measured: applied.measurement(own),
+                ..Applied::silent(Verdict::Superseded)
+            };
         }
+        let mut applied = self.apply_to(status, batch, interrupted);
+        applied.measured = applied.measurement(status.clone());
+        applied
+    }
+
+    fn apply_to(
+        self,
+        status: &mut AccountStatus,
+        batch: &ProbeBatch,
+        interrupted: bool,
+    ) -> Applied {
         match self.result {
             Ok(parsed) if !auth_only_replaces_measurements(&parsed, status) => {
                 batch.apply_success(status, parsed, &self.account_id, self.completed_at)
@@ -204,6 +231,7 @@ impl ProbeBatch {
             verdict: Verdict::Ok,
             report,
             cleared,
+            measured: None,
         }
     }
 }
@@ -284,6 +312,9 @@ pub struct ProbeProgress<'a> {
     pub total: usize,
     /// Latest successfully saved state.
     pub state: &'a RuntimeState,
+    /// This account as measured by this run, even when `state` keeps another process's
+    /// newer reading. Absent if the probe was interrupted or its result was not saved.
+    pub measured: Option<&'a AccountStatus>,
 }
 
 /// Probes `targets` in parallel and returns the `(ok, failed)` counts once all have finished.
@@ -376,6 +407,9 @@ fn probe_with<B: ProbeBackend>(
                 completed,
                 total: targets.len(),
                 state,
+                measured: applied
+                    .as_ref()
+                    .and_then(|applied| applied.measured.as_ref()),
             });
             if let Some(applied) = applied.filter(|applied| !applied.cleared.is_empty()) {
                 // A slow notification daemon must not delay the remaining results.
@@ -879,18 +913,22 @@ mod tests {
             }
         });
 
+        let mut measured = RuntimeState::default();
+
         let counts = probe_with(
             &fixture.backend,
             &fixture.targets,
             &state_file,
             &mut state,
             Some(&mut out),
-            &mut |_| {},
+            &mut |progress| measured.statuses.extend(progress.measured.cloned()),
         )
         .expect("probe");
 
         assert_eq!(counts, (1, 0));
         assert_eq!(out.reported_ids(), ["first"]);
+        // Routing gets what this run measured, not the other process's reading.
+        assert_eq!(remaining(&measured, "stale"), Some(FRESH_PERCENT));
         assert_eq!(remaining(&state, "stale"), Some(PRIOR_PERCENT));
         assert_eq!(remaining(&fixture.load(), "stale"), Some(PRIOR_PERCENT));
     }
