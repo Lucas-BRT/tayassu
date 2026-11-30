@@ -291,6 +291,9 @@ impl FromStr for ColorMode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::art::SpriteSize;
+    use crate::cells::SpriteFrame;
+    use crate::pose::Pose;
     use crate::testing::environment;
     use std::collections::HashSet;
 
@@ -372,6 +375,27 @@ mod tests {
                 .map(|pigment| coat.color_of(pigment).to_ansi256())
                 .collect();
             assert_eq!(indexes.len(), CARAPACE.len(), "{coat:?}");
+        }
+    }
+
+    #[test]
+    fn no_two_color_cell_collapses_in_256_colors() {
+        let cells = || {
+            SpriteSize::ALL.into_iter().flat_map(|size| {
+                Pose::all().flat_map(move |pose| SpriteFrame::of(size, pose).rows().flatten())
+            })
+        };
+        for coat in every_coat() {
+            for cell in cells() {
+                let (Some(ink), Some(ground)) = (cell.foreground(), cell.background()) else {
+                    continue;
+                };
+                assert_ne!(
+                    coat.color_of(ink).to_ansi256(),
+                    coat.color_of(ground).to_ansi256(),
+                    "{coat:?} {cell:?}"
+                );
+            }
         }
     }
 
