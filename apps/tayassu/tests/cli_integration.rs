@@ -53,7 +53,10 @@ impl TestEnv {
             .env_remove("TAYASSU_HOST_STATE_FILE")
             .env_remove("TAYASSU_HOST_PROFILES_DIR")
             .env_remove("GH_TOKEN")
-            .env_remove("GITHUB_TOKEN");
+            .env_remove("GITHUB_TOKEN")
+            // Without these, `systemctl --user` cannot reach the developer's user manager.
+            .env_remove("XDG_RUNTIME_DIR")
+            .env_remove("DBUS_SESSION_BUS_ADDRESS");
         command
     }
 
@@ -1863,6 +1866,51 @@ fn nested_fake_home_preserves_host_routing_injects_gh_token_and_cleans_removed_s
     env.run_ok(&["rm", "agy-shared", "--purge"]);
     let state_after_rm = fs::read_to_string(&state_path).expect("read state after rm");
     assert!(!state_after_rm.contains("agy-shared"), "{state_after_rm}");
+}
+
+#[cfg(unix)]
+#[test]
+fn next_command_repairs_a_probe_service_pointing_at_a_replaced_binary() {
+    let env = TestEnv::new();
+    let log = env.dir.path().join("systemctl.log");
+    env.write_mock_script(
+        "systemctl",
+        &format!("#!/bin/sh\necho \"$@\" >> '{}'\n", log.display()),
+    );
+    let exe = fs::canonicalize(env!("CARGO_BIN_EXE_tayassu")).expect("resolve binary");
+    let units = env.dir.path().join("config/systemd/user");
+    fs::create_dir_all(&units).expect("create unit dir");
+    let service = units.join("tayassu-probe.service");
+    let broken = format!(
+        "[Service]\nExecStart=\"{} (deleted)\" probe --notify\n",
+        exe.display()
+    );
+    fs::write(&service, &broken).expect("write broken service");
+    let run = |args: &[&str]| {
+        let output = env
+            .command()
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", env.dir.path().display()),
+            )
+            .args(args)
+            .output()
+            .expect("run tayassu");
+        assert!(output.status.success(), "{args:?}: {output:?}");
+    };
+
+    run(&["uninstall", "--dry-run"]);
+    assert_eq!(fs::read_to_string(&service).expect("read"), broken);
+
+    run(&["ls"]);
+    assert_eq!(
+        fs::read_to_string(&service).expect("read"),
+        broken.replace(" (deleted)", "")
+    );
+    assert_eq!(
+        fs::read_to_string(&log).expect("systemctl log"),
+        "--user daemon-reload\n--user try-restart tayassu-probe.timer\n"
+    );
 }
 
 /// Longest a test waits for a line before declaring the probe output stalled.

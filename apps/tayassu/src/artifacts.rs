@@ -2,7 +2,7 @@
 
 use crate::app::App;
 use crate::shell::{FISH_DIR_NAME, ShellKind, ShellPaths, strip_marked_block};
-use crate::systemd::SystemdUnits;
+use crate::systemd::{Systemctl, SystemdUnits};
 use anyhow::{Context, Result};
 use std::env;
 use std::fs;
@@ -226,7 +226,12 @@ pub struct SystemdTimer {
 }
 
 impl SystemdTimer {
-    fn systemd_dir(app: &App) -> Result<PathBuf> {
+    /// Directory holding the `systemd --user` units under the XDG config root.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the XDG config root cannot be derived.
+    pub fn systemd_dir(app: &App) -> Result<PathBuf> {
         let config_base = app
             .paths
             .config_file
@@ -250,13 +255,15 @@ impl ManagedArtifact for SystemdTimer {
             return Ok(Vec::new());
         }
         let (svc, tmr) = units.install_to(&dir)?;
-        SystemdUnits::reload_daemon_best_effort();
-        Ok(vec![
+        let warning = Systemctl::default().apply_probe_units();
+        let mut changes = vec![
             format!("installed {}", svc.display()),
             format!("installed {}", tmr.display()),
             "installation does not enable the timer; enable with: systemctl --user daemon-reload && systemctl --user enable --now tayassu-probe.timer"
                 .to_owned(),
-        ])
+        ];
+        changes.extend(warning);
+        Ok(changes)
     }
 
     fn planned_removals(&self, app: &App) -> Result<Vec<String>> {
