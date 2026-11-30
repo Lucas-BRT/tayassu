@@ -57,6 +57,19 @@ impl PendingProbe {
         }
     }
 
+    /// For a probe nobody watches: `Some` once it has ended, with whether the job
+    /// itself succeeded.
+    pub(super) fn poll_end(&self) -> Option<bool> {
+        loop {
+            match self.receiver.try_recv() {
+                Ok(ProbeMessage::Account { .. }) => {}
+                Ok(ProbeMessage::Finished(result)) => return Some(result.is_ok()),
+                Err(TryRecvError::Disconnected) => return Some(false),
+                Err(TryRecvError::Empty) => return None,
+            }
+        }
+    }
+
     /// Footer text shown while the probe runs.
     pub(super) fn status_line(&self, spinner: char) -> String {
         match &self.progress {

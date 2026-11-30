@@ -9,6 +9,7 @@ use super::launch::{SessionEnd, SummaryAction, SummaryState};
 use super::options::view::{DryRunFrame, OptionsFrame, dry_run_rows};
 use super::options::{DryRunState, OptionsData, OptionsEffect, OptionsState};
 use super::probe::{PendingProbe, ProbeJob, sync_dashboard_state};
+use super::refresh::Schedule;
 use super::terminal::TerminalGuard;
 use super::theme::Theme;
 use super::view::{fits_minimum, render_backdrop};
@@ -27,10 +28,10 @@ use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
-use toly_core::{AccountConfig, AccountId, StatusLookup};
+use toly_core::{AccountConfig, AccountId, AccountStatus, StatusLookup};
 use toly_mascot::{Mascot, Motion};
 use toly_store::RuntimeState;
-use toly_store::{AnimationSetting, AppConfig};
+use toly_store::{AnimationSetting, AppConfig, RefreshSettings};
 
 /// Spinner shown while a probe runs.
 const SPINNER: &[char] = &['|', '/', '-', '\\'];
@@ -41,6 +42,7 @@ pub(crate) struct UiOptions {
     theme: Theme,
     motion: Motion,
     mouse: bool,
+    refresh: RefreshSettings,
 }
 
 impl UiOptions {
@@ -59,6 +61,7 @@ impl UiOptions {
             theme: Theme::resolve(config.theme, env),
             motion: Motion::resolve(chosen, env),
             mouse: config.mouse,
+            refresh: config.refresh,
         }
     }
 }
@@ -123,23 +126,28 @@ pub(crate) struct Surroundings<'a> {
     pub(crate) update: Option<String>,
 }
 
-/// What keeps the shown state current: a running probe and the state file.
+/// What keeps the shown state current: the state file, the probe the user watches and
+/// the automatic refreshes behind it.
 struct Feed<'a> {
     pending: Option<PendingProbe>,
+    schedule: Schedule,
+    refreshing: Vec<(AccountId, PendingProbe)>,
     state_file: &'a Path,
     seen: Option<SystemTime>,
 }
 
 impl<'a> Feed<'a> {
-    fn new(state_file: &'a Path) -> Self {
+    fn new(state_file: &'a Path, refresh: RefreshSettings) -> Self {
         Self {
             pending: None,
+            schedule: Schedule::new(refresh),
+            refreshing: Vec::new(),
             state_file,
             seen: modified(state_file),
         }
     }
 
-    /// Takes in what the probe reported, or what another process saved.
+    /// Takes in what the probes reported, or what another process saved.
     fn sync(&mut self, state: &mut RuntimeState, status: &mut String) {
         sync_dashboard_state(
             &mut self.pending,
@@ -148,6 +156,44 @@ impl<'a> Feed<'a> {
             &mut self.seen,
             status,
         );
+        self.end_refreshes(state);
+    }
+
+    fn end_refreshes(&mut self, state: &mut RuntimeState) {
+        let mut ended = Vec::new();
+        self.refreshing.retain(|(account, probe)| {
+            let end = probe.poll_end();
+            ended.extend(end.map(|ok| (account.clone(), ok)));
+            end.is_none()
+        });
+        if ended.is_empty() {
+            return;
+        }
+        self.reload(state);
+        for (account, ok) in ended {
+            // A provider that failed is recorded in the state, not in the job's result.
+            let failed = !ok
+                || state
+                    .statuses
+                    .status_for(&account)
+                    .is_some_and(|status: &AccountStatus| status.last_probe_error.is_some());
+            self.schedule.finished(&account, failed);
+        }
+    }
+
+    /// Starts the refreshes that are due. They wait while the user watches a probe.
+    fn refresh(&mut self, host: &impl Host, state: &RuntimeState, now: DateTime<Utc>) {
+        if self.pending.is_some() {
+            return;
+        }
+        for account in self
+            .schedule
+            .take_due(host.accounts(), &state.statuses, now)
+        {
+            let job = host.probe_job(Some(&account));
+            let probe = PendingProbe::start(job, state.clone());
+            self.refreshing.push((account, probe));
+        }
     }
 
     /// Reads the state that a command which had the terminal may have changed.
@@ -159,11 +205,17 @@ impl<'a> Feed<'a> {
         }
     }
 
-    /// Starts `job` unless a probe is already running; whether it started.
-    fn probe(&mut self, job: ProbeJob, state: &RuntimeState) -> bool {
+    /// Starts the watched probe of one account, or of all of them, unless one is
+    /// already running; whether it started.
+    fn probe(&mut self, host: &impl Host, only: Option<&AccountId>, state: &RuntimeState) -> bool {
         let idle = self.pending.is_none();
         if idle {
-            self.pending = Some(PendingProbe::start(job, state.clone()));
+            let now = Utc::now();
+            let asked = host.accounts().iter().map(|account| &account.id);
+            for account in asked.filter(|id| only.is_none_or(|only| only == *id)) {
+                self.schedule.attempted(account, now);
+            }
+            self.pending = Some(PendingProbe::start(host.probe_job(only), state.clone()));
         }
         idle
     }
@@ -596,7 +648,7 @@ impl Interface {
         let end = run_session(guard, look, host, handoff)?;
         feed.reload(state);
         if let Some(account) = end.record.last_account() {
-            feed.probe(host.probe_job(Some(account)), state);
+            feed.probe(host, Some(account), state);
         }
         self.status.clear();
         self.ended = Some(Ended {
@@ -662,7 +714,7 @@ pub(crate) fn run(
     let mut guard = TerminalGuard::enter(options.mouse)?;
     let mut interface = Interface::new(options);
     let opened = Instant::now();
-    let mut feed = Feed::new(surroundings.state_file);
+    let mut feed = Feed::new(surroundings.state_file, options.refresh);
 
     loop {
         if crate::session::INTERRUPTS.pending() {
@@ -671,6 +723,7 @@ pub(crate) fn run(
         feed.sync(runtime_state, &mut interface.status);
         let now = Utc::now();
         let elapsed = opened.elapsed();
+        feed.refresh(host, runtime_state, now);
         if let Some(probe) = &feed.pending {
             interface.show_probe(probe, now);
         }
@@ -748,7 +801,7 @@ pub(crate) fn run(
                 interface.sign_in(&mut guard, host, &mut feed, runtime_state, &account)?;
             }
             Step::Probe => {
-                if feed.probe(host.probe_job(None), runtime_state) {
+                if feed.probe(host, None, runtime_state) {
                     "Probing all accounts...".clone_into(&mut interface.status);
                 }
             }
@@ -765,6 +818,110 @@ pub(crate) fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Arc, Mutex};
+    use toly_core::{ProbeFailure, ProviderKind};
+
+    /// A host whose probes save a reading, failing for the account `down`.
+    struct Probing {
+        accounts: Vec<AccountConfig>,
+        state_file: std::path::PathBuf,
+        asked: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Host for Probing {
+        fn accounts(&self) -> &[AccountConfig] {
+            &self.accounts
+        }
+
+        fn probe_job(&self, only: Option<&AccountId>) -> ProbeJob {
+            let id = only
+                .expect("the schedule probes one account at a time")
+                .clone();
+            self.asked.lock().expect("lock").push(id.to_string());
+            let file = self.state_file.clone();
+            Box::new(move |_, _| {
+                RuntimeState::update_locked(&file, |state| {
+                    let status = state.status_for_mut(&id);
+                    status.last_probed_at = Some(Utc::now());
+                    if id.as_str() == "down" {
+                        status.set_probe_failure(ProbeFailure::other("offline"));
+                    }
+                })?;
+                Ok(String::new())
+            })
+        }
+
+        fn routes(&self, _: &RuntimeState) -> Vec<AgentRoute> {
+            unimplemented!()
+        }
+        fn set_enabled(&mut self, _: &AccountId, _: bool) -> Result<()> {
+            unimplemented!()
+        }
+        fn profile_of(&self, _: &AccountConfig) -> String {
+            unimplemented!()
+        }
+        fn plan(&self, _: &RunRequest, _: &RuntimeState) -> Result<RunPlan> {
+            unimplemented!()
+        }
+        fn run_agent(&mut self, _: &RunRequest, _: &mut dyn RunObserver) -> Result<AgentExit> {
+            unimplemented!()
+        }
+        fn login(&mut self, _: &AccountId) -> Result<()> {
+            unimplemented!()
+        }
+    }
+
+    #[test]
+    fn automatic_refreshes_take_in_readings_without_a_status_and_back_off_failures() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let state_file = dir.path().join("state.json");
+        let account =
+            |id: &str| AccountConfig::new(id.parse().expect("id"), ProviderKind::Codex, id);
+        let host = Probing {
+            accounts: vec![account("up"), account("down")],
+            state_file: state_file.clone(),
+            asked: Arc::default(),
+        };
+        let mut feed = Feed::new(&state_file, RefreshSettings::default());
+        let (mut state, mut status) = (RuntimeState::default(), String::new());
+        let opened = Utc::now();
+
+        feed.refresh(&host, &state, opened);
+        while !feed.refreshing.is_empty() {
+            std::thread::yield_now();
+            feed.sync(&mut state, &mut status);
+        }
+
+        assert_eq!(state.statuses.len(), 2);
+        assert_eq!(status, "");
+        // Past the interval but within the doubled wait of the failed one.
+        feed.refresh(&host, &state, opened + chrono::TimeDelta::seconds(450));
+        assert_eq!(*host.asked.lock().expect("lock"), ["up", "down", "up"]);
+    }
+
+    #[test]
+    fn automatic_refreshes_wait_while_the_user_watches_a_probe() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let state_file = dir.path().join("state.json");
+        let host = Probing {
+            accounts: vec![AccountConfig::new(
+                "up".parse().expect("id"),
+                ProviderKind::Codex,
+                "up",
+            )],
+            state_file: state_file.clone(),
+            asked: Arc::default(),
+        };
+        let mut feed = Feed::new(&state_file, RefreshSettings::default());
+        let state = RuntimeState::default();
+        let id = host.accounts[0].id.clone();
+
+        assert!(feed.probe(&host, Some(&id), &state));
+        feed.refresh(&host, &state, Utc::now() + chrono::TimeDelta::hours(1));
+
+        assert_eq!(feed.refreshing.len(), 0);
+        assert_eq!(*host.asked.lock().expect("lock"), ["up"]);
+    }
 
     #[test]
     fn only_a_run_that_measures_quota_first_launches_without_a_plan() {

@@ -263,8 +263,29 @@ terminal does not announce 24-bit colour, and none when `NO_COLOR` is set. It
 needs no special font. `animations` controls the armadillos, which stay still over
 SSH unless you ask for movement, and `mouse` lets the wheel move the selection.
 
-**Unreleased:** during a probe, each account is refreshed as soon as its provider
-answers, and the dashboard shows how many have finished.
+**Unreleased:** during a probe you ask for, each account is refreshed as soon as
+its provider answers, and the dashboard shows how many have finished.
+
+### Automatic refresh
+
+**Unreleased:** while it is open, the dashboard probes each enabled account again
+when its last reading gets old, so you do not have to press anything. This runs
+the same probes as `toly probe`, one account at a time each, without a status
+message. They wait while a probe you asked for is running, and no new one starts
+while an agent has the terminal.
+
+| Provider | Starting interval |
+| --- | --- |
+| `agy`, `codex`, `copilot`, `opencode` | 5 minutes |
+| `claude` | 10 minutes |
+
+The intervals are deliberately long, to reduce the chance of a provider
+rejecting frequent requests. For a reading right away, choose Probe quotas, or
+press `r` on the accounts screens. An account read recently, by any
+command, is not read again when the dashboard opens. After a failed probe the
+wait doubles each time, up to 30 minutes, and a success restores it. A failed
+refresh is recorded like any failed probe: the last quota is kept.
+[`[refresh]`](configuration.md#refresh) changes the intervals or turns this off.
 
 ## Run an agent
 

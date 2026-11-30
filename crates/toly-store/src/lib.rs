@@ -8,7 +8,7 @@ pub mod project;
 pub mod state;
 
 pub use atomic::{FileLock, Persistable, StorageFormat, create_private_dir_all, write_atomic};
-pub use config::{AnimationSetting, AppConfig, ThemeSetting};
+pub use config::{AnimationSetting, AppConfig, RefreshSettings, ThemeSetting};
 pub use error::StoreError;
 pub use paths::{
     APP_DIR_NAME, CONFIG_FILE_NAME, ENV_HOST_CONFIG_FILE, ENV_HOST_HOME, ENV_HOST_PROFILES_DIR,
@@ -28,6 +28,25 @@ mod tests {
 
     /// Cooldown duration in hours used for persistence round-trip tests.
     const TEST_COOLDOWN_HOURS: i64 = 5;
+
+    #[test]
+    fn refresh_intervals_can_be_set_per_provider_and_turned_off() {
+        let config: AppConfig =
+            toml::from_str("[refresh]\nclaude = 900\ncodex = 0\nagy = 1\n").expect("parses");
+
+        let every = |provider| config.refresh.interval(provider);
+        let seconds = std::time::Duration::from_secs;
+        assert_eq!(every(toly_core::ProviderKind::Claude), Some(seconds(900)));
+        assert_eq!(every(toly_core::ProviderKind::Copilot), Some(seconds(300)));
+        assert_eq!(every(toly_core::ProviderKind::Codex), None);
+        assert_eq!(every(toly_core::ProviderKind::Agy), Some(seconds(60)));
+        assert_eq!(every(toly_core::ProviderKind::Custom), None);
+        let off: AppConfig = toml::from_str("[refresh]\nenabled = false\n").expect("parses");
+        assert_eq!(off.refresh.interval(toly_core::ProviderKind::Claude), None);
+        assert!(toml::from_str::<AppConfig>("[refresh]\nclaud = 1\n").is_err());
+        let written = toml::to_string(&AppConfig::default()).expect("serializes");
+        assert!(!written.contains("refresh"), "{written}");
+    }
 
     #[test]
     fn config_round_trips_atomically() {

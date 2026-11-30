@@ -4,6 +4,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::time::Duration;
 use toly_core::{AccountConfig, AccountId, FallbackTarget, ProviderKind, SelectionPolicy};
 
 /// Sibling lock filename for configuration read-modify-write operations.
@@ -39,6 +40,61 @@ pub enum ThemeSetting {
     Light,
 }
 
+/// Longest a dashboard reading may age before it is read again, per provider, in seconds.
+/// Zero stops the automatic refresh of that provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RefreshSettings {
+    /// Whether the dashboard refreshes by itself at all.
+    pub enabled: bool,
+    pub agy: u64,
+    pub claude: u64,
+    pub codex: u64,
+    pub copilot: u64,
+    pub opencode: u64,
+}
+
+impl RefreshSettings {
+    /// Providers publish no safe polling rate, so the default asks rarely.
+    const DEFAULT_SECONDS: u64 = 5 * 60;
+    /// The Claude usage endpoint is reported to reject frequent requests.
+    const CLAUDE_SECONDS: u64 = 10 * 60;
+    /// Shortest interval honoured; smaller values are raised to it.
+    const MIN_SECONDS: u64 = 60;
+
+    /// How often to refresh an account of `provider`; `None` when it is not refreshed.
+    #[must_use]
+    pub fn interval(&self, provider: ProviderKind) -> Option<Duration> {
+        let seconds = match provider {
+            ProviderKind::Agy => self.agy,
+            ProviderKind::Claude => self.claude,
+            ProviderKind::Codex => self.codex,
+            ProviderKind::Copilot => self.copilot,
+            ProviderKind::Opencode => self.opencode,
+            // A custom CLI has no quota to read.
+            ProviderKind::Custom => 0,
+        };
+        (self.enabled && seconds > 0).then(|| Duration::from_secs(seconds.max(Self::MIN_SECONDS)))
+    }
+
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl Default for RefreshSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            agy: Self::DEFAULT_SECONDS,
+            claude: Self::CLAUDE_SECONDS,
+            codex: Self::DEFAULT_SECONDS,
+            copilot: Self::DEFAULT_SECONDS,
+            opencode: Self::DEFAULT_SECONDS,
+        }
+    }
+}
+
 /// Top-level user configuration persisted in `config.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppConfig {
@@ -58,6 +114,9 @@ pub struct AppConfig {
     /// it takes over the terminal's own text selection.
     #[serde(default)]
     pub mouse: bool,
+    /// Automatic refresh of the dashboard.
+    #[serde(default, skip_serializing_if = "RefreshSettings::is_default")]
+    pub refresh: RefreshSettings,
     /// Named cross-provider fallback chains (e.g. `claude = ["agy:claude", "claude:default"]`).
     #[serde(default)]
     pub fallback_chains: BTreeMap<String, Vec<FallbackTarget>>,
@@ -74,6 +133,7 @@ impl Default for AppConfig {
             animations: AnimationSetting::default(),
             theme: ThemeSetting::default(),
             mouse: false,
+            refresh: RefreshSettings::default(),
             fallback_chains: BTreeMap::new(),
             accounts: Vec::new(),
         }
