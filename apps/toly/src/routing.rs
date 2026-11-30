@@ -107,8 +107,8 @@ impl App {
             }
             let mut command = process::Command::new(executable);
             command.args(&req.args);
-            let status = INTERRUPTS
-                .during_child(|| command.status())
+            let status = command
+                .status()
                 .with_context(|| format!("failed to launch {name}"))?;
             return Ok(status.into());
         }
@@ -671,11 +671,17 @@ mod tests {
     use crate::session::install_ctrlc_handler;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
+    use std::thread;
+    use std::time::Duration;
     use tempfile::TempDir;
     use toly_store::XdgPaths;
 
     /// Executable file mode of the fake agent.
     const SCRIPT_MODE: u32 = 0o755;
+    /// Agent runs repeated to give a late signal handler the chance to show.
+    const PRESS_ROUNDS: usize = 40;
+    /// Longer than a handler running on its own thread takes to catch up.
+    const LATE_HANDLER_WAIT: Duration = Duration::from_millis(20);
     /// Exit status of a fake agent that fails.
     const AGENT_FAILURE_CODE: i32 = 7;
 
@@ -735,19 +741,28 @@ mod tests {
         }
     }
 
-    /// The agent stands in for a terminal, which signals it and `toly` together.
+    /// The agent stands in for a terminal, which signals it and `toly` together. The
+    /// agent often dies on that press, so the press has to be recorded by the time its
+    /// exit is known, or a host would take it as one meant for itself.
     /// Installing the handler is process-wide; nextest runs each test in its own process.
     #[test]
-    fn a_host_can_dismiss_a_ctrl_c_received_while_the_agent_ran() {
+    fn a_ctrl_c_that_ends_the_agent_is_recorded_before_the_run_returns() {
         install_ctrlc_handler();
-        // The wait lets the handler thread run before the agent exits.
-        let mut host = Host::new("kill -INT $PPID\nsleep 0.5");
+        let mut host = Host::new("kill -INT $PPID");
 
-        assert_eq!(host.run(), AgentExit::SUCCESS);
-
-        assert!(INTERRUPTS.pending(), "the CLI must still see the press");
-        INTERRUPTS.dismiss_child_interrupts();
-        assert!(!INTERRUPTS.pending(), "the host must not end");
+        for round in 0..PRESS_ROUNDS {
+            assert_eq!(host.run(), AgentExit::SUCCESS);
+            assert!(
+                INTERRUPTS.pending(),
+                "round {round}: the press arrived late"
+            );
+            INTERRUPTS.clear();
+            thread::sleep(LATE_HANDLER_WAIT);
+            assert!(
+                !INTERRUPTS.pending(),
+                "round {round}: counted as the host's"
+            );
+        }
     }
 
     /// A host that outlives the agent, such as the TUI, must get the status back.

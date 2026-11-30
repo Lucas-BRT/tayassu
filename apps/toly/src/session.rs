@@ -1,66 +1,48 @@
 use anyhow::{Context, Result, ensure};
+use signal_hook::consts::SIGINT;
 use std::fmt;
 use std::fs;
 use std::path::PathBuf;
 use std::process;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock};
 use toly_core::{AccountConfig, AccountId, AccountStatus};
 use toly_store::{AppConfig, RuntimeState, XdgPaths};
 
-/// The `Ctrl-C` presses received by this process.
+/// Whether this process received `Ctrl-C`.
 pub static INTERRUPTS: Interrupts = Interrupts::new();
 
-/// Counts SIGINT, telling apart the presses that arrived while a child had the terminal.
+/// Remembers SIGINT until someone forgets it.
 ///
-/// A terminal delivers `Ctrl-C` to the child and to `toly` alike. The CLI ends either
-/// way, but a host that outlives the child must not take that press as meant for itself.
+/// A terminal delivers `Ctrl-C` to a child and to `toly` alike. The CLI ends either way.
+/// A host that outlives the child forgets the press once it has the terminal back: its
+/// interface reads `Ctrl-C` as a key there, so a pending signal is never meant for it.
 #[derive(Debug)]
 pub struct Interrupts {
-    pending: AtomicUsize,
-    during_children: AtomicUsize,
+    /// Set by the signal handler itself, so that a press that also ended a child is seen
+    /// as soon as the child's exit is. A handler on another thread could be late.
+    pending: LazyLock<Arc<AtomicBool>>,
 }
 
 impl Interrupts {
     pub const fn new() -> Self {
         Self {
-            pending: AtomicUsize::new(0),
-            during_children: AtomicUsize::new(0),
+            pending: LazyLock::new(Arc::default),
         }
     }
 
-    /// Records one press.
-    pub fn raise(&self) {
-        self.pending.fetch_add(1, Ordering::SeqCst);
-    }
-
-    /// Whether any press is waiting to be acted on.
+    /// Whether a press is waiting to be acted on.
     pub fn pending(&self) -> bool {
-        self.pending.load(Ordering::SeqCst) > 0
+        self.pending.load(Ordering::SeqCst)
     }
 
-    /// Runs `child`, attributing to it the presses that arrive meanwhile. They stay pending.
-    pub fn during_child<T>(&self, child: impl FnOnce() -> T) -> T {
-        let before = self.pending.load(Ordering::SeqCst);
-        let result = child();
-        let arrived = self.pending.load(Ordering::SeqCst).saturating_sub(before);
-        self.during_children.fetch_add(arrived, Ordering::SeqCst);
-        result
-    }
-
-    /// Forgets the pending presses if every one of them arrived while a child was running.
-    ///
-    /// A single press from any other moment keeps them all pending. For a host to call
-    /// once control returns to it.
+    /// Forgets the presses received so far.
     #[cfg_attr(
         not(test),
         expect(dead_code, reason = "for the TUI run flow, delivery 6 of issue #62")
     )]
-    pub fn dismiss_child_interrupts(&self) {
-        let from_children = self.during_children.swap(0, Ordering::SeqCst);
-        // Fails, keeping the presses, when the total includes any other one.
-        let _ = self
-            .pending
-            .compare_exchange(from_children, 0, Ordering::SeqCst, Ordering::SeqCst);
+    pub fn clear(&self) {
+        self.pending.store(false, Ordering::SeqCst);
     }
 }
 
@@ -68,10 +50,11 @@ impl Interrupts {
 #[cfg(target_os = "linux")]
 const PROC_STAT_STARTTIME_INDEX: usize = 19;
 
-/// Installs a Ctrl-C handler that records presses in [`INTERRUPTS`].
-/// On systems where ctrlc isn't available (e.g. some Windows configs), it gracefully no-ops.
+/// Records `Ctrl-C` in [`INTERRUPTS`] instead of ending the process.
+///
+/// If the handler cannot be installed, `Ctrl-C` keeps ending the process.
 pub fn install_ctrlc_handler() {
-    let _ = ctrlc::set_handler(|| INTERRUPTS.raise());
+    let _ = signal_hook::flag::register(SIGINT, Arc::clone(&INTERRUPTS.pending));
 }
 
 /// Returns an OS start-time token for `pid` when the process is alive, or `None` when exited.
@@ -192,54 +175,5 @@ impl Drop for SessionGuard {
         let _ = RuntimeState::update_locked(&self.state_file, |state| {
             state.status_for_mut(&id).remove_session(process::id());
         });
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn presses_during_a_child_stay_pending_until_dismissed() {
-        let interrupts = Interrupts::new();
-
-        interrupts.during_child(|| {
-            interrupts.raise();
-            interrupts.raise();
-        });
-
-        assert!(interrupts.pending());
-        interrupts.dismiss_child_interrupts();
-        assert!(!interrupts.pending());
-    }
-
-    #[test]
-    fn a_press_outside_any_child_cannot_be_dismissed() {
-        for press_before in [true, false] {
-            let interrupts = Interrupts::new();
-            if press_before {
-                interrupts.raise();
-            }
-            interrupts.during_child(|| interrupts.raise());
-            if !press_before {
-                interrupts.raise();
-            }
-
-            interrupts.dismiss_child_interrupts();
-
-            assert!(interrupts.pending(), "press before: {press_before}");
-        }
-    }
-
-    #[test]
-    fn dismissing_forgets_earlier_children_so_a_later_press_counts() {
-        let interrupts = Interrupts::new();
-        interrupts.during_child(|| interrupts.raise());
-        interrupts.dismiss_child_interrupts();
-
-        interrupts.raise();
-        interrupts.dismiss_child_interrupts();
-
-        assert!(interrupts.pending());
     }
 }
