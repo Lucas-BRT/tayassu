@@ -1909,6 +1909,15 @@ name = "tayassu-macros"
 version = "0.6.1"
 
 [[package]]
+name = "tayassu-mascot"
+version = "0.6.1"
+dependencies = [
+ "ratatui",
+ "tayassu-core",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "tayassu-providers"
 version = "0.6.1"
 dependencies = [

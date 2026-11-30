@@ -4,6 +4,7 @@ members = [
     "apps/tayassu",
     "crates/tayassu-core",
     "crates/tayassu-macros",
+    "crates/tayassu-mascot",
     "crates/tayassu-providers",
     "crates/tayassu-store",
 ]
@@ -42,6 +43,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 tayassu-core = { path = "crates/tayassu-core" }
 tayassu-macros = { path = "crates/tayassu-macros" }
+tayassu-mascot = { path = "crates/tayassu-mascot" }
 tayassu-providers = { path = "crates/tayassu-providers" }
 tayassu-store = { path = "crates/tayassu-store" }
 
