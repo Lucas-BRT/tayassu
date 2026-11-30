@@ -10,7 +10,7 @@ use std::io::ErrorKind;
 use std::path::Path;
 use tayassu_core::{
     AGY_PROBE_COOLDOWN_REASON_PREFIX, AccountConfig, CooldownEntry, DEFAULT_FALLBACK_COOLDOWN_SECS,
-    ModelBucket, ProviderKind, QuotaWindow, RemainingPercent,
+    ModelBucket, ProviderKind, QuotaWindow, RemainingPercent, Sharing,
 };
 
 /// Native config directory env var supported by Claude Code CLI.
@@ -144,13 +144,13 @@ const AGY_AUTH_PATHS: &[&str] = &[
 ];
 
 /// Profile-relative auth files cleared when initializing a brand-new `claude` account.
-const CLAUDE_AUTH_PATHS: &[&str] = &[".credentials.json", ".claude.json"];
+const CLAUDE_AUTH_PATHS: &[&str] = &[".credentials.json", ".claude.json", ANTHROPIC_CONFIG_SUBDIR];
 
 /// Profile-relative auth files cleared when initializing a brand-new `codex` account.
 const CODEX_AUTH_PATHS: &[&str] = &["auth.json"];
 
 /// Profile-relative auth files cleared when initializing a brand-new `copilot` account.
-const COPILOT_AUTH_PATHS: &[&str] = &["config.json", "hosts.json"];
+const COPILOT_AUTH_PATHS: &[&str] = &["config.json", "hosts.json", GH_CONFIG_SUBDIR];
 
 /// Profile-relative auth files cleared when initializing a brand-new `opencode` account.
 const OPENCODE_AUTH_PATHS: &[&str] = &[
@@ -207,6 +207,174 @@ const COPILOT_MAPPED_LINKS: &[(&str, &str)] = &[
     (".copilot/instructions", "instructions"),
 ];
 
+/// Env var moving the Anthropic profile directory, which `CLAUDE_CONFIG_DIR` does not move.
+const ENV_ANTHROPIC_CONFIG_DIR: &str = "ANTHROPIC_CONFIG_DIR";
+
+/// Profile subdirectory used as the Anthropic profile directory.
+const ANTHROPIC_CONFIG_SUBDIR: &str = "anthropic";
+
+/// Env var moving the `gh` configuration, which `copilot` reads as a login fallback.
+const ENV_GH_CONFIG_DIR: &str = "GH_CONFIG_DIR";
+
+/// Profile subdirectory used as the `gh` configuration directory of a `copilot` account.
+const GH_CONFIG_SUBDIR: &str = "gh";
+
+/// Extra variables removed for allowlist `claude` accounts: other credential sources.
+const CLAUDE_ALLOWLIST_REMOVED_ENV: &[&str] = &[
+    "ANTHROPIC_PROFILE",
+    "ANTHROPIC_FEDERATION_RULE_ID",
+    "ANTHROPIC_ORGANIZATION_ID",
+    "ANTHROPIC_IDENTITY_TOKEN",
+    "ANTHROPIC_IDENTITY_TOKEN_FILE",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
+];
+
+/// Extra variables removed for allowlist `codex` accounts.
+const CODEX_ALLOWLIST_REMOVED_ENV: &[&str] = &["CODEX_ACCESS_TOKEN"];
+
+/// Extra variables removed for allowlist `copilot` accounts.
+const COPILOT_ALLOWLIST_REMOVED_ENV: &[&str] = &["GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"];
+
+/// Extra variables removed for allowlist `agy` accounts: Google default credentials.
+const AGY_ALLOWLIST_REMOVED_ENV: &[&str] = &[
+    "AGY_ADC_AUTH",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "CLOUDSDK_CONFIG",
+];
+
+/// Extra variables removed for allowlist `opencode` accounts: host config, database and cloud
+/// credential sources.
+const OPENCODE_ALLOWLIST_REMOVED_ENV: &[&str] = &[
+    "OPENCODE_CONFIG",
+    "OPENCODE_CONFIG_DIR",
+    "OPENCODE_CONFIG_CONTENT",
+    "OPENCODE_DB",
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "AWS_PROFILE",
+    "AWS_SHARED_CREDENTIALS_FILE",
+    "AWS_CONFIG_FILE",
+    "AWS_WEB_IDENTITY_TOKEN_FILE",
+    "AWS_BEARER_TOKEN_BEDROCK",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "CLOUDSDK_CONFIG",
+    "AZURE_CONFIG_DIR",
+];
+
+/// Provider-specific entries shared with allowlist `agy` accounts, on top of the tooling list.
+const AGY_ALLOWLIST_HOME_LINKS: &[&str] = &[
+    ".local/bin",
+    ".agents",
+    ".gemini/skills",
+    ".gemini/antigravity-cli/skills",
+    ".gemini/config/mcp_config.json",
+    ".gemini/config/hooks.json",
+    ".gemini/config/plugins",
+    ".gemini/config/skills",
+    ".gemini/GEMINI.md",
+];
+
+/// Provider-specific entries shared with allowlist `opencode` accounts, on top of the tooling
+/// list.
+const OPENCODE_ALLOWLIST_HOME_LINKS: &[&str] = &[
+    ".opencode/bin",
+    ".agents",
+    ".claude/skills",
+    ".config/opencode/skills",
+    ".config/opencode/plugins",
+    ".config/opencode/commands",
+    ".config/opencode/agent",
+    ".config/opencode/agents",
+    ".config/opencode/AGENTS.md",
+];
+
+/// Mapped links only allowlist `claude` accounts get.
+const CLAUDE_ALLOWLIST_MAPPED_LINKS: &[(&str, &str)] = &[
+    (".claude/rules", "rules"),
+    (".claude/output-styles", "output-styles"),
+    (".claude/workflows", "workflows"),
+];
+
+/// Mapped links only allowlist `copilot` accounts get.
+const COPILOT_ALLOWLIST_MAPPED_LINKS: &[(&str, &str)] = &[
+    (
+        ".copilot/copilot-instructions.md",
+        "copilot-instructions.md",
+    ),
+    (".copilot/agents", "agents"),
+];
+
+/// Top-level `codex` `config.toml` keys copied into an allowlist profile. Model providers and
+/// login settings are left out because they can hold credentials or select a login.
+const CODEX_ALLOWLIST_CONFIG_KEYS: &[&str] = &[
+    "agents",
+    "approval_policy",
+    "developer_instructions",
+    "features",
+    "file_opener",
+    "hide_agent_reasoning",
+    "history",
+    "instructions",
+    "marketplaces",
+    "mcp_servers",
+    "model",
+    "model_instructions_file",
+    "model_reasoning_effort",
+    "model_reasoning_summary",
+    "model_verbosity",
+    "notify",
+    "personality",
+    "plugins",
+    "project_doc_fallback_filenames",
+    "project_doc_max_bytes",
+    "project_root_markers",
+    "projects",
+    "sandbox_mode",
+    "sandbox_workspace_write",
+    "show_raw_agent_reasoning",
+    "skills",
+    "tool_output_token_limit",
+    "tui",
+    "web_search",
+];
+
+/// Real-home paths where `agy` or its Google credential chain keeps a login.
+const AGY_LOGIN_PATHS: &[&str] = &[
+    ".gemini/antigravity-cli/antigravity-oauth-token",
+    ".config/antigravity",
+    ".config/gcloud",
+    ".local/share/keyrings",
+];
+
+/// Real-home paths where `opencode` or its cloud credential chains keep a login.
+const OPENCODE_LOGIN_PATHS: &[&str] = &[
+    ".local/share/opencode",
+    ".config/opencode/opencode.json",
+    ".config/opencode/opencode.jsonc",
+    ".config/gcloud",
+    ".aws",
+    ".azure",
+    ".local/share/keyrings",
+];
+
+/// Real-home paths never shared with an allowlist `custom` account, even when declared.
+const CUSTOM_LOGIN_PATHS: &[&str] = &[".local/share/keyrings"];
+
+/// What `tayassu` cannot separate for `agy`.
+const AGY_LOGIN_CAVEAT: &str = "separate Antigravity logins rely on the undocumented AGY_CLI_FORCE_FILE_TOKEN_STORAGE switch; check the account shown by agy";
+
+/// What `tayassu` cannot separate for `copilot`.
+const COPILOT_LOGIN_CAVEAT: &str = "a Copilot or `gh` login kept in the system keyring can still be picked up; check the signed-in account";
+
+/// What `tayassu` cannot separate for `opencode`.
+const OPENCODE_LOGIN_CAVEAT: &str = "tayassu cannot block the system keyring; check the connected accounts with `opencode auth list`";
+
+/// What `tayassu` cannot separate for custom CLIs.
+const CUSTOM_LOGIN_CAVEAT: &str = "tayassu does not know where this tool keeps its login; shared paths, the system keyring and environment variables can still carry one, so check the signed-in account";
+
 /// First port of the range used for per-account `opencode` managed services (host default is 49374).
 const OPENCODE_SERVICE_PORT_BASE: u16 = 50_000;
 
@@ -228,6 +396,40 @@ pub struct HostMigrationSpec {
     pub dest_rel: &'static str,
     /// Whether `tayassu import --move-auth` removes `source_rel` after verified copy.
     pub removable_on_move: bool,
+}
+
+/// What a [`Sharing::Allowlist`] account of one provider shares and separates, on top of the
+/// provider's own settings.
+#[derive(Debug, Clone, Copy)]
+pub struct AllowlistSpec {
+    /// Provider entries linked into a `FakeHome` profile, replacing
+    /// [`ProviderSpec::extra_home_links`]. [`DEFAULT_SHARED_HOME_LINKS`] always applies.
+    pub home_links: &'static [&'static str],
+    /// Mapped links added to [`ProviderSpec::mapped_links`].
+    pub mapped_links: &'static [(&'static str, &'static str)],
+    /// Variables removed in addition to the provider's usual ones.
+    pub removed_env: &'static [&'static str],
+    /// Variables pointed at a subdirectory of the profile, as `(name, subdirectory)`.
+    pub private_env_dirs: &'static [(&'static str, &'static str)],
+    /// Real-home login locations that `shared_home_links` must not expose.
+    pub login_paths: &'static [&'static str],
+    /// When set, TOML seed files keep only these top-level keys.
+    pub seed_toml_keys: Option<&'static [&'static str]>,
+    /// What `tayassu` cannot separate for this provider, if anything.
+    pub login_caveat: Option<&'static str>,
+}
+
+impl AllowlistSpec {
+    /// A specification that adds nothing.
+    const NONE: Self = Self {
+        home_links: &[],
+        mapped_links: &[],
+        removed_env: &[],
+        private_env_dirs: &[],
+        login_paths: &[],
+        seed_toml_keys: None,
+        login_caveat: None,
+    };
 }
 
 /// Static declarative metadata shared across [`ProviderAdapter`] implementations.
@@ -259,6 +461,46 @@ pub struct ProviderSpec {
     pub update_safety_note: &'static str,
     /// Whether imported accounts always require an interactive `tayassu login`.
     pub always_requires_relogin: bool,
+    /// Behaviour of [`Sharing::Allowlist`] accounts.
+    pub allowlist: AllowlistSpec,
+}
+
+impl ProviderSpec {
+    /// Adds to `env` what `account` takes from the real home, according to its [`Sharing`].
+    fn apply_sharing(
+        &self,
+        account: &AccountConfig,
+        env: ProfileEnvironment,
+    ) -> ProfileEnvironment {
+        let allowlist = match account.sharing {
+            Sharing::Legacy => AllowlistSpec::NONE,
+            Sharing::Allowlist => self.allowlist,
+        };
+        let links = self
+            .mapped_links
+            .iter()
+            .chain(allowlist.mapped_links)
+            .map(|&(src, dst)| SharedLink::mapped(src, dst))
+            .collect();
+        let seed_files = self
+            .seed_files
+            .iter()
+            .map(|&(src, dst)| SharedLink::mapped(src, dst))
+            .collect();
+        let private_dirs: Vec<(&str, String)> = allowlist
+            .private_env_dirs
+            .iter()
+            .map(|&(name, subdir)| (name, env.profile_dir.join(subdir).display().to_string()))
+            .collect();
+        env.with_mirror(account.sharing.is_legacy() && account.mirror_home)
+            .with_env(private_dirs)
+            .with_removed_env(allowlist.removed_env.iter().copied())
+            .with_extra_links(links)
+            .with_json_merges(self.json_merges.to_vec())
+            .with_seed_files(seed_files)
+            .with_seed_toml_keys(allowlist.seed_toml_keys)
+            .with_login_paths(allowlist.login_paths)
+    }
 }
 
 const AGY_SPEC: ProviderSpec = ProviderSpec {
@@ -292,6 +534,13 @@ const AGY_SPEC: ProviderSpec = ProviderSpec {
     }],
     update_safety_note: "Uses fake HOME with ~/.local/bin symlinked so agy update updates the shared host binary",
     always_requires_relogin: true,
+    allowlist: AllowlistSpec {
+        home_links: AGY_ALLOWLIST_HOME_LINKS,
+        removed_env: AGY_ALLOWLIST_REMOVED_ENV,
+        login_paths: AGY_LOGIN_PATHS,
+        login_caveat: Some(AGY_LOGIN_CAVEAT),
+        ..AllowlistSpec::NONE
+    },
 };
 
 const CLAUDE_SPEC: ProviderSpec = ProviderSpec {
@@ -337,6 +586,12 @@ const CLAUDE_SPEC: ProviderSpec = ProviderSpec {
     ],
     update_safety_note: "Uses CLAUDE_CONFIG_DIR; ~/.local/share/claude/versions and auto-updater stay untouched",
     always_requires_relogin: false,
+    allowlist: AllowlistSpec {
+        mapped_links: CLAUDE_ALLOWLIST_MAPPED_LINKS,
+        removed_env: CLAUDE_ALLOWLIST_REMOVED_ENV,
+        private_env_dirs: &[(ENV_ANTHROPIC_CONFIG_DIR, ANTHROPIC_CONFIG_SUBDIR)],
+        ..AllowlistSpec::NONE
+    },
 };
 
 const CODEX_SPEC: ProviderSpec = ProviderSpec {
@@ -364,6 +619,11 @@ const CODEX_SPEC: ProviderSpec = ProviderSpec {
     ],
     update_safety_note: "Uses CODEX_HOME; ~/.codex/packages/standalone binary and auto-updater stay untouched",
     always_requires_relogin: false,
+    allowlist: AllowlistSpec {
+        removed_env: CODEX_ALLOWLIST_REMOVED_ENV,
+        seed_toml_keys: Some(CODEX_ALLOWLIST_CONFIG_KEYS),
+        ..AllowlistSpec::NONE
+    },
 };
 
 const COPILOT_SPEC: ProviderSpec = ProviderSpec {
@@ -401,6 +661,13 @@ const COPILOT_SPEC: ProviderSpec = ProviderSpec {
     ],
     update_safety_note: "Uses COPILOT_HOME; ~/.local/bin/copilot and auto-updater stay untouched",
     always_requires_relogin: false,
+    allowlist: AllowlistSpec {
+        mapped_links: COPILOT_ALLOWLIST_MAPPED_LINKS,
+        removed_env: COPILOT_ALLOWLIST_REMOVED_ENV,
+        private_env_dirs: &[(ENV_GH_CONFIG_DIR, GH_CONFIG_SUBDIR)],
+        login_caveat: Some(COPILOT_LOGIN_CAVEAT),
+        ..AllowlistSpec::NONE
+    },
 };
 
 const OPENCODE_SPEC: ProviderSpec = ProviderSpec {
@@ -433,6 +700,13 @@ const OPENCODE_SPEC: ProviderSpec = ProviderSpec {
     ],
     update_safety_note: "Uses fake HOME with ~/.opencode/bin symlinked so opencode upgrade updates the shared host binary",
     always_requires_relogin: false,
+    allowlist: AllowlistSpec {
+        home_links: OPENCODE_ALLOWLIST_HOME_LINKS,
+        removed_env: OPENCODE_ALLOWLIST_REMOVED_ENV,
+        login_paths: OPENCODE_LOGIN_PATHS,
+        login_caveat: Some(OPENCODE_LOGIN_CAVEAT),
+        ..AllowlistSpec::NONE
+    },
 };
 
 const CUSTOM_SPEC: ProviderSpec = ProviderSpec {
@@ -449,6 +723,11 @@ const CUSTOM_SPEC: ProviderSpec = ProviderSpec {
     migration_files: &[],
     update_safety_note: "Custom provider; manage updates and credentials manually",
     always_requires_relogin: true,
+    allowlist: AllowlistSpec {
+        login_paths: CUSTOM_LOGIN_PATHS,
+        login_caveat: Some(CUSTOM_LOGIN_CAVEAT),
+        ..AllowlistSpec::NONE
+    },
 };
 
 /// Command arguments used to probe usage or auth status non-interactively for a provider.
@@ -486,8 +765,12 @@ pub trait ProviderAdapter: Send + Sync {
         if let Some(var_name) = self.spec().native_env_var {
             IsolationStrategy::NativeEnvVar { var_name }
         } else {
+            let provider_links = match account.sharing {
+                Sharing::Legacy => self.spec().extra_home_links,
+                Sharing::Allowlist => self.spec().allowlist.home_links,
+            };
             IsolationStrategy::FakeHome {
-                shared_links: resolved_shared_links(account, self.spec().extra_home_links),
+                shared_links: resolved_shared_links(account, provider_links),
             }
         }
     }
@@ -579,23 +862,12 @@ pub trait ProviderAdapter: Send + Sync {
         let profile_dir = profiles_root
             .join(self.kind().as_str())
             .join(account.id.as_str());
-        let extra_links = spec
-            .mapped_links
-            .iter()
-            .map(|&(src, dst)| SharedLink::mapped(src, dst))
-            .collect();
-        let seed_files = spec
-            .seed_files
-            .iter()
-            .map(|&(src, dst)| SharedLink::mapped(src, dst))
-            .collect();
-        ProfileEnvironment::new(profile_dir, self.isolation(account))
-            .with_mirror(account.mirror_home)
-            .with_env(self.extra_env_vars().iter().copied())
-            .with_removed_env(self.stripped_env_vars_for(account))
-            .with_extra_links(extra_links)
-            .with_json_merges(spec.json_merges.to_vec())
-            .with_seed_files(seed_files)
+        spec.apply_sharing(
+            account,
+            ProfileEnvironment::new(profile_dir, self.isolation(account))
+                .with_env(self.extra_env_vars().iter().copied())
+                .with_removed_env(self.stripped_env_vars_for(account)),
+        )
     }
 
     /// Parses raw usage or auth status output into quota windows and cooldowns.
@@ -1007,11 +1279,12 @@ impl ProviderAdapter for OpencodeAdapter {
         let profile_dir = profiles_root
             .join(self.kind().as_str())
             .join(account.id.as_str());
-        ProfileEnvironment::new(profile_dir, self.isolation(account))
-            .with_mirror(account.mirror_home)
-            .with_removed_env(self.stripped_env_vars_for(account))
-            .with_json_merges(spec.json_merges.to_vec())
-            .with_service_port(opencode_service_port(account.id.as_str()))
+        spec.apply_sharing(
+            account,
+            ProfileEnvironment::new(profile_dir, self.isolation(account))
+                .with_removed_env(self.stripped_env_vars_for(account)),
+        )
+        .with_service_port(opencode_service_port(account.id.as_str()))
     }
 
     fn probe_command(&self) -> Option<ProbeCommand> {

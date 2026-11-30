@@ -1,5 +1,5 @@
 use crate::error::ProviderError;
-use crate::mirror::{BACKUP_SUFFIX, mirror_plan, skip_roots};
+use crate::mirror::{BACKUP_SUFFIX, data_root_rel, mirror_plan, skip_roots};
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -18,6 +18,9 @@ pub const OPENCODE_SERVICE_CONFIG: &str = ".config/opencode/service.json";
 
 /// JSON key holding the managed-service port inside [`OPENCODE_SERVICE_CONFIG`].
 const SERVICE_PORT_KEY: &str = "port";
+
+/// File extension of seed files that can be reduced to selected keys.
+const TOML_EXTENSION: &str = "toml";
 
 /// Advisory lock file inside each profile directory serializing `prepare()` mutations.
 const PROFILE_LOCK_FILE: &str = ".tayassu-profile.lock";
@@ -174,6 +177,10 @@ pub struct ProfileEnvironment {
     pub seed_files: Vec<SharedLink>,
     /// Whether `prepare` mirrors the real home into a `FakeHome` profile.
     pub mirror: bool,
+    /// When set, TOML [`Self::seed_files`] keep only these top-level keys.
+    pub seed_toml_keys: Option<&'static [&'static str]>,
+    /// Real-home login locations that no `FakeHome` link may expose. Empty means unchecked.
+    pub login_paths: &'static [&'static str],
 }
 
 impl ProfileEnvironment {
@@ -218,6 +225,8 @@ impl ProfileEnvironment {
             json_merges: Vec::new(),
             seed_files: Vec::new(),
             mirror: false,
+            seed_toml_keys: None,
+            login_paths: &[],
         }
     }
 
@@ -280,6 +289,45 @@ impl ProfileEnvironment {
         self
     }
 
+    /// Restricts TOML seed files to `keys` when given.
+    #[must_use]
+    pub fn with_seed_toml_keys(mut self, keys: Option<&'static [&'static str]>) -> Self {
+        self.seed_toml_keys = keys;
+        self
+    }
+
+    /// Sets the real-home login locations that no `FakeHome` link may expose.
+    #[must_use]
+    pub fn with_login_paths(mut self, paths: &'static [&'static str]) -> Self {
+        self.login_paths = paths;
+        self
+    }
+
+    /// Rejects `FakeHome` links that contain, or sit inside, a login location or the `tayassu`
+    /// data root.
+    fn ensure_links_keep_logins_private(&self, real_home: &Path) -> Result<(), ProviderError> {
+        let IsolationStrategy::FakeHome { shared_links } = &self.strategy else {
+            return Ok(());
+        };
+        if self.login_paths.is_empty() {
+            return Ok(());
+        }
+        let data_root = data_root_rel(&self.profile_dir, real_home);
+        for link in shared_links {
+            let path = validate_relative_link(link)?;
+            let exposes_login = self
+                .login_paths
+                .iter()
+                .map(Path::new)
+                .chain(data_root.as_deref())
+                .any(|login| path.starts_with(login) || login.starts_with(path));
+            if exposes_login {
+                return Err(ProviderError::SharedLinkExposesLogin { path: link.clone() });
+            }
+        }
+        Ok(())
+    }
+
     /// Returns all configured [`SharedLink`] mappings for this profile.
     #[must_use]
     pub fn all_shared_links(&self) -> Vec<SharedLink> {
@@ -317,6 +365,7 @@ impl ProfileEnvironment {
     ///
     /// Returns [`ProviderError`] if path validation, locking, directory creation, or I/O fails.
     pub fn prepare(&self, real_home: &Path) -> Result<(), ProviderError> {
+        self.ensure_links_keep_logins_private(real_home)?;
         let mut links = self.all_shared_links();
         let mut mirrored = BTreeSet::new();
         if self.mirror && matches!(self.strategy, IsolationStrategy::FakeHome { .. }) {
@@ -341,7 +390,12 @@ impl ProfileEnvironment {
         create_private_dir_all(&state_root)?;
 
         reconcile_symlinks(&self.profile_dir, &state_root, real_home, &links, &mirrored)?;
-        seed_missing_files(&state_root, real_home, &self.seed_files)?;
+        seed_missing_files(
+            &state_root,
+            real_home,
+            &self.seed_files,
+            self.seed_toml_keys,
+        )?;
         for merge in &self.json_merges {
             merge_json_keys(&state_root, real_home, merge)?;
         }
@@ -532,6 +586,7 @@ fn seed_missing_files(
     state_root: &Path,
     real_home: &Path,
     seed_files: &[SharedLink],
+    toml_keys: Option<&[&str]>,
 ) -> Result<(), ProviderError> {
     for seed in seed_files {
         let src_rel = validate_relative_link(&seed.source_rel)?;
@@ -541,13 +596,31 @@ fn seed_missing_files(
         if !source_path.is_file() || dest_path.symlink_metadata().is_ok() {
             continue;
         }
-        let bytes = fs::read(&source_path).map_err(|source| ProviderError::Io {
-            path: source_path,
+        let mut bytes = fs::read(&source_path).map_err(|source| ProviderError::Io {
+            path: source_path.clone(),
             source,
         })?;
+        if let Some(keys) = toml_keys
+            && dst_rel.extension().is_some_and(|ext| ext == TOML_EXTENSION)
+        {
+            let Some(filtered) = filter_toml_keys(&bytes, keys) else {
+                // The parse error is not logged: it quotes the file, which can hold tokens.
+                tracing::warn!(path = %source_path.display(), "not copied: unable to parse TOML");
+                continue;
+            };
+            bytes = filtered;
+        }
         write_bytes_atomic(&dest_path, &bytes)?;
     }
     Ok(())
+}
+
+/// Returns the TOML document in `bytes` reduced to the top-level `keys`, or `None` when it
+/// cannot be parsed.
+fn filter_toml_keys(bytes: &[u8], keys: &[&str]) -> Option<Vec<u8>> {
+    let mut table: toml::Table = toml::from_str(std::str::from_utf8(bytes).ok()?).ok()?;
+    table.retain(|key, _| keys.contains(&key));
+    toml::to_string_pretty(&table).ok().map(String::into_bytes)
 }
 
 fn merge_json_keys(

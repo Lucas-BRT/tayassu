@@ -18,6 +18,9 @@ const SENSITIVE_CRED_FILES: &[&str] = &[
     ".config/antigravity/plugin-secrets.json",
 ];
 
+/// Warning for accounts created before login separation was the default.
+const LEGACY_SHARING_WARNING: &str = "created without `sharing = \"allowlist\"`: it may use or overwrite logins from your real home; nothing changes until you recreate it (see docs/safety.md)";
+
 /// Mask matching group/other permission bits on Unix (`0o077`).
 #[cfg(unix)]
 const GROUP_OTHER_PERM_MASK: u32 = 0o077;
@@ -83,6 +86,10 @@ impl DoctorReport {
                     &subject,
                     format!("binary '{exe}' not found or not executable"),
                 );
+            }
+
+            if account.sharing.is_legacy() {
+                report.push(CheckLevel::Warn, &subject, LEGACY_SHARING_WARNING);
             }
 
             let adapter = AdapterRegistry.adapter_for(account.provider);

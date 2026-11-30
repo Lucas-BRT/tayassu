@@ -59,7 +59,14 @@ uses `notify-send` when a previously recorded cooldown has cleared.
 | `--label <TEXT>` | `<provider> (<id>)` | Label shown in tables. |
 | `--priority <0-255>` | `50` | Lower is preferred. |
 | `--binary <BINARY>` | provider's command | Executable name or path to run for this account. |
+| `--share <PATH>` | none | **Unreleased.** Also link this path, relative to your home, into the profile; repeatable. For `agy`, `opencode` and `custom`. |
 | `--no-login` | off | Do not start the login. |
+
+**Unreleased:** the account is created with `sharing = "allowlist"`: only
+[the listed entries](safety.md#what-is-shared) come from your home, and it needs
+its own login. For providers where tayassu
+[cannot separate every login](safety.md#what-is-not-separated), `add` prints a
+note.
 
 Fails if the id exists. Deletes any login files already in the profile directory
 for this provider and id.
@@ -197,7 +204,9 @@ Hidden from `tayassu --help`.
 Checks that each account's executable exists, that configured shared links are
 safe and not broken, and that known credential files are not accessible to other
 users. It also reports entries moved aside by home mirroring and orphaned
-profiles. It exits non-zero on errors; with `--strict`, on warnings too. It does
+profiles. **Unreleased:** it warns about each
+[older account](safety.md#older-accounts), so `--strict` fails while one
+exists. It exits non-zero on errors; with `--strict`, on warnings too. It does
 not probe providers.
 
 ## update

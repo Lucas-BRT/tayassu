@@ -21,7 +21,10 @@ tayassu add claude claude-work --label "Work plan" --priority 10
 ```
 
 This creates an isolated profile with no login, saves the account and starts the
-provider's login. It does not copy your host credentials. Without an id, the
+provider's login. It does not copy your host credentials. **Unreleased:** only
+[selected entries](safety.md#what-is-shared) such as skills, MCP configuration
+and developer tooling come from your home. Some logins
+[cannot be separated](safety.md#what-is-not-separated). Without an id, the
 account is named `claude`, then `claude-2`, and so on. A lower priority number is
 preferred (default 50).
 

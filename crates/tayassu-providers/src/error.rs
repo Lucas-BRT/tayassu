@@ -17,6 +17,14 @@ pub enum ProviderError {
         /// Validation failure reason.
         reason: &'static str,
     },
+    /// A shared link would give a new profile access to a login in the real home.
+    #[error(
+        "shared home link '{path}' would expose a login from the real home; remove it from `shared_home_links`"
+    )]
+    SharedLinkExposesLogin {
+        /// Rejected path string.
+        path: String,
+    },
     /// Filesystem operation failed while preparing an isolated profile.
     #[error("profile filesystem error at {path}: {source}")]
     Io {

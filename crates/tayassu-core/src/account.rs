@@ -212,6 +212,29 @@ impl fmt::Display for ProviderKind {
     }
 }
 
+/// What an account profile takes from the real home.
+///
+/// The value is stored when an account is created. A configuration without it keeps the
+/// behaviour that accounts had before the setting existed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Sharing {
+    /// Accounts without the setting: `mirror_home` applies and nothing extra is done to keep
+    /// logins apart.
+    #[default]
+    Legacy,
+    /// Only the provider's allowlist is shared, and the login must happen in the profile.
+    Allowlist,
+}
+
+impl Sharing {
+    /// Returns `true` for accounts created before the setting existed.
+    #[must_use]
+    pub const fn is_legacy(&self) -> bool {
+        matches!(self, Self::Legacy)
+    }
+}
+
 /// Declarative configuration for one subscription account.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountConfig {
@@ -236,9 +259,13 @@ pub struct AccountConfig {
     /// Relative paths under `$HOME` to symlink into a fake-HOME profile (appended to provider defaults).
     #[serde(default)]
     pub shared_home_links: Vec<String>,
-    /// Mirror the real `$HOME` into a fake-HOME profile (except harness-owned roots).
+    /// Mirror the real `$HOME` into a fake-HOME profile (except harness-owned roots). Only
+    /// applies to [`Sharing::Legacy`] accounts.
     #[serde(default = "default_enabled")]
     pub mirror_home: bool,
+    /// What the profile takes from the real home.
+    #[serde(default, skip_serializing_if = "Sharing::is_legacy")]
+    pub sharing: Sharing,
 }
 
 const fn default_priority() -> u8 {
@@ -262,7 +289,9 @@ impl AccountConfig {
             binary_override: None,
             enabled: true,
             shared_home_links: Vec::new(),
-            mirror_home: true,
+            // Also `false` so that a release without `sharing` does not mirror the home.
+            mirror_home: false,
+            sharing: Sharing::Allowlist,
         }
     }
 
