@@ -16,6 +16,7 @@ mod view;
 
 pub(crate) use probe::ProbeJob;
 pub(crate) use run::{Host, Surroundings, UiOptions, run};
+pub(crate) use terminal::log_writer;
 
 /// Poll interval in milliseconds for live cooldown countdown ticks in the TUI.
 pub(super) const EVENT_POLL_MS: u64 = 500;

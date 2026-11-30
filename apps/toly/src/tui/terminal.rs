@@ -17,6 +17,36 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// Set while the interface owns the terminal, so that it is restored exactly once.
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
+/// Set for as long as the interface is open, also while it lends the terminal.
+static OPEN: AtomicBool = AtomicBool::new(false);
+
+/// Where log lines go. They are dropped while the interface is open: written to the
+/// terminal they would be drawn over it, or over the agent it lent the terminal to when a
+/// probe in the background fails. What a probe finds is shown by the interface itself.
+pub(crate) fn log_writer() -> Box<dyn Write> {
+    if OPEN.load(Ordering::SeqCst) {
+        Box::new(io::sink())
+    } else {
+        Box::new(io::stderr())
+    }
+}
+
+/// Keeps the log off the terminal while it lives.
+struct LogMute;
+
+impl LogMute {
+    fn start() -> Self {
+        OPEN.store(true, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for LogMute {
+    fn drop(&mut self) {
+        OPEN.store(false, Ordering::SeqCst);
+    }
+}
+
 /// Installs the panic hook once per process.
 static PANIC_HOOK: Once = Once::new();
 
@@ -134,15 +164,26 @@ impl<D: Device> Drop for Held<D> {
 pub(super) struct TerminalGuard {
     pub(super) terminal: Terminal<CrosstermBackend<Stdout>>,
     held: Held<Tty>,
+    // After `held`, so that the terminal is restored before the log returns to it.
+    #[expect(
+        dead_code,
+        reason = "dropping it lets the log reach the terminal again"
+    )]
+    muted: LogMute,
 }
 
 impl TerminalGuard {
     pub(super) fn enter(mouse: bool) -> Result<Self> {
         install_panic_hook();
+        let muted = LogMute::start();
         let held = Held::new(Tty { mouse })?;
         let terminal = Terminal::new(CrosstermBackend::new(io::stdout()))
             .context("failed to create ratatui terminal")?;
-        Ok(Self { terminal, held })
+        Ok(Self {
+            terminal,
+            held,
+            muted,
+        })
     }
 
     /// Hands the terminal back to the shell screen, for example for an agent.
@@ -239,6 +280,14 @@ mod tests {
         let recorder = Recorder::default();
         Held::new(&recorder).expect("take").release();
         assert_eq!(*recorder.0.borrow(), ["take", "give"]);
+    }
+
+    #[test]
+    fn the_log_is_kept_off_the_terminal_only_while_the_interface_is_open() {
+        let muted = LogMute::start();
+        assert!(OPEN.load(Ordering::SeqCst));
+        drop(muted);
+        assert!(!OPEN.load(Ordering::SeqCst));
     }
 
     #[test]
