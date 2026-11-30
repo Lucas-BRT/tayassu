@@ -1,0 +1,24 @@
+╭ toly > Run > Dry run ────────────────────────────────────────────────────────╮
+│                                                                              │
+│   ACCOUNT      claude-work (claude:default)                                  │
+│   WHY          highest-ranked available account                              │
+│   POLICY       most-quota                                                    │
+│   SKIPPED      claude-home: outside routing targets                          │
+│                codex-main: outside routing targets                           │
+│   EXECUTABLE   /usr/local/bin/claude                                         │
+│   ENVIRONMENT  CLAUDE_CONFIG_DIR=/home/user/.local/share/toly/profiles/clau  │
+│                de/claude-work                                                │
+│   ARGUMENTS    ["--resume"]                                                  │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│ > Launch      Back                                                           │
+│──────────────────────────────────────────────────────────────────────────────│
+│ left/right choose  enter confirm  esc back                                   │
+╰──────────────────────────────────────────────────────────────────────────────╯

@@ -3,12 +3,13 @@
 use super::{FAILOVER_DELAY, Limit, Outcome, SessionEnd, SummaryState};
 use crate::tui::quota::{span, windows_left};
 use crate::tui::theme::Theme;
+use crate::tui::view::framed;
 use chrono::{DateTime, Utc};
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Paragraph, Wrap};
+use ratatui::widgets::{Paragraph, Wrap};
 use std::time::Duration;
 use toly_core::{AccountConfig, AccountId, AccountStatus, ModelBucket};
 use toly_mascot::{
@@ -21,44 +22,6 @@ const MARGIN: u16 = 4;
 const FACT_WIDTH: usize = 16;
 /// Width of the countdown bar.
 const BAR_WIDTH: u16 = 30;
-
-/// Frames a screen, with its keys in the last row, and returns the area inside.
-fn framed(frame: &mut Frame<'_>, title: &str, keys: &[(&str, &str)], theme: &Theme) -> Rect {
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(theme.line())
-        .title(Span::styled(format!(" {title} "), theme.heading()));
-    let inner = block.inner(frame.area());
-    frame.render_widget(block, frame.area());
-    let footer: Vec<_> = keys
-        .iter()
-        .flat_map(|(key, action)| {
-            [
-                Span::styled(format!(" {key} "), theme.heading()),
-                Span::raw(format!("{action} ")),
-            ]
-        })
-        .collect();
-    let [body, rule, keys_row] = [
-        Rect::new(
-            inner.x,
-            inner.y,
-            inner.width,
-            inner.height.saturating_sub(2),
-        ),
-        Rect::new(inner.x, inner.bottom().saturating_sub(2), inner.width, 1),
-        Rect::new(inner.x, inner.bottom().saturating_sub(1), inner.width, 1),
-    ];
-    frame.render_widget(
-        Block::default()
-            .borders(Borders::TOP)
-            .border_style(theme.line()),
-        rule,
-    );
-    frame.render_widget(Paragraph::new(Line::from(footer)), keys_row);
-    body
-}
 
 /// Writes one line `row` rows below the top of `area`.
 fn put(frame: &mut Frame<'_>, area: Rect, row: u16, line: Line<'_>, align: Alignment) {
