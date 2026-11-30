@@ -122,7 +122,7 @@ output and interfaces, which can change between their versions.
 | Provider | Source | When that fails or is missing |
 | --- | --- | --- |
 | `agy` | Percentages and reset times from the CLI's `/usage` command. | The probe fails. |
-| `claude` | Login state from `claude auth status`; plan usage read from the interactive usage screen, opened in a temporary directory. | Login confirmed without quota. |
+| `claude` | Login state from `claude auth status`; **Unreleased:** plan usage is asked for as data (the `get_usage` control request of `claude -p`; no message is sent to a model). When that fails or cannot be trusted, it is read from the interactive usage screen, as before. Both run in a temporary directory. | Login confirmed without quota. |
 | `codex` | Rate limits from the CLI's app server. | Login state from `codex login status`. |
 | `copilot` | Quota from the CLI's server interface, including unlimited plans. | Only checks for stored credential files: the probe records an error, either "login required" (no file) or "unverified". |
 | `opencode` | Connections and model list from the CLI. For OpenCode Go and OpenRouter connections, toly reads the connection's API key from the profile and queries that service's usage endpoint. | The connections are listed without quota. |

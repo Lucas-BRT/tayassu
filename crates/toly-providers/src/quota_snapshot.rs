@@ -1,9 +1,11 @@
+mod claude;
+
 use crate::{ProbeOutput, ProviderError};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use toly_core::{MAX_REMAINING_PERCENT, ModelBucket, ProviderKind, QuotaWindow, RemainingPercent};
 
-/// Converts a native quota RPC response to quota windows for routing.
+/// Converts a structured quota response to quota windows for routing.
 ///
 /// # Errors
 ///
@@ -13,6 +15,7 @@ pub fn parse_quota_snapshot(
     snapshot: &Value,
 ) -> Result<ProbeOutput, ProviderError> {
     let windows = match provider {
+        ProviderKind::Claude => claude::windows(snapshot),
         ProviderKind::Codex => codex_windows(snapshot),
         ProviderKind::Copilot => copilot_windows(snapshot),
         _ => Err("provider has no quota RPC"),
