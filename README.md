@@ -86,8 +86,10 @@ The pages follow `develop` and mark **Unreleased** behaviour.
   [linked into the profile](docs/safety.md#what-is-shared).
 - `tayassu rm <id> --purge` deletes that account's profile, without
   confirmation.
-- `tayassu uninstall --purge` deletes **all** profiles and credentials and does
-  not check for running sessions.
+- `tayassu uninstall --purge` deletes **all** profiles and credentials.
+  **Unreleased:** it is refused while a `tayassu run` session is live; 0.6.1
+  does not check. [Not every process is
+  tracked](docs/everyday-use.md#uninstall).
 - `tayassu import --move-auth` deletes
   [files from your real home](docs/safety.md#import---move-auth).
 

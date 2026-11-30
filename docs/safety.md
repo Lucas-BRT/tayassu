@@ -59,7 +59,7 @@ profile.
 | `tayassu rm <id> --purge` | That account's profile directory. | No | **Unreleased:** `run` sessions only. 0.6.1: no. |
 | `tayassu add <provider> <id>` | Login files left in a profile with the same provider and id. | No | No |
 | `tayassu import --move-auth` | Certain files in your real home. | No | No |
-| `tayassu uninstall --purge` | `~/.config/tayassu`, `~/.local/state/tayassu` and `~/.local/share/tayassu`, including every profile and credential. | Yes, unless `--yes` | **No** |
+| `tayassu uninstall --purge` | `~/.config/tayassu`, `~/.local/state/tayassu` and `~/.local/share/tayassu`, including every profile and credential. | Yes, unless `--yes` | **Unreleased:** `run` sessions only. 0.6.1: no. |
 
 `import` and `uninstall` have `--dry-run`; use it first. Close all agents before
 removing accounts or purging.

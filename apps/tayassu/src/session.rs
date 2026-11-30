@@ -1,9 +1,10 @@
 use anyhow::{Context, Result, ensure};
+use std::fmt;
 use std::fs;
 use std::path::PathBuf;
 use std::process;
 use std::sync::atomic::{AtomicBool, Ordering};
-use tayassu_core::{AccountConfig, AccountId};
+use tayassu_core::{AccountConfig, AccountId, AccountStatus};
 use tayassu_store::{AppConfig, RuntimeState, XdgPaths};
 
 /// Atomic flag set when SIGINT (Ctrl-C) is received, to trigger explicit session cleanup.
@@ -60,6 +61,41 @@ pub fn any_sessions_stale(state: &RuntimeState) -> bool {
         .any(|status| status.sessions_stale_with(process_token))
 }
 
+/// The live `tayassu run` sessions of one account, which block deleting its data.
+pub struct ActiveSessions {
+    account_id: AccountId,
+    pids: Vec<u32>,
+}
+
+impl ActiveSessions {
+    /// Prunes dead or PID-recycled sessions of `status` and returns those still live, if any.
+    pub fn prune(status: &mut AccountStatus) -> Option<Self> {
+        status.prune_sessions_with(process_token);
+        (!status.session_pids.is_empty()).then(|| Self {
+            account_id: status.account_id.clone(),
+            pids: status.session_pids.clone(),
+        })
+    }
+
+    /// Returns the live sessions of every account in `state`, configured or not.
+    pub fn in_state(state: &mut RuntimeState) -> Vec<Self> {
+        state.statuses.iter_mut().filter_map(Self::prune).collect()
+    }
+}
+
+impl fmt::Display for ActiveSessions {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let pids: Vec<_> = self.pids.iter().map(u32::to_string).collect();
+        write!(
+            formatter,
+            "account '{}' has {} active session(s) (tayassu PID {})",
+            self.account_id,
+            pids.len(),
+            pids.join(", ")
+        )
+    }
+}
+
 /// RAII guard tracking an active `tayassu run` session in `state.json` under an exclusive lock.
 pub struct SessionGuard {
     state_file: PathBuf,
@@ -69,14 +105,14 @@ pub struct SessionGuard {
 impl SessionGuard {
     /// Records a session for `account`, failing if it is no longer configured.
     ///
-    /// `rm` removes an account while holding the state lock, so checking `config.toml` under
-    /// that lock means a session is either visible to `rm` or refused here.
+    /// `rm` and `uninstall --purge` delete while holding the state lock, so checking
+    /// `config.toml` under that lock means a session is either visible to them or refused here.
     pub fn acquire(paths: &XdgPaths, account: &AccountConfig) -> Result<Self> {
         let account_id = account.id.clone();
         let pid = process::id();
         let token = process_token(pid);
         let (_, recorded) = RuntimeState::update_locked(&paths.state_file, |state| {
-            // Writes are atomic, so reading needs no `config.lock` (`rm` holds it here).
+            // Writes are atomic, so reading needs no `config.lock` (a remover holds it here).
             let configured = AppConfig::load(&paths.config_file)?
                 .find_account(&account_id)
                 .is_some_and(|current| current.provider == account.provider);

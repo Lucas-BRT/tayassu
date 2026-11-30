@@ -2,12 +2,17 @@ use crate::app::{App, Execute};
 use crate::artifacts::{
     BinaryFile, ManagedArtifact, ShellActivation, ShellCompletion, SystemdTimer, UserData,
 };
+use crate::session::ActiveSessions;
 use crate::systemd::DEFAULT_PROBE_INTERVAL_MINUTES;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use clap::Args;
 use std::io::{self, BufRead, Write};
+use tayassu_store::RuntimeState;
 
 /// Remove tayassu shell hooks, systemd timer, and binary (and optionally user data with `--purge`).
+///
+/// `--purge` is refused, before anything is removed, while any account has an active
+/// `tayassu run` session.
 #[derive(Debug, Args)]
 pub struct Uninstall {
     /// Skip confirmation prompts.
@@ -36,6 +41,51 @@ impl Uninstall {
         }
         items
     }
+
+    /// Fails, naming each affected account, if any `tayassu run` session is live.
+    fn refuse_live_sessions(mut state: RuntimeState) -> Result<()> {
+        let active: Vec<_> = ActiveSessions::in_state(&mut state)
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        ensure!(
+            active.is_empty(),
+            "refusing to purge, nothing was removed: {}; close them before running `tayassu uninstall --purge`",
+            active.join("; ")
+        );
+        Ok(())
+    }
+
+    fn remove_all(
+        artifacts: &[Box<dyn ManagedArtifact>],
+        app: &App,
+        out: &mut dyn Write,
+    ) -> Result<()> {
+        for artifact in artifacts {
+            for line in artifact.remove(app)? {
+                writeln!(out, "{}: {line}", artifact.label())?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Removes everything, including user data, unless a session is live.
+    ///
+    /// Both locks are held from the session check until the last deletion: `config.lock`
+    /// keeps `add` and `import` out, and `SessionGuard::acquire` waits on the state lock,
+    /// then finds no configured account.
+    fn purge_all(
+        artifacts: &[Box<dyn ManagedArtifact>],
+        app: &mut App,
+        out: &mut dyn Write,
+    ) -> Result<()> {
+        app.with_current_config(|locked| {
+            RuntimeState::with_current_locked(&locked.paths.state_file.clone(), |state| {
+                Self::refuse_live_sessions(state)?;
+                Self::remove_all(artifacts, locked, out)
+            })
+        })
+    }
 }
 
 impl Execute for Uninstall {
@@ -62,6 +112,14 @@ impl Execute for Uninstall {
             return Ok(());
         }
 
+        // Fail before prompting. No lock is held while waiting for the answer, so
+        // `purge_all` checks again.
+        if self.purge {
+            let state = RuntimeState::load(&app.paths.state_file)
+                .with_context(|| format!("failed to load {}", app.paths.state_file.display()))?;
+            Self::refuse_live_sessions(state)?;
+        }
+
         if !self.yes {
             let prompt = if self.purge {
                 "Proceed with uninstall AND delete all credentials/profiles? [y/N] "
@@ -80,10 +138,10 @@ impl Execute for Uninstall {
             }
         }
 
-        for artifact in &artifacts {
-            for line in artifact.remove(app)? {
-                writeln!(out, "{}: {line}", artifact.label())?;
-            }
+        if self.purge {
+            Self::purge_all(&artifacts, app, out)?;
+        } else {
+            Self::remove_all(&artifacts, app, out)?;
         }
         writeln!(
             out,

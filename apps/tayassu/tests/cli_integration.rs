@@ -2469,3 +2469,263 @@ fn auto_run_refreshes_once_and_does_not_fail_over() {
         assert_eq!(fixture.probes_of(account), 1, "{account}");
     }
 }
+
+/// Fake `systemctl` that logs each call and sources `on-disable` when the timer is disabled.
+#[cfg(unix)]
+const SCRIPTED_SYSTEMCTL: &str = r#"#!/bin/sh
+root='@ROOT@'
+echo "$*" >> "$root/systemctl.log"
+case "$*" in
+  *disable*) if [ -e "$root/on-disable" ]; then . "$root/on-disable"; fi ;;
+esac
+"#;
+
+/// A complete fake installation: shell hook, completion, probe units, a disposable binary
+/// and Codex accounts whose agents run until released.
+#[cfg(unix)]
+struct PurgeFixture {
+    env: TestEnv,
+}
+
+#[cfg(unix)]
+impl PurgeFixture {
+    const ACCOUNTS: [&'static str; 3] = ["busy", "idle", "other"];
+    /// Disposable file that stands in for the installed binary.
+    const BINARY: &'static str = "tayassu-copy";
+
+    fn new() -> Self {
+        let env = TestEnv::new();
+        let root = env.dir.path().display().to_string();
+        env.write_mock_script("systemctl", &SCRIPTED_SYSTEMCTL.replace("@ROOT@", &root));
+        // The loop is bounded so a failing test cannot leave an agent running forever.
+        let agent = env.write_mock_script(
+            "agent.sh",
+            &format!(
+                "#!/bin/sh\n: > '{root}'/started-\"${{CODEX_HOME##*/}}\"\ni=0\nwhile [ ! -e '{root}/release' ] && [ $i -lt 1500 ]; do sleep 0.01; i=$((i+1)); done\n"
+            ),
+        );
+        let fixture = Self { env };
+        fixture.write(Self::BINARY, "bin");
+        fixture.write("home/.bashrc", "export KEEP=1\n");
+        for id in Self::ACCOUNTS {
+            fixture.run_ok(&["add", "codex", id, "--no-login", "--binary", &agent]);
+        }
+        fixture.run_ok(&["setup", "--interval-minutes", "15"]);
+        fixture.run_ok(&["setup", "shell"]);
+        fixture.run_ok(&["setup", "completion"]);
+        fixture.write("systemctl.log", "");
+        fixture
+    }
+
+    fn path(&self, name: &str) -> std::path::PathBuf {
+        self.env.dir.path().join(name)
+    }
+
+    fn write(&self, name: &str, contents: &str) {
+        fs::write(self.path(name), contents).expect("write fixture file");
+    }
+
+    fn read(&self, name: &str) -> String {
+        fs::read_to_string(self.path(name)).expect("read fixture file")
+    }
+
+    fn command(&self) -> Command {
+        let mut command = self.env.command();
+        command
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", self.env.dir.path().display()),
+            )
+            .env("TAYASSU_UNINSTALL_BIN", self.path(Self::BINARY));
+        command
+    }
+
+    fn run_cli(&self, args: &[&str]) -> Output {
+        self.command().args(args).output().expect("spawn tayassu")
+    }
+
+    fn run_ok(&self, args: &[&str]) {
+        let output = self.run_cli(args);
+        assert!(output.status.success(), "{args:?}: {output:?}");
+    }
+
+    fn start_session(&self, account: &str) -> Child {
+        let child = self
+            .command()
+            .args(["run", "--account", account])
+            .spawn()
+            .expect("spawn run");
+        let started = self.path(&format!("started-{account}"));
+        wait_until("the agent to start", || started.exists());
+        child
+    }
+
+    fn finish_sessions(&self, sessions: Vec<Child>) {
+        self.write("release", "");
+        for mut session in sessions {
+            assert!(session.wait().expect("wait for run").success());
+        }
+    }
+
+    /// Contents of every file a purge may delete or rewrite; also asserts the profiles exist.
+    fn installation(&self) -> Vec<String> {
+        for id in Self::ACCOUNTS {
+            let profile = self.path(&format!("data/tayassu/profiles/codex/{id}"));
+            assert!(profile.is_dir(), "{}", profile.display());
+        }
+        [
+            Self::BINARY,
+            "home/.bashrc",
+            "config/systemd/user/tayassu-probe.service",
+            "config/systemd/user/tayassu-probe.timer",
+            "config/tayassu/config.toml",
+        ]
+        .into_iter()
+        .map(|name| self.read(name))
+        .collect()
+    }
+
+    fn assert_refused(&self, output: &Output, sessions: &[(&str, u32)]) {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{output:?}");
+        assert!(stderr.contains("nothing was removed"), "{stderr}");
+        for (account, pid) in sessions {
+            let expected =
+                format!("account '{account}' has 1 active session(s) (tayassu PID {pid})");
+            assert!(stderr.contains(&expected), "{stderr}");
+        }
+        assert!(!stderr.contains("'idle'"), "{stderr}");
+        assert_eq!(self.read("systemctl.log"), "", "{stderr}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn uninstall_purge_is_refused_while_agent_sessions_are_running() {
+    let fixture = PurgeFixture::new();
+    let sessions = vec![
+        fixture.start_session("busy"),
+        fixture.start_session("other"),
+    ];
+    let live = [("busy", sessions[0].id()), ("other", sessions[1].id())];
+    let before = fixture.installation();
+
+    for args in [
+        &["uninstall", "--purge", "--yes"][..],
+        &["uninstall", "--purge", "-y"],
+        &["uninstall", "--purge"],
+    ] {
+        let output = fixture.run_cli(args);
+
+        fixture.assert_refused(&output, &live);
+        // Refused before asking for a confirmation that could not be honoured.
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("[y/N]"));
+        assert_eq!(fixture.installation(), before, "{args:?}");
+    }
+
+    fixture.finish_sessions(sessions);
+    fixture.run_ok(&["uninstall", "--purge", "--yes"]);
+    for removed in [
+        PurgeFixture::BINARY,
+        "config/tayassu",
+        "state/tayassu",
+        "data/tayassu",
+    ] {
+        assert!(!fixture.path(removed).exists(), "{removed}");
+    }
+}
+
+/// The confirmation prompt can stay open indefinitely, so the first check is not enough.
+#[cfg(unix)]
+#[test]
+fn uninstall_purge_checks_sessions_again_after_the_confirmation() {
+    use std::io::{Read as _, Write as _};
+    /// End of the confirmation prompt, which has no newline.
+    const PROMPT_END: &[u8] = b"[y/N] ";
+
+    let fixture = PurgeFixture::new();
+    let before = fixture.installation();
+    let mut uninstall = fixture
+        .command()
+        .args(["uninstall", "--purge"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn uninstall");
+    let stdout = uninstall.stdout.as_mut().expect("uninstall stdout");
+    let mut printed = Vec::new();
+    while !printed.ends_with(PROMPT_END) {
+        let mut byte = [0];
+        stdout.read_exact(&mut byte).expect("read up to the prompt");
+        printed.extend(byte);
+    }
+
+    let session = fixture.start_session("busy");
+    uninstall
+        .stdin
+        .take()
+        .expect("uninstall stdin")
+        .write_all(b"y\n")
+        .expect("confirm");
+    let output = uninstall.wait_with_output().expect("wait for uninstall");
+
+    fixture.assert_refused(&output, &[("busy", session.id())]);
+    assert_eq!(fixture.installation(), before);
+    fixture.finish_sessions(vec![session]);
+}
+
+/// A `run` that starts once the purge is deleting must wait, then find no account.
+#[cfg(target_os = "linux")]
+#[test]
+fn run_starting_during_a_purge_does_not_launch_an_agent() {
+    let fixture = PurgeFixture::new();
+    let root = fixture.env.dir.path().display().to_string();
+    // Disabling the timer happens mid-purge: start a `run` there and let it reach the state
+    // lock (or, if nothing holds it, launch its agent) before the purge continues.
+    fixture.write(
+        "on-disable",
+        &format!(
+            "'{exe}' run --account busy </dev/null >/dev/null 2>'{root}/run.err' &\n\
+             pid=$!\ni=0\n\
+             while [ ! -e '{root}/started-busy' ] && ! grep -q -- \"->.* $pid \" /proc/locks && [ $i -lt 500 ]; do sleep 0.01; i=$((i+1)); done\n",
+            exe = env!("CARGO_BIN_EXE_tayassu"),
+        ),
+    );
+
+    fixture.run_ok(&["uninstall", "--purge", "--yes"]);
+
+    wait_until("the late run to be refused", || {
+        fs::read_to_string(fixture.path("run.err"))
+            .is_ok_and(|err| err.contains("was removed before the session started"))
+    });
+    assert!(!fixture.path("started-busy").exists());
+    assert!(!fixture.path("config/tayassu").exists());
+    assert!(!fixture.path("data/tayassu").exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn uninstall_purge_ignores_dead_and_pid_recycled_sessions() {
+    /// A PID above the Linux `PID_MAX_LIMIT`, so never alive.
+    const DEAD_PID: u32 = 4_999_999;
+    /// A start time that cannot match the live test process.
+    const OTHER_START_TICKS: u64 = 1;
+    let fixture = PurgeFixture::new();
+    let recycled = std::process::id();
+    let state = serde_json::json!({
+        "statuses": [{
+            "account_id": "busy",
+            "last_probed_at": null,
+            "active_sessions": 2,
+            "session_pids": [DEAD_PID, recycled],
+            "session_start_ticks": { recycled.to_string(): OTHER_START_TICKS },
+        }]
+    });
+    fs::create_dir_all(fixture.path("state/tayassu")).expect("create state dir");
+    fixture.write("state/tayassu/state.json", &state.to_string());
+
+    fixture.run_ok(&["uninstall", "--purge", "--yes"]);
+
+    assert!(!fixture.path("data/tayassu").exists());
+}

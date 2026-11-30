@@ -1,4 +1,4 @@
-use crate::atomic::{Persistable, StorageFormat};
+use crate::atomic::{FileLock, Persistable, StorageFormat};
 use crate::error::StoreError;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -81,6 +81,24 @@ impl RuntimeState {
         F: FnOnce(&mut Self) -> T,
     {
         Self::update_file_locked(path, mutate)
+    }
+
+    /// Loads the latest state and runs an operation while holding its exclusive lock.
+    ///
+    /// Nothing is saved afterwards, so the operation may delete the state directory.
+    ///
+    /// # Errors
+    ///
+    /// Returns lock, load or operation errors.
+    pub fn with_current_locked<T, E>(
+        path: &Path,
+        operation: impl FnOnce(Self) -> Result<T, E>,
+    ) -> Result<T, E>
+    where
+        E: From<StoreError>,
+    {
+        let _lock = FileLock::acquire(path.with_file_name(STATE_LOCK_FILE_NAME))?;
+        operation(Self::load(path)?)
     }
 
     /// Looks up the runtime status for `account_id`.
