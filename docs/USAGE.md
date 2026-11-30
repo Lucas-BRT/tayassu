@@ -142,7 +142,9 @@ tayassu use --policy most-quota --global
 ### `tayassu dash`
 
 Interactive terminal dashboard. `r` probes every account, `c` clears cooldowns
-for the selected account, and `q` quits.
+for the selected account, and `q` quits. During a probe, each account is
+refreshed as soon as its provider answers, and the footer shows how many have
+finished.
 
 ### `tayassu probe`
 

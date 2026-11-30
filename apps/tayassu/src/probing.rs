@@ -274,10 +274,22 @@ impl ProbeBackend for HostBackend<'_> {
     }
 }
 
+/// One probe result that has just been handled, in completion order.
+pub struct ProbeProgress<'a> {
+    /// Account whose provider answered.
+    pub account_id: &'a AccountId,
+    /// Results handled so far, including this one.
+    pub completed: usize,
+    /// Accounts being probed in this run.
+    pub total: usize,
+    /// Latest successfully saved state.
+    pub state: &'a RuntimeState,
+}
+
 /// Probes `targets` in parallel and returns the `(ok, failed)` counts once all have finished.
 ///
-/// Each result is saved to `state.json` and then written to `out` as soon as its provider
-/// answers, in completion order. `state` follows the latest successful save.
+/// Each result is saved to `state.json`, written to `out` and passed to `on_result` as soon as
+/// its provider answers, in completion order. `state` follows the latest successful save.
 ///
 /// # Errors
 ///
@@ -290,13 +302,14 @@ pub fn probe_accounts(
     state: &mut RuntimeState,
     notify: bool,
     out: Option<&mut dyn Write>,
+    on_result: &mut dyn FnMut(&ProbeProgress<'_>),
 ) -> Result<(usize, usize)> {
     let backend = HostBackend {
         configured_accounts,
         paths,
         notify,
     };
-    probe_with(&backend, targets, &paths.state_file, state, out)
+    probe_with(&backend, targets, &paths.state_file, state, out, on_result)
 }
 
 fn probe_with<B: ProbeBackend>(
@@ -305,6 +318,7 @@ fn probe_with<B: ProbeBackend>(
     state_file: &Path,
     state: &mut RuntimeState,
     mut out: Option<&mut dyn Write>,
+    on_result: &mut dyn FnMut(&ProbeProgress<'_>),
 ) -> Result<(usize, usize)> {
     let batch = ProbeBatch::start(state);
     let mut tally = Tally::default();
@@ -329,7 +343,7 @@ fn probe_with<B: ProbeBackend>(
         }
         drop(sender);
 
-        for finished in receiver {
+        for (completed, finished) in (1..).zip(receiver) {
             let account_id = finished.account_id.clone();
             let interrupted = backend.interrupted();
             let saved = RuntimeState::update_locked(state_file, |locked_state| {
@@ -342,7 +356,10 @@ fn probe_with<B: ProbeBackend>(
             let applied = match saved {
                 Ok((updated_state, applied)) => {
                     *state = updated_state;
-                    applied
+                    tally.count(applied.verdict);
+                    // The lock is released by now, so a blocked reader cannot stall writers.
+                    write_report(&mut out, &applied.report);
+                    Some(applied)
                 }
                 Err(error) => {
                     // Keep draining: a later save may succeed, and its result is still valid.
@@ -351,13 +368,16 @@ fn probe_with<B: ProbeBackend>(
                         &[format!("{account_id}: probe result was not saved: {error}")],
                     );
                     save_error.get_or_insert(error);
-                    continue;
+                    None
                 }
             };
-            tally.count(applied.verdict);
-            // The lock is released by now, so a blocked reader cannot stall other writers.
-            write_report(&mut out, &applied.report);
-            if !applied.cleared.is_empty() {
+            on_result(&ProbeProgress {
+                account_id: &account_id,
+                completed,
+                total: targets.len(),
+                state,
+            });
+            if let Some(applied) = applied.filter(|applied| !applied.cleared.is_empty()) {
                 // A slow notification daemon must not delay the remaining results.
                 scope.spawn(move || {
                     for bucket in &applied.cleared {
@@ -760,6 +780,7 @@ mod tests {
             &state_file,
             &mut state,
             Some(&mut out),
+            &mut |_| {},
         )
         .expect("probe");
 
@@ -788,6 +809,7 @@ mod tests {
             &state_file,
             &mut state,
             Some(&mut out),
+            &mut |_| {},
         )
         .expect("probe");
 
@@ -804,6 +826,38 @@ mod tests {
             assert!(status.last_probe_error.is_some(), "{name}");
         }
         assert_eq!(state, saved);
+    }
+
+    #[test]
+    fn progress_carries_the_saved_state_while_other_accounts_are_pending() {
+        let fixture = Fixture::new(&["slow", "fast"]);
+        let mut state = RuntimeState::default();
+        let gates = &fixture.gates;
+        release(gates, "fast", Reply::Quota(FRESH_PERCENT));
+        let mut seen = Vec::new();
+
+        probe_with(
+            &fixture.backend,
+            &fixture.targets,
+            &fixture.state_file(),
+            &mut state,
+            None,
+            &mut |progress| {
+                seen.push((
+                    progress.account_id.clone(),
+                    progress.completed,
+                    progress.total,
+                    progress.state.statuses.len(),
+                ));
+                if progress.completed == 1 {
+                    assert_eq!(*progress.state, fixture.load());
+                    release(gates, "slow", Reply::Quota(FRESH_PERCENT));
+                }
+            },
+        )
+        .expect("probe");
+
+        assert_eq!(seen, [(id("fast"), 1, 2, 1), (id("slow"), 2, 2, 2)]);
     }
 
     #[test]
@@ -831,6 +885,7 @@ mod tests {
             &state_file,
             &mut state,
             Some(&mut out),
+            &mut |_| {},
         )
         .expect("probe");
 
@@ -860,6 +915,7 @@ mod tests {
             &fixture.state_file(),
             &mut state,
             None,
+            &mut |_| {},
         )
         .expect("probe");
 
@@ -906,6 +962,7 @@ mod tests {
             &state_file,
             &mut state,
             Some(&mut out),
+            &mut |_| {},
         )
         .expect_err("a lost result must fail the run");
 
@@ -945,6 +1002,7 @@ mod tests {
             &state_file,
             &mut state,
             Some(&mut out),
+            &mut |_| {},
         )
         .expect_err("an interrupted run must not look complete");
 

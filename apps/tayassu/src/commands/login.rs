@@ -47,6 +47,7 @@ impl Login {
                 &mut app.state,
                 false,
                 Some(out),
+                &mut |_| {},
             )
             .is_ok_and(|(ok_count, _)| ok_count > 0);
             if probe_ok && login_err.to_string().contains(SIGINT_EXIT_STATUS) {
@@ -67,6 +68,7 @@ impl Login {
             &mut app.state,
             false,
             Some(out),
+            &mut |_| {},
         );
         Ok(())
     }

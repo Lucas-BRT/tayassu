@@ -91,6 +91,7 @@ impl Auto {
                 &mut app.state,
                 false,
                 Some(&mut *out),
+                &mut |_| {},
             )?;
         }
         let enabled = ProcessCommand::new("systemctl")
