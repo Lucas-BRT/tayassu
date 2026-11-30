@@ -20,7 +20,7 @@ impl Execute for Dash {
             &accounts,
             &mut app.state,
             &paths.state_file,
-            move |state| {
+            move |state, on_result| {
                 let (ok_count, err_count) = probe_accounts(
                     &probe_accounts_list,
                     &probe_accounts_list,
@@ -28,6 +28,7 @@ impl Execute for Dash {
                     state,
                     false,
                     None,
+                    on_result,
                 )?;
                 Ok(format!("Probe complete: {ok_count} ok, {err_count} failed"))
             },

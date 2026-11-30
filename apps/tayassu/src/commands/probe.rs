@@ -63,6 +63,7 @@ impl Execute for Probe {
             &mut app.state,
             self.notify,
             Some(out),
+            &mut |_| {},
         )?;
         Ok(())
     }
