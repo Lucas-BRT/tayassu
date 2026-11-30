@@ -1,5 +1,6 @@
 use crate::app::{App, Execute};
 use crate::probing::probe_accounts;
+use crate::session::Console;
 use crate::shell::account_candidates;
 use crate::spawn::{account_executable, spawn_interactive};
 use anyhow::Result;
@@ -24,7 +25,7 @@ impl Login {
     /// Prepares the profile of `account`, runs its interactive login flow, and refreshes state.
     pub fn run(app: &mut App, account: &AccountConfig, out: &mut dyn Write) -> Result<()> {
         let adapter = AdapterRegistry.adapter_for(account.provider);
-        let env_profile = crate::spawn::prepare_profile(account, &app.paths)?;
+        let env_profile = crate::spawn::prepare_profile(account, &app.paths, &Console)?;
         writeln!(
             out,
             "Logging in '{}' ({}) using isolated profile {}",

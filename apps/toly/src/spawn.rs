@@ -1,5 +1,4 @@
-use crate::notice;
-use crate::session::INTERRUPTS;
+use crate::session::Console;
 use anyhow::{Context, Result, bail, ensure};
 use std::collections::VecDeque;
 use std::env;
@@ -9,6 +8,7 @@ use std::process::{self, Child, Command as ProcessCommand, ExitStatus, Output, S
 use std::thread;
 use std::time::{Duration, Instant};
 use toly_core::{AccountConfig, ProviderKind};
+use toly_providers::process::Caller;
 use toly_providers::{
     AdapterRegistry, AuthFlow, CredentialTransfer, ENV_HOME, ENV_XDG_CACHE_HOME,
     ENV_XDG_CONFIG_HOME, ENV_XDG_DATA_HOME, ENV_XDG_STATE_HOME, HostDiscovery, HostToken,
@@ -101,6 +101,7 @@ pub fn run_bounded_output(
     timeout: Duration,
     max_bytes: u64,
     label: &str,
+    caller: &dyn Caller,
 ) -> Result<Output> {
     let mut stdout = tempfile::tempfile()?;
     let mut stderr = tempfile::tempfile()?;
@@ -112,7 +113,7 @@ pub fn run_bounded_output(
         .with_context(|| format!("failed to start {label}"))?;
     let deadline = Instant::now() + timeout;
     let status = loop {
-        if INTERRUPTS.pending() {
+        if caller.cancelled() {
             let _ = child.kill();
             let _ = child.wait();
             bail!("{label} interrupted");
@@ -167,6 +168,7 @@ pub fn transfer_credentials(
         CREDENTIAL_EXPORT_TIMEOUT,
         CREDENTIAL_EXPORT_MAX_BYTES,
         &export,
+        &Console,
     )?;
     if !exported.status.success() {
         bail!("`{export}` exited with {}", exported.status);
@@ -196,13 +198,19 @@ pub fn transfer_credentials(
     Ok(())
 }
 
-pub fn prepare_profile(account: &AccountConfig, paths: &XdgPaths) -> Result<ProfileEnvironment> {
+pub fn prepare_profile(
+    account: &AccountConfig,
+    paths: &XdgPaths,
+    caller: &dyn Caller,
+) -> Result<ProfileEnvironment> {
     let adapter = AdapterRegistry.adapter_for(account.provider);
     let profile = adapter.build_environment(account, &paths.profiles_dir);
     let notices = profile
         .prepare(&paths.home_dir)
         .with_context(|| format!("failed to prepare profile for {}", account.id))?;
-    notices.into_iter().for_each(notice::tell);
+    for message in &notices {
+        caller.notice(message);
+    }
     Ok(profile)
 }
 
@@ -252,6 +260,7 @@ fn query_host_token(token: HostToken, real_home: &Path) -> Option<String> {
         HOST_TOKEN_QUERY_TIMEOUT,
         HOST_TOKEN_MAX_BYTES,
         token.program,
+        &Console,
     )
     .ok()?;
     if !output.status.success() {

@@ -1,7 +1,7 @@
 use crate::claude_usage;
 use crate::opencode_usage::{self, copilot_probe_mutex};
 use crate::quota_rpc;
-use crate::session::INTERRUPTS;
+use crate::session::{Console, INTERRUPTS};
 use crate::spawn::{account_executable, run_bounded_output};
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
@@ -14,6 +14,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 use toly_core::{AccountConfig, AccountId, AccountStatus, ModelBucket, ProbeFailure};
+use toly_providers::process::Caller;
 use toly_providers::{
     AdapterRegistry, ProbeOutput, ProviderError, QuotaServer, QuotaSource, StructuredReading,
 };
@@ -285,7 +286,13 @@ struct HostBackend<'a> {
 
 impl ProbeBackend for HostBackend<'_> {
     fn probe(&self, account: &AccountConfig) -> Result<ProbeOutput> {
-        run_single_probe(account, self.configured_accounts, self.paths, Utc::now())
+        run_single_probe(
+            account,
+            self.configured_accounts,
+            self.paths,
+            Utc::now(),
+            &Console,
+        )
     }
 
     fn interrupted(&self) -> bool {
@@ -474,6 +481,7 @@ pub(crate) fn run_single_probe(
     configured_accounts: &[AccountConfig],
     paths: &XdgPaths,
     now: DateTime<Utc>,
+    caller: &dyn Caller,
 ) -> Result<ProbeOutput> {
     let adapter = AdapterRegistry.adapter_for(account.provider);
     let source = adapter.quota_source();
@@ -486,7 +494,7 @@ pub(crate) fn run_single_probe(
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     });
 
-    let env_profile = crate::spawn::prepare_profile(account, paths)?;
+    let env_profile = crate::spawn::prepare_profile(account, paths, caller)?;
 
     let executable = account_executable(account, &paths.home_dir);
     let Some(source) = source else {
@@ -503,6 +511,7 @@ pub(crate) fn run_single_probe(
                 &env_profile,
                 configured_accounts,
                 paths,
+                caller,
             ) {
                 Ok(probe) if !probe.windows.is_empty() || !probe.model_buckets.is_empty() => {
                     return Ok(probe);
@@ -531,7 +540,7 @@ pub(crate) fn run_single_probe(
             .map_err(Into::into);
     };
 
-    let output = probe_process(account, &executable, &env_profile, &spec.args)?;
+    let output = probe_process(account, &executable, &env_profile, &spec.args, caller)?;
     let mut combined = String::from_utf8_lossy(&output.stdout).into_owned();
     if !output.stderr.is_empty() {
         combined.push('\n');
@@ -597,6 +606,7 @@ fn probe_process(
     executable: &std::path::Path,
     env_profile: &toly_providers::ProfileEnvironment,
     args: &[String],
+    caller: &dyn Caller,
 ) -> Result<std::process::Output> {
     let mut cmd = ProcessCommand::new(executable);
     cmd.args(args);
@@ -607,6 +617,7 @@ fn probe_process(
         DEFAULT_PROBE_TIMEOUT,
         MAX_PROBE_STREAM_BYTES,
         &format!("{} probe", account.provider),
+        caller,
     )
     .with_context(|| {
         format!(

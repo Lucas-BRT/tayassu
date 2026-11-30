@@ -8,6 +8,7 @@ pub mod error;
 pub mod isolation;
 pub mod migration;
 pub mod mirror;
+pub mod process;
 pub mod provider;
 mod quota_snapshot;
 mod translation;

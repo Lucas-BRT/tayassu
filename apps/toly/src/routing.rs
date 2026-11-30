@@ -9,7 +9,7 @@ use crate::notice;
 use crate::observer::{NoFailover, RunObserver};
 use crate::paid_usage::PaidQuestion;
 use crate::probing::probe_accounts;
-use crate::session::{INTERRUPTS, SessionGuard, any_sessions_stale, prune_all_sessions};
+use crate::session::{Console, INTERRUPTS, SessionGuard, any_sessions_stale, prune_all_sessions};
 use crate::spawn::{AgentExit, account_executable, spawn_capturing_stderr};
 use crate::statusline;
 use anyhow::{Context, Result, bail};
@@ -491,7 +491,7 @@ impl App {
         if needs_auth && interactive {
             self.redirect_to_login(account, "account requires authentication")?;
         }
-        crate::spawn::prepare_profile(account, &self.paths)
+        crate::spawn::prepare_profile(account, &self.paths, &Console)
     }
 
     fn redirect_to_login(&mut self, account: &AccountConfig, reason: &str) -> Result<()> {

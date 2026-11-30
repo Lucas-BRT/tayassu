@@ -1,4 +1,3 @@
-use crate::notice;
 use crate::quota_rpc;
 use crate::spawn::{account_executable, run_bounded_output};
 use anyhow::{Context, Result, bail};
@@ -13,6 +12,7 @@ use toly_core::{
     AccountConfig, AccountId, KeyBudget, MAX_REMAINING_PERCENT, ModelBucket, ProviderKind,
     QuotaWindow, RemainingPercent,
 };
+use toly_providers::process::Caller;
 use toly_providers::{AdapterRegistry, ProbeOutput, ProfileEnvironment};
 use toly_store::XdgPaths;
 
@@ -46,13 +46,19 @@ pub(crate) fn probe(
     profile: &ProfileEnvironment,
     configured_accounts: &[AccountConfig],
     paths: &XdgPaths,
+    caller: &dyn Caller,
 ) -> Result<ProbeOutput> {
-    let auth = opencode_output(executable, profile, &["auth", "list", "--format", "json"])?;
+    let auth = opencode_output(
+        executable,
+        profile,
+        &["auth", "list", "--format", "json"],
+        caller,
+    )?;
     let auth: Value = serde_json::from_slice(&auth).context("invalid OpenCode connection list")?;
     let integrations = auth
         .as_array()
         .context("invalid OpenCode connection list")?;
-    let models = opencode_output(executable, profile, &["models"])?;
+    let models = opencode_output(executable, profile, &["models"], caller)?;
     let models = String::from_utf8(models).context("invalid OpenCode catalog encoding")?;
     let mut result = ProbeOutput::default();
     for raw in models.lines().map(str::trim) {
@@ -98,10 +104,10 @@ pub(crate) fn probe(
 
         let adapter_result = match id {
             COPILOT if connections.len() == 1 => {
-                linked_copilot(account, configured_accounts, paths)
+                linked_copilot(account, configured_accounts, paths, caller)
                     .map(|windows| result.windows.extend(windows))
             }
-            GO | OPENROUTER => api_key_usage(id, executable, profile, &mut result),
+            GO | OPENROUTER => api_key_usage(id, executable, profile, &mut result, caller),
             _ => Ok(()),
         };
         if let Err(error) = adapter_result {
@@ -115,6 +121,7 @@ fn linked_copilot(
     account: &AccountConfig,
     configured_accounts: &[AccountConfig],
     paths: &XdgPaths,
+    caller: &dyn Caller,
 ) -> Result<Vec<QuotaWindow>> {
     let Some(link) = &account.opencode_copilot_account else {
         return Ok(Vec::new());
@@ -132,7 +139,9 @@ fn linked_copilot(
         .adapter_for(ProviderKind::Copilot)
         .build_environment(linked, &paths.profiles_dir);
     let notices = profile.prepare(&paths.home_dir)?;
-    notices.into_iter().for_each(notice::tell);
+    for message in &notices {
+        caller.notice(message);
+    }
     let mut command = Command::new(executable);
     profile.apply_to_command(&mut command);
     let snapshot = quota_rpc::read_quota(command, toly_providers::QuotaServer::CopilotServer)?;
@@ -150,8 +159,9 @@ fn api_key_usage(
     executable: &Path,
     profile: &ProfileEnvironment,
     result: &mut ProbeOutput,
+    caller: &dyn Caller,
 ) -> Result<()> {
-    let export = opencode_output(executable, profile, &["auth", "export", id])?;
+    let export = opencode_output(executable, profile, &["auth", "export", id], caller)?;
     let export: Value = serde_json::from_slice(&export)
         .map_err(|_| anyhow::anyhow!("invalid OpenCode credential export"))?;
     let key = active_key(&export, id).context("OpenCode did not export an active API key")?;
@@ -277,11 +287,12 @@ fn opencode_output(
     executable: &Path,
     profile: &ProfileEnvironment,
     args: &[&str],
+    caller: &dyn Caller,
 ) -> Result<Vec<u8>> {
     let mut cmd = Command::new(executable);
     cmd.args(args);
     profile.apply_to_command(&mut cmd);
-    let output = run_bounded_output(&mut cmd, TIMEOUT, RESPONSE_LIMIT, "OpenCode")?;
+    let output = run_bounded_output(&mut cmd, TIMEOUT, RESPONSE_LIMIT, "OpenCode", caller)?;
     if !output.status.success() {
         bail!("OpenCode command failed with {}", output.status);
     }

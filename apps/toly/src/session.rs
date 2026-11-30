@@ -15,6 +15,24 @@ pub static INTERRUPTS: Interrupts = Interrupts::new();
 /// Remembers SIGINT until someone forgets it.
 ///
 /// A terminal delivers `Ctrl-C` to a child and to `toly` alike. The CLI ends either way.
+use crate::notice;
+use toly_providers::process::Caller;
+
+/// The program as the commands it runs see it: `Ctrl-C` ends them, and their notices
+/// are told to the user.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Console;
+
+impl Caller for Console {
+    fn cancelled(&self) -> bool {
+        INTERRUPTS.pending()
+    }
+
+    fn notice(&self, message: &str) {
+        notice::tell(message);
+    }
+}
+
 /// A host that outlives the child forgets the press once it has the terminal back: its
 /// interface reads `Ctrl-C` as a key there, so a pending signal is never meant for it.
 #[derive(Debug)]
