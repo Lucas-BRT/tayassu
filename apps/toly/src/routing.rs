@@ -28,6 +28,40 @@ use tracing::{debug, info, warn};
 /// Maximum attempts allowed when `--failover` is enabled (primary + 1 fallback account).
 const MAX_FAILOVER_ATTEMPTS: usize = 2;
 
+/// Has the user's say on going on to `next`: a question when arguments would be left
+/// behind, and otherwise the failover confirmation when an agent already ran.
+fn confirm_move(
+    observer: &mut dyn RunObserver,
+    handover: Option<&Carried>,
+    next: &Selection,
+    failing_over: bool,
+) -> Result<bool> {
+    let Some(carried) = handover.filter(|carried| carried.drops_something()) else {
+        return if failing_over {
+            observer.confirm_failover(next)
+        } else {
+            Ok(true)
+        };
+    };
+    let question = HandoverQuestion {
+        account: next.account.id.clone(),
+        carried: carried.clone(),
+    };
+    if observer.confirm_handover(&question)? {
+        return Ok(true);
+    }
+    if failing_over {
+        let _ = writeln!(
+            io::stderr(),
+            "toly: not switching to '{}': not every argument can be carried over (toly asks \
+             only in a terminal)",
+            question.account
+        );
+        observer.no_failover(NoFailover::HandoverDeclined);
+    }
+    Ok(false)
+}
+
 /// The running toly binary, which status lines call back.
 fn toly_executable() -> Result<PathBuf> {
     env::current_exe().context("cannot find the toly executable")
@@ -168,31 +202,18 @@ impl App {
                     }
                 }
             };
-            let handover = self.handover(req, &failed_accounts, &selection);
-            if let Some((_, exit)) = failed_accounts.last() {
-                match handover
-                    .as_ref()
-                    .filter(|carried| carried.drops_something())
-                {
-                    Some(carried) => {
-                        let question = HandoverQuestion {
-                            account: selection.account.id.clone(),
-                            carried: carried.clone(),
-                        };
-                        if !observer.confirm_handover(&question)? {
-                            let _ = writeln!(
-                                io::stderr(),
-                                "toly: not switching to '{}': not every argument can be carried \
-                                 over (toly asks only in a terminal)",
-                                question.account
-                            );
-                            observer.no_failover(NoFailover::HandoverDeclined);
-                            return Ok(*exit);
-                        }
-                    }
-                    None if !observer.confirm_failover(&selection)? => return Ok(*exit),
-                    None => {}
+            let handover = self.handover(req, project_cfg.as_ref(), &selection)?;
+            let previous = failed_accounts.last().map(|(_, exit)| *exit);
+            if !confirm_move(observer, handover.as_ref(), &selection, previous.is_some())? {
+                if let Some(exit) = previous {
+                    return Ok(exit);
                 }
+                bail!(
+                    "'{}' was not launched: not every argument can be carried over to {}, and \
+                     that was not accepted (toly asks only in a terminal)",
+                    selection.account.id,
+                    selection.account.provider
+                );
             }
             if let Some(question) = self.paid_question(&selection)
                 && !observer.confirm_paid_usage(&question)?
@@ -293,17 +314,33 @@ impl App {
         Ok(AgentExit::SUCCESS)
     }
 
-    /// How the arguments of `req` change for `next`. They were written for the CLI the
-    /// run started with; only a failover to another provider rewrites them.
+    /// The provider the arguments of `req` were written for: the first its targets
+    /// name. A named account gets them as they are.
+    fn written_for(
+        &self,
+        req: &RunRequest,
+        project_cfg: Option<&ProjectConfig>,
+    ) -> Result<Option<ProviderKind>> {
+        if req.account.is_some() {
+            return Ok(None);
+        }
+        Ok(self
+            .run_targets(req, project_cfg)?
+            .first()
+            .map(|target| target.provider))
+    }
+
+    /// How the arguments of `req` change for `next`, whether the run starts there or
+    /// fails over to it.
     fn handover(
         &self,
         req: &RunRequest,
-        failed_accounts: &[(AccountId, AgentExit)],
+        project_cfg: Option<&ProjectConfig>,
         next: &Selection,
-    ) -> Option<Carried> {
-        let (first, _) = failed_accounts.first()?;
-        let from = self.account(first).ok()?.provider;
-        Carried::between(from, next.account.provider, &req.args)
+    ) -> Result<Option<Carried>> {
+        Ok(self
+            .written_for(req, project_cfg)?
+            .and_then(|from| Carried::between(from, next.account.provider, &req.args)))
     }
 
     /// Sets up the status line bridge for one launch, returning the arguments to use.
@@ -604,15 +641,27 @@ impl App {
         let environment = adapter
             .build_environment(account, &self.paths.profiles_dir)
             .env_vars;
-        let arguments = req.arguments_for(account.provider, bucket)?;
+        let start = self.handover(req, project_cfg, &decision.selection)?;
+        let arguments = match &start {
+            Some(carried) => RunRequest {
+                args: carried.translation.args.clone(),
+                ..req.clone()
+            }
+            .arguments_for(account.provider, bucket)?,
+            None => req.arguments_for(account.provider, bucket)?,
+        };
         let asks_for_paid_usage = state
             .status_for(&account.id)
             .is_some_and(|status| status.paid_usage_offer(bucket, Utc::now()).is_some());
         let mut handovers: Vec<Carried> = Vec::new();
-        if req.failover && req.account.is_none() {
-            let from = decision.selection.account.provider;
+        if req.failover
+            && let Some(from) = self.written_for(req, project_cfg)?
+        {
+            let planned = decision.selection.account.provider;
             for target in self.run_targets(req, project_cfg)? {
-                if handovers.iter().all(|known| known.to != target.provider) {
+                if target.provider != planned
+                    && handovers.iter().all(|known| known.to != target.provider)
+                {
                     handovers.extend(Carried::between(from, target.provider, &req.args));
                 }
             }
@@ -623,6 +672,7 @@ impl App {
             environment,
             arguments,
             asks_for_paid_usage,
+            start,
             handovers,
         })
     }
@@ -1245,6 +1295,73 @@ mod tests {
         assert!(
             printed.contains("asks first, not carried over: --sandbox read-only: it held"),
             "{printed}"
+        );
+    }
+
+    /// Leaves the Codex account of [`codex_then_claude`] cooling down, so that a run
+    /// starts on the Claude one.
+    fn cool_codex_down(host: &mut Host) {
+        let work = account_id("work");
+        host.app
+            .update_state(|state| {
+                state.status_for_mut(&work).cooldowns.push(CooldownEntry {
+                    bucket: ModelBucket::default_bucket(),
+                    resets_at: Utc::now() + TimeDelta::hours(1),
+                    reason: "test".to_owned(),
+                });
+            })
+            .expect("save state");
+    }
+
+    #[test]
+    fn a_run_starting_on_a_later_provider_of_the_chain_hands_over_too() {
+        let mut host = codex_then_claude();
+        cool_codex_down(&mut host);
+        let mut seen = Recorder::default();
+        let request = over_both(&["--sandbox", "read-only", "fix it"]);
+
+        let refused = host.app.run_agent(&request, &mut seen, &mut Vec::new());
+
+        let error = refused.expect_err("not launched").to_string();
+        assert!(error.contains("'spare' was not launched"), "{error}");
+        assert_eq!(seen.events, ["hand over spare"]);
+        assert!(!host.dir.path().join("profiles/claude/spare").exists());
+
+        let mut seen = Recorder {
+            accept_handover: true,
+            ..Recorder::default()
+        };
+        assert_eq!(host.follow(&request, &mut seen), AgentExit::SUCCESS);
+        assert_eq!(seen.events, ["hand over spare", "launch spare"]);
+        assert_eq!(arguments_of_claude(&host).as_deref(), Some("--\nfix it\n"));
+    }
+
+    #[test]
+    fn a_start_that_keeps_everything_asks_nothing_and_the_dry_run_shows_it() {
+        let mut host = codex_then_claude();
+        cool_codex_down(&mut host);
+        let mut request = over_both(&["exec", "fix it"]);
+        request.dry_run = true;
+        let mut out = Vec::new();
+        let exit = host
+            .app
+            .run_agent(&request, &mut Recorder::default(), &mut out)
+            .expect("dry run");
+        assert_eq!(exit, AgentExit::SUCCESS);
+        let printed = String::from_utf8(out).expect("text");
+        assert!(
+            printed.contains("args rewritten from codex: claude -p -- 'fix it'\n"),
+            "{printed}"
+        );
+        assert!(!printed.contains("failover to"), "{printed}");
+
+        request.dry_run = false;
+        let mut seen = Recorder::default();
+        assert_eq!(host.follow(&request, &mut seen), AgentExit::SUCCESS);
+        assert_eq!(seen.events, ["launch spare"]);
+        assert_eq!(
+            arguments_of_claude(&host).as_deref(),
+            Some("-p\n--\nfix it\n")
         );
     }
 

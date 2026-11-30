@@ -129,7 +129,7 @@ impl HandoverQuestion {
                 "toly: WARNING: {to} may be allowed to do more than you asked."
             ));
         }
-        lines.push("toly: switch anyway? Type y and press Enter [y/N] ".to_owned());
+        lines.push("toly: go on anyway? Type y and press Enter [y/N] ".to_owned());
         lines.join("\n")
     }
 

@@ -121,6 +121,9 @@ pub(crate) struct RunPlan {
     pub(crate) arguments: Vec<String>,
     /// Whether the user would be asked before the account runs on paid usage.
     pub(crate) asks_for_paid_usage: bool,
+    /// How [`Self::arguments`] were rewritten, when the account's CLI is not the one
+    /// they were written for.
+    pub(crate) start: Option<Carried>,
     /// What a failover to each other provider of the targets would launch.
     pub(crate) handovers: Vec<Carried>,
 }
@@ -149,6 +152,17 @@ impl RunPlan {
         }
         if !self.arguments.is_empty() {
             writeln!(out, "args: {:?}", self.arguments)?;
+        }
+        if let Some(carried) = &self.start {
+            writeln!(
+                out,
+                "args rewritten from {}: {}",
+                carried.from,
+                carried.command()
+            )?;
+            for loss in carried.losses() {
+                writeln!(out, "  asks first, not carried over: {loss}")?;
+            }
         }
         for carried in &self.handovers {
             writeln!(out, "failover to {}: {}", carried.to, carried.command())?;
