@@ -40,6 +40,42 @@ const HOST_LOGIN_FILES: &[&str] = &[
     ".custom-clirc",
 ];
 
+/// Login of a made-up custom CLI, in the layouts such tools use.
+const CUSTOM_LOGIN_PATHS: &[&str] = &[
+    ".custom-cli",
+    ".config/custom-cli",
+    ".local/share/custom-cli",
+    ".custom-clirc",
+];
+
+/// Credential files in [`HOST_LOGIN_FILES`] that belong to the made-up custom CLI.
+const CUSTOM_CLI_LOGIN_FILES: &[&str] = &[
+    ".custom-cli/token",
+    ".config/custom-cli/token",
+    ".local/share/custom-cli/token",
+    ".custom-clirc",
+];
+
+/// Cloud credential files that `opencode` reads, but `agy` and custom CLIs do not.
+const AWS_LOGIN_FILE: &str = ".aws/credentials";
+
+/// Fixture logins that are not a way for `provider` to sign in.
+fn unrelated_logins(provider: ProviderKind) -> Vec<&'static str> {
+    let custom_cli = CUSTOM_CLI_LOGIN_FILES.iter().copied();
+    match provider {
+        ProviderKind::Agy => custom_cli.chain([AWS_LOGIN_FILE]).collect(),
+        ProviderKind::Opencode => custom_cli.collect(),
+        ProviderKind::Custom => vec![
+            AWS_LOGIN_FILE,
+            ".config/gcloud/application_default_credentials.json",
+        ],
+        _ => Vec::new(),
+    }
+}
+
+/// Ordinary tools and documents that every new account sees by default.
+const OTHER_TOOL_FILES: &[&str] = &[".npmrc", ".config/other-tool/config", "Documents/notes"];
+
 /// Tooling shared with every fake-`HOME` account.
 const TOOLING_FILES: &[&str] = &[
     ".gitconfig",
@@ -165,6 +201,10 @@ fn assert_tree_has_no_login(dir: &Path) {
     }
 }
 
+fn owned(paths: &[&str]) -> Vec<String> {
+    paths.iter().map(|&path| path.to_owned()).collect()
+}
+
 fn account(id: &str, provider: ProviderKind) -> AccountConfig {
     AccountConfig::new(id.parse().expect("id"), provider, id)
 }
@@ -209,7 +249,15 @@ fn json(path: &Path) -> serde_json::Value {
 fn new_accounts_see_no_host_login_for_any_provider() {
     for provider in ProviderKind::ALL.iter().copied() {
         let fixture = Fixture::new();
-        let env = fixture.prepared(&account("new", provider));
+        // Files that are not a login of this provider are ordinary tool files for it.
+        for rel in unrelated_logins(provider) {
+            fs::remove_file(fixture.path().join(rel)).expect("remove unrelated fixture");
+        }
+        let mut new = account("new", provider);
+        if provider == ProviderKind::Custom {
+            new.login_paths = owned(CUSTOM_LOGIN_PATHS);
+        }
+        let env = fixture.prepared(&new);
         assert_no_host_login(&env);
         assert_eq!(
             find_backups(&env.state_root()),
@@ -262,23 +310,122 @@ fn new_codex_account_skips_an_unparseable_config() {
 }
 
 #[test]
-fn new_copilot_account_does_not_use_the_host_gh_configuration() {
+fn new_copilot_account_shares_the_host_gh_configuration_by_default() {
     let fixture = Fixture::new();
     write(fixture.path(), ".copilot/copilot-instructions.md", SHARED);
     let env = fixture.prepared(&account("new", ProviderKind::Copilot));
-    let private_gh = env.profile_dir.join("gh").display().to_string();
-    assert_eq!(env_value(&env, "GH_CONFIG_DIR"), Some(&*private_gh));
+    assert_eq!(env_value(&env, "GH_CONFIG_DIR"), None);
     assert_visible(&env, &["copilot-instructions.md"]);
     assert_removes(&env, &["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN"]);
     assert!(json(&env.profile_dir.join("mcp-config.json"))["token"].is_null());
 }
 
 #[test]
-fn new_agy_account_shares_only_the_allowlist() {
+fn isolating_tools_gives_every_provider_a_private_gh_configuration() {
+    let fixture = Fixture::new();
+    for provider in [
+        ProviderKind::Agy,
+        ProviderKind::Claude,
+        ProviderKind::Codex,
+        ProviderKind::Copilot,
+        ProviderKind::Opencode,
+        ProviderKind::Custom,
+    ] {
+        let mut isolated = account(&format!("isolated-{provider}"), provider);
+        isolated.isolate_tools = true;
+        let env = fixture.prepared(&isolated);
+        let private_gh = env.profile_dir.join("gh").display().to_string();
+        assert_eq!(env_value(&env, "GH_CONFIG_DIR"), Some(&*private_gh));
+    }
+}
+
+#[test]
+fn isolating_tools_leaves_the_tooling_list_out_of_a_fake_home() {
+    let fixture = Fixture::new();
+    let mut custom = account("isolated", ProviderKind::Custom);
+    let shared = fixture.prepared(&custom);
+    assert_visible(&shared, TOOLING_FILES);
+    custom.isolate_tools = true;
+    let env = fixture.prepared(&custom);
+    for rel in TOOLING_FILES {
+        assert!(
+            !env.state_root().join(rel).exists(),
+            "{rel} is still linked"
+        );
+        assert!(fixture.path().join(rel).exists(), "host {rel} was removed");
+    }
+}
+
+#[test]
+fn new_accounts_share_every_other_tool_by_default() {
+    let fixture = Fixture::new();
+    for rel in OTHER_TOOL_FILES {
+        write(fixture.path(), rel, SHARED);
+    }
+    for provider in [
+        ProviderKind::Agy,
+        ProviderKind::Opencode,
+        ProviderKind::Custom,
+    ] {
+        let mut new = account(&format!("new-{provider}"), provider);
+        if provider == ProviderKind::Custom {
+            new.login_paths = owned(CUSTOM_LOGIN_PATHS);
+        }
+        let env = fixture.prepared(&new);
+        assert_visible(&env, TOOLING_FILES);
+        assert_visible(&env, OTHER_TOOL_FILES);
+        assert!(
+            !env.state_root()
+                .join(".config/anthropic/credentials/default.json")
+                .exists(),
+            "{provider} sees another provider's login"
+        );
+    }
+}
+
+#[test]
+fn a_custom_login_path_stays_private_to_the_account() {
+    let fixture = Fixture::new();
+    let mut custom = account("new", ProviderKind::Custom);
+    custom.login_paths = owned(CUSTOM_LOGIN_PATHS);
+    let env = fixture.prepared(&custom);
+    for rel in CUSTOM_LOGIN_PATHS {
+        assert!(!env.state_root().join(rel).exists(), "{rel} is shared");
+    }
+
+    write(
+        &env.state_root(),
+        ".config/custom-cli/token",
+        "PROFILE-LOGIN",
+    );
+    let env = fixture.prepared(&custom);
+    let token = env.state_root().join(".config/custom-cli/token");
+    assert_eq!(fs::read_to_string(token).expect("token"), "PROFILE-LOGIN");
+    assert_eq!(find_backups(&env.state_root()), Vec::<PathBuf>::new());
+    let host = fixture.path().join(".config/custom-cli/token");
+    assert_eq!(fs::read_to_string(host).expect("host"), HOST_LOGIN);
+}
+
+#[test]
+fn shared_mirroring_never_replaces_a_profile_entry() {
+    let fixture = Fixture::new();
+    let new = account("new", ProviderKind::Agy);
+    let env = fixture.prepared(&new);
+    write(&env.state_root(), "Documents/notes", "PROFILE");
+    write(fixture.path(), "Documents/notes", SHARED);
+    let env = fixture.prepared(&new);
+    let kept = env.state_root().join("Documents/notes");
+    assert_eq!(fs::read_to_string(kept).expect("notes"), "PROFILE");
+    assert_eq!(find_backups(&env.state_root()), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn isolated_agy_account_shares_only_the_allowlist() {
     let fixture = Fixture::new();
     write(fixture.path(), "Documents/notes", SHARED);
-    let env = fixture.prepared(&account("new", ProviderKind::Agy));
-    assert_visible(&env, TOOLING_FILES);
+    let mut isolated = account("new", ProviderKind::Agy);
+    isolated.isolate_tools = true;
+    let env = fixture.prepared(&isolated);
     assert_visible(&env, AGY_SHARED_FILES);
     assert!(!env.state_root().join("Documents").exists());
     assert_removes(&env, &["AGY_ADC_AUTH", "GOOGLE_APPLICATION_CREDENTIALS"]);
@@ -289,7 +436,7 @@ fn new_agy_account_shares_only_the_allowlist() {
 }
 
 #[test]
-fn new_opencode_account_shares_only_the_allowlist() {
+fn new_opencode_account_filters_its_mixed_config() {
     let fixture = Fixture::new();
     let env = fixture.prepared(&account("new", ProviderKind::Opencode));
     assert_visible(&env, TOOLING_FILES);
@@ -301,7 +448,7 @@ fn new_opencode_account_shares_only_the_allowlist() {
 }
 
 #[test]
-fn new_custom_account_shares_tooling_and_declared_paths_only() {
+fn custom_account_without_a_login_path_does_not_share_the_home() {
     let fixture = Fixture::new();
     write(fixture.path(), ".my-notes/a", SHARED);
     let mut custom = account("new", ProviderKind::Custom);

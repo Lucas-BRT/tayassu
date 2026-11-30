@@ -8,7 +8,7 @@ use clap_complete::ArgValueCandidates;
 use std::io::Write;
 use tayassu_core::{AccountConfig, AccountId, DEFAULT_ACCOUNT_PRIORITY, ProviderKind};
 use tayassu_mascot::Coat;
-use tayassu_providers::AdapterRegistry;
+use tayassu_providers::{AdapterRegistry, validate_relative_link};
 
 /// Register an account, prepare its isolated profile and log in.
 #[derive(Debug, Args)]
@@ -31,6 +31,15 @@ pub struct Add {
     /// `opencode` and `custom`. Do not name a path where the CLI keeps its login.
     #[arg(long = "share", value_name = "PATH")]
     share: Vec<String>,
+    /// Share only agent skills and settings with this account; everything but the provider
+    /// login is shared by default. `claude`, `codex` and `copilot` keep your real home, so
+    /// for them only `gh` is separated.
+    #[arg(long)]
+    isolate_tools: bool,
+    /// Path, relative to your home, where a `custom` CLI keeps its login (repeatable). It
+    /// stays private to the account and the rest of your home is shared.
+    #[arg(long = "login-path", value_name = "PATH")]
+    login_path: Vec<String>,
     /// Register only; skip the interactive login.
     #[arg(long)]
     no_login: bool,
@@ -45,6 +54,8 @@ impl Execute for Add {
         let binary = self.binary;
         let no_login = self.no_login;
         let share = self.share;
+        let isolate_tools = self.isolate_tools;
+        let login_path = self.login_path;
         let mut added_account = None;
 
         app.with_current_config(|locked| {
@@ -61,6 +72,23 @@ impl Execute for Add {
             account.priority = priority;
             account.binary_override = binary;
             account.shared_home_links = share;
+            account.isolate_tools = isolate_tools;
+            account.login_paths = login_path;
+            if provider == ProviderKind::Custom {
+                if account.login_paths.is_empty() && !account.isolate_tools {
+                    bail!(
+                        "custom accounts need --login-path <PATH>, relative to your home, so that \
+                         the rest of it can be shared; use --isolate-tools to share only the paths \
+                         you declare with --share"
+                    );
+                }
+            } else if !account.login_paths.is_empty() {
+                bail!("--login-path only applies to custom accounts; {provider} logins are known");
+            }
+            for path in &account.login_paths {
+                validate_relative_link(path)
+                    .with_context(|| format!("invalid --login-path '{path}'"))?;
+            }
 
             let adapter = AdapterRegistry.adapter_for(provider);
             if !account.shared_home_links.is_empty() && adapter.spec().native_env_var.is_some() {

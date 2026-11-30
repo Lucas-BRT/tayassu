@@ -1,5 +1,5 @@
 use crate::error::ProviderError;
-use crate::mirror::{BACKUP_SUFFIX, data_root_rel, mirror_plan, skip_roots};
+use crate::mirror::{BACKUP_SUFFIX, OTHER_LOGIN_ROOTS, data_root_rel, mirror_plan, skip_roots};
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -180,7 +180,10 @@ pub struct ProfileEnvironment {
     /// When set, TOML [`Self::seed_files`] keep only these top-level keys.
     pub seed_toml_keys: Option<&'static [&'static str]>,
     /// Real-home login locations that no `FakeHome` link may expose. Empty means unchecked.
-    pub login_paths: &'static [&'static str],
+    pub login_paths: Vec<String>,
+    /// Whether a mirror link leaves an existing profile entry alone instead of moving it to a
+    /// backup.
+    pub keep_profile_entries: bool,
 }
 
 impl ProfileEnvironment {
@@ -226,7 +229,8 @@ impl ProfileEnvironment {
             seed_files: Vec::new(),
             mirror: false,
             seed_toml_keys: None,
-            login_paths: &[],
+            login_paths: Vec::new(),
+            keep_profile_entries: false,
         }
     }
 
@@ -298,8 +302,19 @@ impl ProfileEnvironment {
 
     /// Sets the real-home login locations that no `FakeHome` link may expose.
     #[must_use]
-    pub fn with_login_paths(mut self, paths: &'static [&'static str]) -> Self {
-        self.login_paths = paths;
+    pub fn with_login_paths<I, S>(mut self, paths: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.login_paths = paths.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Makes mirroring keep every existing profile entry and also leave out the login paths.
+    #[must_use]
+    pub fn with_kept_profile_entries(mut self, keep: bool) -> Self {
+        self.keep_profile_entries = keep;
         self
     }
 
@@ -373,8 +388,17 @@ impl ProfileEnvironment {
             for link in &links {
                 skip.push(validate_relative_link(&link.dest_rel)?.to_path_buf());
             }
+            if self.keep_profile_entries {
+                for login in self.login_paths.iter().map(String::as_str) {
+                    skip.push(validate_relative_link(login)?.to_path_buf());
+                }
+                skip.extend(OTHER_LOGIN_ROOTS.iter().map(PathBuf::from));
+            }
             for link in mirror_plan(real_home, &skip) {
-                mirrored.insert(link.dest_rel.clone());
+                // Only entries listed here may replace a profile entry, after a backup.
+                if !self.keep_profile_entries {
+                    mirrored.insert(link.dest_rel.clone());
+                }
                 links.push(link);
             }
         }

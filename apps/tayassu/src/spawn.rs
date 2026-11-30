@@ -215,10 +215,11 @@ fn apply_runtime_spawn_env(
     for (key, value) in paths.host_preservation_env() {
         cmd.env(key, value);
     }
-    if let Some(token) = AdapterRegistry
-        .adapter_for(account.provider)
-        .auth_flow()
-        .and_then(AuthFlow::host_token)
+    if !account.isolates_tools()
+        && let Some(token) = AdapterRegistry
+            .adapter_for(account.provider)
+            .auth_flow()
+            .and_then(AuthFlow::host_token)
         && token
             .unless_set
             .iter()

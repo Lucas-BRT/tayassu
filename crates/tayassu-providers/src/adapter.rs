@@ -368,13 +368,13 @@ const CUSTOM_LOGIN_PATHS: &[&str] = &[".local/share/keyrings"];
 const AGY_LOGIN_CAVEAT: &str = "separate Antigravity logins rely on the undocumented AGY_CLI_FORCE_FILE_TOKEN_STORAGE switch; check the account shown by agy";
 
 /// What `tayassu` cannot separate for `copilot`.
-const COPILOT_LOGIN_CAVEAT: &str = "a Copilot or `gh` login kept in the system keyring can still be picked up; check the signed-in account";
+const COPILOT_LOGIN_CAVEAT: &str = "Copilot can fall back to your `gh` login, which is shared unless you use --isolate-tools (a keyring entry stays reachable even then); check the signed-in account";
 
 /// What `tayassu` cannot separate for `opencode`.
 const OPENCODE_LOGIN_CAVEAT: &str = "tayassu cannot block the system keyring; check the connected accounts with `opencode auth list`";
 
 /// What `tayassu` cannot separate for custom CLIs.
-const CUSTOM_LOGIN_CAVEAT: &str = "tayassu does not know where this tool keeps its login; shared paths, the system keyring and environment variables can still carry one, so check the signed-in account";
+const CUSTOM_LOGIN_CAVEAT: &str = "only the paths given with --login-path stay separate; the system keyring, environment variables and any other path can still carry a login, so check the signed-in account";
 
 /// Token `agy` receives from the host `gh` CLI, unless the environment already has one.
 const AGY_HOST_TOKEN: HostToken = HostToken {
@@ -517,19 +517,39 @@ impl ProviderSpec {
             .iter()
             .map(|&(src, dst)| SharedLink::mapped(src, dst))
             .collect();
+        let private_gh = account
+            .isolates_tools()
+            .then_some((ENV_GH_CONFIG_DIR, GH_CONFIG_SUBDIR));
         let private_dirs: Vec<(&str, String)> = allowlist
             .private_env_dirs
             .iter()
-            .map(|&(name, subdir)| (name, env.profile_dir.join(subdir).display().to_string()))
+            .copied()
+            .chain(private_gh)
+            .map(|(name, subdir)| (name, env.profile_dir.join(subdir).display().to_string()))
             .collect();
-        env.with_mirror(account.sharing.is_legacy() && account.mirror_home)
+        let mirror = match account.sharing {
+            Sharing::Legacy => account.mirror_home,
+            // Everything but logins is shared, so the login location must be known.
+            Sharing::Allowlist => {
+                !account.isolates_tools()
+                    && (account.provider != ProviderKind::Custom || !account.login_paths.is_empty())
+            }
+        };
+        env.with_mirror(mirror)
+            .with_kept_profile_entries(!account.sharing.is_legacy())
             .with_env(private_dirs)
             .with_removed_env(allowlist.removed_env.iter().copied())
             .with_extra_links(links)
             .with_json_merges(self.json_merges.to_vec())
             .with_seed_files(seed_files)
             .with_seed_toml_keys(allowlist.seed_toml_keys)
-            .with_login_paths(allowlist.login_paths)
+            .with_login_paths(
+                allowlist
+                    .login_paths
+                    .iter()
+                    .copied()
+                    .chain(account.login_paths.iter().map(String::as_str)),
+            )
     }
 }
 
@@ -694,7 +714,6 @@ const COPILOT_SPEC: ProviderSpec = ProviderSpec {
     allowlist: AllowlistSpec {
         mapped_links: COPILOT_ALLOWLIST_MAPPED_LINKS,
         removed_env: COPILOT_ALLOWLIST_REMOVED_ENV,
-        private_env_dirs: &[(ENV_GH_CONFIG_DIR, GH_CONFIG_SUBDIR)],
         login_caveat: Some(COPILOT_LOGIN_CAVEAT),
         ..AllowlistSpec::NONE
     },
@@ -1536,7 +1555,12 @@ impl AdapterRegistry {
 fn resolved_shared_links(account: &AccountConfig, extra_defaults: &[&str]) -> Vec<String> {
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
-    for entry in DEFAULT_SHARED_HOME_LINKS
+    let tooling = if account.isolates_tools() {
+        &[]
+    } else {
+        DEFAULT_SHARED_HOME_LINKS
+    };
+    for entry in tooling
         .iter()
         .chain(extra_defaults.iter())
         .copied()

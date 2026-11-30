@@ -20,6 +20,9 @@ pub const OWNED_ROOTS: &[&str] = &[
     ".local/share/opencode",
 ];
 
+/// Provider logins outside [`OWNED_ROOTS`], left out of the home shared with new accounts.
+pub const OTHER_LOGIN_ROOTS: &[&str] = &[".config/anthropic"];
+
 /// Roots kept private per profile so per-account data never leaks between accounts.
 pub const PRIVATE_ROOTS: &[&str] = &[".cache", ".local/state", ".config/tayassu"];
 
