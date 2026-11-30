@@ -39,6 +39,8 @@ mirror_home = false
 | --- | --- | --- |
 | `default_policy` | `"most-quota"` | [Routing policy](advanced.md#routing-policies). |
 | `update_check` | `true` | Daily background release check and notice. |
+| `animations` | `"auto"` | **Unreleased:** `auto`, `full`, `reduced` or `off`, for the planned terminal interface; `auto` means reduced over SSH. No effect yet. |
+| `mouse` | `false` | **Unreleased:** mouse capture in the planned terminal interface. No effect yet. |
 | `fallback_chains` | none | Named lists of `provider:bucket` targets. A chain called `auto` is used by [`auto run`](advanced.md#automatic-routing). |
 
 ### Account keys

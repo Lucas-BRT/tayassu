@@ -14,6 +14,20 @@ const fn default_true() -> bool {
     true
 }
 
+/// How much the terminal interface animates.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AnimationSetting {
+    /// No explicit choice: reduced over SSH, full otherwise.
+    #[default]
+    Auto,
+    Full,
+    /// No movement.
+    Reduced,
+    /// Animations disabled.
+    Off,
+}
+
 /// Top-level user configuration persisted in `config.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppConfig {
@@ -23,6 +37,13 @@ pub struct AppConfig {
     /// Whether background update checks and terminal notices are enabled.
     #[serde(default = "default_true")]
     pub update_check: bool,
+    /// Animation level of the terminal interface.
+    #[serde(default)]
+    pub animations: AnimationSetting,
+    /// Whether the terminal interface captures the mouse. Off by default, since capturing
+    /// it takes over the terminal's own text selection.
+    #[serde(default)]
+    pub mouse: bool,
     /// Named cross-provider fallback chains (e.g. `claude = ["agy:claude", "claude:default"]`).
     #[serde(default)]
     pub fallback_chains: BTreeMap<String, Vec<FallbackTarget>>,
@@ -36,6 +57,8 @@ impl Default for AppConfig {
         Self {
             default_policy: SelectionPolicy::default(),
             update_check: true,
+            animations: AnimationSetting::default(),
+            mouse: false,
             fallback_chains: BTreeMap::new(),
             accounts: Vec::new(),
         }

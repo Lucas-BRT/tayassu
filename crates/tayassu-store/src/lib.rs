@@ -8,7 +8,7 @@ pub mod project;
 pub mod state;
 
 pub use atomic::{FileLock, Persistable, StorageFormat, create_private_dir_all, write_atomic};
-pub use config::AppConfig;
+pub use config::{AnimationSetting, AppConfig};
 pub use error::StoreError;
 pub use paths::{
     APP_DIR_NAME, CONFIG_FILE_NAME, ENV_HOST_CONFIG_FILE, ENV_HOST_HOME, ENV_HOST_PROFILES_DIR,
@@ -188,6 +188,27 @@ label = "Old"
         let path = XdgPaths::under(dir.path()).config_file;
         config.save_atomic(&path).expect("save");
         assert_eq!(AppConfig::load(&path).expect("load"), config);
+    }
+
+    #[test]
+    fn interface_settings_default_to_automatic_animation_without_the_mouse() {
+        let legacy: AppConfig = toml::from_str("update_check = false").expect("legacy config");
+        assert_eq!(legacy.animations, AnimationSetting::Auto);
+        assert!(!legacy.mouse);
+
+        for (name, setting) in [
+            ("auto", AnimationSetting::Auto),
+            ("full", AnimationSetting::Full),
+            ("reduced", AnimationSetting::Reduced),
+            ("off", AnimationSetting::Off),
+        ] {
+            let raw = format!("animations = \"{name}\"\nmouse = true");
+            let config: AppConfig = toml::from_str(&raw).expect("settings");
+            assert_eq!((config.animations, config.mouse), (setting, true));
+            let saved = toml::to_string_pretty(&config).expect("serialize");
+            assert_eq!(toml::from_str::<AppConfig>(&saved).expect("reload"), config);
+        }
+        assert!(toml::from_str::<AppConfig>("animations = \"fast\"").is_err());
     }
 
     #[test]
