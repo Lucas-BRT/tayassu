@@ -68,7 +68,12 @@ impl Execute for Disable {
     }
 }
 
-fn set_enabled(app: &mut App, id: &AccountId, enabled: bool, out: &mut dyn Write) -> Result<()> {
+pub(crate) fn set_enabled(
+    app: &mut App,
+    id: &AccountId,
+    enabled: bool,
+    out: &mut dyn Write,
+) -> Result<()> {
     app.with_current_config(|locked| {
         locked
             .config

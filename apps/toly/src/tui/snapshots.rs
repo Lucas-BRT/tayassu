@@ -1,15 +1,18 @@
 //! Text snapshots of whole screens. Run with `UPDATE_SNAPSHOTS=1` to rewrite them after
 //! an intended change, then review the difference.
 
-use super::state::{DashAction, DashboardState};
+use super::accounts::{AccountsData, AccountsEffect, AccountsFrame, AccountsState};
+use super::theme::Theme;
 use super::view::render_backdrop;
 use chrono::{DateTime, TimeDelta, Utc};
 use crossterm::event::{KeyCode, KeyModifiers};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use toly_core::{
-    AccountConfig, AccountStatus, CooldownEntry, ProviderKind, QuotaWindow, RemainingPercent,
+    AccountConfig, AccountId, AccountStatus, CooldownEntry, ProviderKind, QuotaWindow,
+    RemainingPercent,
 };
 
 /// The minimum size of the interface.
@@ -48,14 +51,43 @@ fn fixture(now: DateTime<Utc>) -> (Vec<AccountConfig>, Vec<AccountStatus>) {
     (accounts, vec![ready, cooling])
 }
 
-fn screen(ui: &DashboardState, (columns, rows): (u16, u16)) -> String {
+fn screen(state: &AccountsState, size: (u16, u16)) -> String {
     let now: DateTime<Utc> = NOW.parse().expect("instant");
     let (accounts, statuses) = fixture(now);
+    let data = AccountsData {
+        accounts: &accounts,
+        statuses: &statuses,
+        now,
+    };
+    render(state, data, None, size)
+}
+
+fn render(
+    state: &AccountsState,
+    data: AccountsData<'_>,
+    probed: Option<&HashSet<AccountId>>,
+    (columns, rows): (u16, u16),
+) -> String {
+    let theme = Theme::default();
+    let profile = |account: &AccountConfig| {
+        format!(
+            "~/.local/share/toly/profiles/{}/{}",
+            account.provider, account.id
+        )
+    };
     let mut terminal = Terminal::new(TestBackend::new(columns, rows)).expect("test terminal");
     terminal
         .draw(|frame| {
-            if render_backdrop(frame, &ui.theme) {
-                ui.render_accounts(frame, &accounts, &statuses, now);
+            if render_backdrop(frame, &theme) {
+                AccountsFrame {
+                    state,
+                    data,
+                    theme: &theme,
+                    probed,
+                    profile: &profile,
+                    status: None,
+                }
+                .render(frame, frame.area());
             }
         })
         .expect("draw");
@@ -68,8 +100,7 @@ fn screen(ui: &DashboardState, (columns, rows): (u16, u16)) -> String {
             line.trim_end().to_owned()
         })
         .collect();
-    // The version changes with every release.
-    format!("{}\n", lines.join("\n")).replace(concat!("v", env!("CARGO_PKG_VERSION")), "vX.Y.Z")
+    format!("{}\n", lines.join("\n"))
 }
 
 pub(super) fn assert_snapshot(name: &str, actual: &str) {
@@ -83,31 +114,66 @@ pub(super) fn assert_snapshot(name: &str, actual: &str) {
     assert_eq!(actual, expected, "snapshot {name} changed");
 }
 
-fn press(ui: &mut DashboardState, code: KeyCode) -> DashAction {
-    ui.handle_key(code, KeyModifiers::NONE, 2)
+fn press(state: &mut AccountsState, code: KeyCode) -> AccountsEffect {
+    let now: DateTime<Utc> = NOW.parse().expect("instant");
+    let (accounts, statuses) = fixture(now);
+    state.handle_key(
+        code,
+        KeyModifiers::NONE,
+        AccountsData {
+            accounts: &accounts,
+            statuses: &statuses,
+            now,
+        },
+    )
 }
 
 #[test]
-fn dashboard_at_the_minimum_size() {
-    assert_snapshot("dashboard", &screen(&DashboardState::default(), MINIMUM));
+fn the_account_list_at_the_minimum_size() {
+    assert_snapshot("accounts-list", &screen(&AccountsState::default(), MINIMUM));
 }
 
 #[test]
-fn help_opens_over_the_dashboard_and_escape_only_closes_it() {
-    let mut ui = DashboardState::default();
-    assert_eq!(press(&mut ui, KeyCode::Char('?')), DashAction::None);
-    assert_snapshot("help", &screen(&ui, MINIMUM));
-    // Keys behind the help window do nothing.
-    assert_eq!(press(&mut ui, KeyCode::Char('r')), DashAction::None);
-    assert_eq!(press(&mut ui, KeyCode::Esc), DashAction::None);
-    assert_eq!(
-        screen(&ui, MINIMUM),
-        screen(&DashboardState::default(), MINIMUM)
+fn the_detail_of_an_account() {
+    let mut state = AccountsState::default();
+    state.open(Some("claude-work".parse().expect("id")));
+    assert_snapshot("accounts-detail", &screen(&state, MINIMUM));
+}
+
+#[test]
+fn the_progress_of_a_probe() {
+    let now: DateTime<Utc> = NOW.parse().expect("instant");
+    let (accounts, statuses) = fixture(now);
+    let done = HashSet::from([accounts[0].id.clone()]);
+    let mut state = AccountsState::default();
+    state.show_progress();
+    let data = AccountsData {
+        accounts: &accounts,
+        statuses: &statuses,
+        now,
+    };
+    assert_snapshot(
+        "accounts-progress",
+        &render(&state, data, Some(&done), MINIMUM),
     );
-    assert_eq!(press(&mut ui, KeyCode::Esc), DashAction::Back);
+}
+
+#[test]
+fn help_opens_over_the_list_and_escape_only_closes_it() {
+    let mut state = AccountsState::default();
+    assert_eq!(press(&mut state, KeyCode::Char('?')), AccountsEffect::None);
+    assert_snapshot("help", &screen(&state, MINIMUM));
+    // Keys behind the help window do nothing.
+    assert_eq!(press(&mut state, KeyCode::Char('r')), AccountsEffect::None);
+    assert_eq!(press(&mut state, KeyCode::Esc), AccountsEffect::None);
+    assert_eq!(
+        screen(&state, MINIMUM),
+        screen(&AccountsState::default(), MINIMUM)
+    );
+    assert_eq!(press(&mut state, KeyCode::Esc), AccountsEffect::Back);
 }
 
 #[test]
 fn a_small_terminal_shows_a_notice() {
-    assert_snapshot("too-small", &screen(&DashboardState::default(), TOO_SMALL));
+    assert_snapshot("too-small", &screen(&AccountsState::default(), TOO_SMALL));
 }

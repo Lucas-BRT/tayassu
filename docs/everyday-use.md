@@ -155,25 +155,49 @@ otherwise offers the fix.
 Commands the dashboard does not have yet, such as `/add` or `/doctor`, show the
 command line that does the same.
 
-### Account table
+### Accounts
 
-Choose **Accounts**, `/accounts`, or an account found by searching.
+Choose **Accounts**, `/accounts`, or an account found by searching, which opens
+its detail.
+
+The list shows problems first. For each account it has the state, what is left of
+the five hour and weekly quota, when each comes back, and how long ago it was
+checked. A `~` marks an old reading. When a provider has several such windows, the
+one of the whole account is shown, or else the one that limits most. The lines
+under the list describe the selected account, with every quota bucket, active
+cooldown and OpenRouter budget.
 
 | Key | Action |
 | --- | --- |
 | `j` / `k` or arrows | Select an account. |
-| `p` | Cycle the provider filter. |
-| `s` | Cycle the sort order: configuration, priority, provider, state. |
+| `Home` / `End` | Select the first or last account. |
+| `Enter` | Open the detail. |
+| `l` | Log in. This closes the dashboard, like **Log in** on the home. |
+| `Space` | Enable or disable the account. This is saved at once. |
+| `r` | Probe every account, including disabled ones, and show the progress. |
+| `s` | Cycle the sort order: state, configuration, priority, provider. |
 | `f` | Cycle the filter: all, problems, ready. |
-| `m` | Switch between quota windows and models. |
-| `g` | Cycle the model scope. |
-| `Home` / `End` | **Unreleased.** Select the first or last account. |
-| `?` | **Unreleased.** Show or close the list of keys. |
-| `PgUp` / `PgDn` | Page through the details of the selected account. |
-| `r` | Probe every account, including disabled ones. |
-| `c` | Clear all cooldowns of the selected account. |
-| `q`, `Esc` | Go back to the home. With the list of keys open, they only close it. |
+| `p` | Cycle the provider filter. |
+| `a` | Show the command that adds an account. |
+| `?` | Show or close the list of keys. |
+| `q`, `Esc` | Go back to the home. |
 | `Ctrl-C` | Quit. |
+
+The detail shows the profile directory, what the account
+[shares](safety.md), its quota windows, active cooldowns and the last probe
+error. Its menu logs in again and enables or disables the account; for editing and
+removing it shows the command line.
+
+| Key in the detail | Action |
+| --- | --- |
+| `j` / `k` and `Enter` | Choose from the menu. |
+| `m` | Switch between quota windows and OpenCode models. |
+| `g` | Cycle the model scope. |
+| `PgUp` / `PgDn` | Page through the quota or model lines. |
+| `Esc` | Go back to the list. |
+
+The dashboard does not clear cooldowns; see
+[manual cooldowns](advanced.md) for the command.
 
 **Unreleased:** the dashboard needs a terminal of at least 80x24 and shows a notice
 below that. It uses the Mata theme, dark or light according to the

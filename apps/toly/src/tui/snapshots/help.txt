@@ -1,24 +1,24 @@
-╭ toly: 2 accounts ────────────────────────────────────────────────────────────╮
+╭ Accounts ──────────────────────────────────────────────────────── 2 accounts ╮
 │ 1 ready | 0 partial | 0 unknown | 1 unavailable | 0 failed                   │
-╰──────────────────────────────────────────────────────────────────────────────╯
-╭ Accounts [provider: all | sort: config | filter: all] ───────────────────────╮
-│  ACCOUNT        PROVIDER PRI SESS STATE          QUOTA                       │
-│          ╭ Keys ──────────────────────────────────────────────────╮          │
-│> claude-w│ j k, arrows      select an account                     │          │
-│          │ Home End         first or last account                 │1/1 (m)   │
-│          │ PgUp PgDn        page the quota details                │efault/5h │
-│  codex-ho│ m                switch between quota windows and model│30m)      │
-│          │ g                next model scope                      │          │
-│          │ p                filter by provider                    │          │
-│          │ s                change the sort order                 │          │
-│          │ f                filter by state                       │          │
-│          │ r                probe every account                   │          │
-│          │ c                clear the account's cooldowns         │          │
-│          │ ? or esc         close this help                       │          │
-│          │ q or esc         back to the home                      │          │
-│          │ ctrl+c           quit                                  │          │
-│          ╰────────────────────────────────────────────────────────╯          │
+│ sort: state   filter: all   provider: all                                    │
+│                               5H                WEEK                         │
+│   ACCOUNT          STATE      LEFT      RESET   LEFT      RESET   CHECKED    │
+│ > codex╭ Keys ──────────────────────────────────────────────────────╮        │
+│   claud│ j k, arrows      select an account                         │        │
+│        │ Home End         first or last account                     │        │
+│        │ enter            details                                   │        │
+│        │ l                log in, leaving toly                      │        │
+│        │ space            enable or disable                         │        │
+│        │ r                probe every account                       │        │
+│        │ s                change the sort order                     │        │
+│        │ f                filter by state                           │        │
+│ codex-h│ p                filter by provider                        │        │
+│ default│ a                add an account                            │        │
+│        │ ? or esc         close this help                           │        │
+│        │ q or esc         back to the home                          │        │
+│        │ ctrl+c           quit                                      │        │
+│        ╰────────────────────────────────────────────────────────────╯        │
 │                                                                              │
-│                                                                              │
+│──────────────────────────────────────────────────────────────────────────────│
+│ enter details  l login  r probe  space on/off  s/f/p view  ? help  esc home  │
 ╰──────────────────────────────────────────────────────────────────────────────╯
- ? help  j/k move  r probe  esc home | Ready

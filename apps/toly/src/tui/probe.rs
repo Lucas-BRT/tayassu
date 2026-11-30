@@ -1,6 +1,5 @@
 //! Background probing and state reloading for the dashboard.
 
-use super::state::DashboardState;
 use crate::probing::ProbeProgress;
 use anyhow::Result;
 use std::collections::HashSet;
@@ -75,7 +74,7 @@ pub(super) fn sync_dashboard_state(
     runtime_state: &mut RuntimeState,
     state_file: &std::path::Path,
     last_seen_mtime: &mut Option<std::time::SystemTime>,
-    ui: &mut DashboardState,
+    status: &mut String,
 ) {
     if let Some(probe) = pending.as_mut() {
         // Drain everything queued so one frame shows all the results received so far.
@@ -94,17 +93,17 @@ pub(super) fn sync_dashboard_state(
                                 .and_then(|m| m.modified())
                                 .ok();
                             match result {
-                                Ok(summary) => ui.set_status(summary),
-                                Err(err) => ui.set_status(format!("Probe error: {err:#}")),
+                                Ok(summary) => *status = summary,
+                                Err(err) => *status = format!("Probe error: {err:#}"),
                             }
                         }
-                        Err(err) => ui.set_status(format!("State reload error: {err}")),
+                        Err(err) => *status = format!("State reload error: {err}"),
                     }
                     *pending = None;
                     break;
                 }
                 Err(TryRecvError::Disconnected) => {
-                    ui.set_status("Probe worker stopped unexpectedly");
+                    "Probe worker stopped unexpectedly".clone_into(status);
                     *pending = None;
                     break;
                 }

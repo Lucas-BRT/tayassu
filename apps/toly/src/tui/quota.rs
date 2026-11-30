@@ -1,19 +1,29 @@
 //! Account health and quota text.
 
-use super::state::AccountState;
+use super::accounts::AccountState;
 use super::theme::Theme;
-use super::{
-    COL_ACCOUNT_WIDTH, COL_CELL_PADDING, COL_LABEL_MIN_WIDTH, COL_PRIORITY_WIDTH,
-    COL_PROVIDER_WIDTH, COL_QUOTA_HEADER, COL_QUOTA_MIN_WIDTH, COL_SESSIONS_WIDTH, COL_STATE_WIDTH,
-    COLUMN_SPACING, MAX_SUMMARY_BUCKET_LINES, QUOTA_BAR_WIDTH, QUOTA_CRITICAL_PERCENT,
-    QUOTA_LOW_PERCENT, TABLE_CHROME_WIDTH,
-};
+use super::{QUOTA_BAR_WIDTH, QUOTA_CRITICAL_PERCENT, QUOTA_LOW_PERCENT};
 use crate::render::format_countdown;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use std::collections::BTreeSet;
-use toly_core::{AccountConfig, AccountStatus, ModelBucket};
+use toly_core::{AccountConfig, AccountStatus, ModelBucket, QuotaWindow};
+
+/// From this age or distance on, time is told in days.
+const DAYS_FROM_HOURS: i64 = 48;
+/// Width of the window name before its bar.
+const NAME_WIDTH: usize = 18;
+
+/// A duration in its largest useful unit: `12m`, `3h05m` or `4d`.
+pub(super) fn span(duration: TimeDelta) -> String {
+    let duration = duration.max(TimeDelta::zero());
+    if duration.num_hours() >= DAYS_FROM_HOURS {
+        format!("{}d", duration.num_days())
+    } else {
+        format_countdown(duration)
+    }
+}
 
 pub(super) fn model_visible(status: &AccountStatus, model: &ModelBucket) -> bool {
     status.is_model_visible(model)
@@ -39,7 +49,7 @@ pub(super) fn quota_view_lines(
     theme: &Theme,
 ) -> Vec<Line<'static>> {
     let Some(status) = status else {
-        return vec![Line::from("  No quota data, press r")];
+        return vec![Line::from("No quota data, press r")];
     };
     let mut entries = Vec::new();
     if show_models {
@@ -51,13 +61,12 @@ pub(super) fn quota_view_lines(
                     model.as_str(),
                     status.lowest_remaining_percent(model, now),
                     status.active_cooldown(model, now).is_some(),
-                    None,
                     theme,
                 ));
             }
         }
         if entries.is_empty() {
-            entries.push(Line::from("  Catalog: OpenCode only"));
+            entries.push(Line::from("Catalog: OpenCode only"));
         }
     } else {
         for window in status
@@ -65,49 +74,17 @@ pub(super) fn quota_view_lines(
             .iter()
             .filter(|window| window.remaining.is_some() || window.is_unlimited())
         {
-            let bucket_label = if provider == Some(toly_core::ProviderKind::Agy)
-                && window.bucket.as_str() == "claude"
-            {
-                "claude+gpt"
-            } else {
-                window.bucket.as_str()
-            };
-            let name = format!("{bucket_label}/{}", window.window_name);
-            if window.is_unlimited() {
-                entries.push(Line::from(format!("  unlimited  {name}")));
-                continue;
-            }
-            let expired = window.resets_at.is_some_and(|reset| reset <= now);
-            let reset = window.resets_at.map(|time| {
-                if expired {
-                    "expired".to_owned()
-                } else {
-                    format!("reset {}", time.format("%m-%d %H:%M UTC"))
-                }
-            });
-            let remaining = if expired { None } else { window.remaining };
-            if let Some(reset) = reset {
-                let percent = remaining.map_or_else(|| "-".to_owned(), |value| value.to_string());
-                entries.push(Line::from(format!("  {percent}  {reset}  {name}")));
-            } else {
-                entries.push(quota_line(
-                    &name,
-                    remaining,
-                    window.is_exhausted_at(now),
-                    None,
-                    theme,
-                ));
-            }
+            entries.push(window_line(provider, window, now, theme));
         }
         if let Some(budget) = status.key_budget.as_ref() {
             let stale = status.last_probe_error.is_some();
-            entries.push(Line::from(format!("  {}", budget.summary_line(stale))));
+            entries.push(Line::from(budget.summary_line(stale)));
         }
         if entries.is_empty() {
             if status.has_confirmed_auth() {
-                entries.push(Line::from("  Authenticated, quota unmeasured"));
+                entries.push(Line::from("Authenticated, quota unmeasured"));
             } else {
-                entries.push(Line::from("  No measured quota, press r"));
+                entries.push(Line::from("No measured quota, press r"));
             }
         }
     }
@@ -118,83 +95,16 @@ pub(super) fn quota_line(
     name: &str,
     remaining: Option<toly_core::RemainingPercent>,
     blocked: bool,
-    reset: Option<&str>,
     theme: &Theme,
 ) -> Line<'static> {
-    let (bar, mut style, label) = remaining.map_or_else(
-        || {
-            (
-                "░".repeat(QUOTA_BAR_WIDTH),
-                theme.muted(),
-                "unknown".to_owned(),
-            )
-        },
-        |value| {
-            let pct = value.value();
-            let filled =
-                usize::from(pct) * QUOTA_BAR_WIDTH / usize::from(toly_core::MAX_REMAINING_PERCENT);
-            let bar = format!(
-                "{}{}",
-                "█".repeat(filled),
-                "░".repeat(QUOTA_BAR_WIDTH - filled)
-            );
-            let style = if pct < QUOTA_CRITICAL_PERCENT {
-                theme.danger()
-            } else if pct < QUOTA_LOW_PERCENT {
-                theme.warn()
-            } else {
-                theme.leaf()
-            };
-            (bar, style, value.to_string())
-        },
-    );
+    let (bar, mut style, label) = bar_of(remaining, theme);
     if blocked {
         style = theme.danger();
     }
-    let suffix = reset.map_or_else(String::new, |text| format!("  {text}"));
     Line::from(vec![
-        Span::styled(format!("  {bar} {label} "), style),
-        Span::raw(format!("{name}{suffix}")),
+        Span::styled(format!("{bar} {label:<12}"), style),
+        Span::raw(name.to_owned()),
     ])
-}
-
-pub(super) fn quota_column_width(
-    accounts: &[&AccountConfig],
-    statuses: &[AccountStatus],
-    now: DateTime<Utc>,
-    table_width: u16,
-) -> u16 {
-    let content_width = accounts
-        .iter()
-        .map(|account| {
-            let status = statuses.iter().find(|st| st.account_id == account.id);
-            let summaries = summarize_buckets(status, now);
-            let compact = compact_bucket_summaries(summaries.clone(), false);
-            summaries
-                .iter()
-                .chain(compact.iter())
-                .map(|line| line.chars().count())
-                .max()
-                .unwrap_or(0)
-        })
-        .max()
-        .unwrap_or(0);
-    let desired = u16::try_from(content_width)
-        .unwrap_or(u16::MAX)
-        .max(u16::try_from(COL_QUOTA_HEADER.len()).unwrap_or(0))
-        + COL_CELL_PADDING;
-    let fixed = COL_ACCOUNT_WIDTH
-        + COL_PROVIDER_WIDTH
-        + COL_PRIORITY_WIDTH
-        + COL_SESSIONS_WIDTH
-        + COL_STATE_WIDTH
-        + COL_LABEL_MIN_WIDTH
-        + COLUMN_SPACING * 6
-        + TABLE_CHROME_WIDTH;
-    let available = table_width.saturating_sub(fixed);
-    desired
-        .max(available)
-        .min(available.max(COL_QUOTA_MIN_WIDTH))
 }
 
 pub(super) fn summarize_buckets(status: Option<&AccountStatus>, now: DateTime<Utc>) -> Vec<String> {
@@ -243,22 +153,6 @@ pub(super) fn summarize_buckets(status: Option<&AccountStatus>, now: DateTime<Ut
     lines
 }
 
-pub(super) fn compact_bucket_summaries(summaries: Vec<String>, expanded: bool) -> Vec<String> {
-    if expanded || summaries.len() <= MAX_SUMMARY_BUCKET_LINES {
-        return summaries;
-    }
-    let hidden = summaries.len() - MAX_SUMMARY_BUCKET_LINES;
-    let mut visible: Vec<String> = summaries
-        .into_iter()
-        .take(MAX_SUMMARY_BUCKET_LINES)
-        .collect();
-    if let Some(last) = visible.last_mut() {
-        use std::fmt::Write as _;
-        let _ = write!(last, " (+{hidden} more)");
-    }
-    visible
-}
-
 pub(super) fn account_state(
     account: &AccountConfig,
     status: Option<&AccountStatus>,
@@ -277,21 +171,95 @@ pub(super) fn account_state(
     }
 }
 
-pub(super) fn account_state_cell(
-    account: &AccountConfig,
-    status: Option<&AccountStatus>,
-    bucket: &ModelBucket,
+/// The colour of a state, which only reinforces the word that names it.
+pub(super) fn state_style(state: AccountState, theme: &Theme) -> Style {
+    match state {
+        AccountState::Disabled | AccountState::Unknown => theme.muted(),
+        AccountState::AuthRequired | AccountState::Partial => theme.warn(),
+        AccountState::ProbeError | AccountState::Cooling(_) | AccountState::Exhausted => {
+            theme.danger()
+        }
+        AccountState::Ready => theme.leaf(),
+    }
+}
+
+/// A window's length and the bucket it limits, when that is not the whole account.
+fn window_name(provider: Option<toly_core::ProviderKind>, window: &QuotaWindow) -> String {
+    let bucket =
+        if provider == Some(toly_core::ProviderKind::Agy) && window.bucket.as_str() == "claude" {
+            "claude+gpt"
+        } else {
+            window.bucket.as_str()
+        };
+    let length = window.period().map_or_else(
+        || window.window_name.clone(),
+        |period| period.label().to_owned(),
+    );
+    if window.bucket == ModelBucket::default_bucket() {
+        length
+    } else {
+        format!("{length} {bucket}")
+    }
+}
+
+fn window_line(
+    provider: Option<toly_core::ProviderKind>,
+    window: &QuotaWindow,
     now: DateTime<Utc>,
     theme: &Theme,
-) -> (String, Style) {
-    let health = toly_core::AccountStatus::classify(account, status, bucket, now);
-    let style = match health {
-        toly_core::AccountHealth::Disabled | toly_core::AccountHealth::Unknown => theme.muted(),
-        toly_core::AccountHealth::AuthRequired | toly_core::AccountHealth::Partial => theme.warn(),
-        toly_core::AccountHealth::ProbeError
-        | toly_core::AccountHealth::Cooling(_)
-        | toly_core::AccountHealth::Exhausted => theme.danger(),
-        toly_core::AccountHealth::Ready => theme.leaf(),
+) -> Line<'static> {
+    let name = window_name(provider, window);
+    if window.is_unlimited() {
+        return Line::from(format!("{name:<NAME_WIDTH$} unlimited"));
+    }
+    let expired = window.has_reset_at(now);
+    let remaining = window.remaining.filter(|_| !expired);
+    let reset = match window.resets_at {
+        _ if expired => "expired".to_owned(),
+        Some(at) => format!("resets in {}", span(at.signed_duration_since(now))),
+        None => String::new(),
     };
-    (health.dashboard_badge(), style)
+    let (bar, mut style, label) = bar_of(remaining, theme);
+    if window.is_exhausted_at(now) {
+        style = theme.danger();
+    }
+    Line::from(vec![
+        Span::raw(format!("{name:<NAME_WIDTH$} ")),
+        Span::styled(format!("{bar} {label:<12}"), style),
+        Span::raw(reset),
+    ])
+}
+
+/// The bar, colour and words for what is left.
+fn bar_of(
+    remaining: Option<toly_core::RemainingPercent>,
+    theme: &Theme,
+) -> (String, Style, String) {
+    remaining.map_or_else(
+        || {
+            (
+                "░".repeat(QUOTA_BAR_WIDTH),
+                theme.muted(),
+                "unknown".to_owned(),
+            )
+        },
+        |value| {
+            let pct = value.value();
+            let filled =
+                usize::from(pct) * QUOTA_BAR_WIDTH / usize::from(toly_core::MAX_REMAINING_PERCENT);
+            let bar = format!(
+                "{}{}",
+                "█".repeat(filled),
+                "░".repeat(QUOTA_BAR_WIDTH - filled)
+            );
+            let style = if pct < QUOTA_CRITICAL_PERCENT {
+                theme.danger()
+            } else if pct < QUOTA_LOW_PERCENT {
+                theme.warn()
+            } else {
+                theme.leaf()
+            };
+            (bar, style, format!("{value} left"))
+        },
+    )
 }
