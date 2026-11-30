@@ -25,9 +25,11 @@ CI also runs `shellcheck` on the installer and packaging scripts, and
 | `apps/tayassu` | Command-line application. |
 | `crates/tayassu-core` | Domain model, cooldown tracking and account selection. |
 | `crates/tayassu-macros` | Derive macro used by the domain types. |
+| `crates/tayassu-mascot` | Armadillo mascot for the planned terminal interface; the command-line application does not use it yet. |
 | `crates/tayassu-providers` | Provider adapters and Linux profile isolation. |
 | `crates/tayassu-store` | Configuration, state and XDG paths. |
 | `tools` | Packaging, installer tests and asset generators. |
+| `tools/mascot-preview` | Developer-only preview of the mascot, never shipped. See [AGENTS.md](../AGENTS.md#mascot-preview) to run it. |
 
 ## Documentation
 
