@@ -9,6 +9,7 @@ mod quota;
 mod refresh;
 mod routing;
 mod run;
+mod settings;
 #[cfg(test)]
 mod snapshots;
 mod terminal;
@@ -21,6 +22,7 @@ pub(crate) use accounts::{AddPreview, FolderSize};
 pub(crate) use probe::ProbeJob;
 pub(crate) use routing::{ChainSummary, Preference, RoutingChange, RoutingView, is_chain_name};
 pub(crate) use run::{Host, Surroundings, UiOptions, run};
+pub(crate) use settings::{PreferenceChange, Preferences};
 pub(crate) use terminal::log_writer;
 
 /// Poll interval in milliseconds for live cooldown countdown ticks in the TUI.

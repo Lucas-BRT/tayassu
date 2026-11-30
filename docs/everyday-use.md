@@ -402,6 +402,24 @@ is signed in right after, unless you set "log in" to "later". It does what
 `toly add` does: when the name has a login left from a removed account, nothing is
 added until you pick another name or change the "old login" line to delete it.
 
+## Settings in the dashboard
+
+**Unreleased:** `/settings` on the home opens the global preferences, in four tabs
+(`tab` or the left and right arrows switch). `enter` lists the values of the
+selected one; picking another saves it to `config.toml`.
+
+| Tab | Settings |
+| --- | --- |
+| interface | animations, theme, mouse |
+| quota | automatic refresh, the interval of each provider, the status line bridge |
+| updates | checking for new versions |
+| routing | the default policy |
+
+Theme, animations, mouse and refresh apply at once. The check for new versions
+applies the next time toly starts. Environment variables such as `NO_COLOR` still
+count. The screen also says when accounts still
+[share as when they were added](safety.md#what-is-shared).
+
 ## Pause, edit or remove an account
 
 ```bash

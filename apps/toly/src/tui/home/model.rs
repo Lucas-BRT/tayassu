@@ -38,6 +38,8 @@ pub(super) enum Action {
     Import,
     /// Open the routing settings.
     Routing,
+    /// Open the global preferences.
+    Settings,
     /// Put this text in the prompt.
     Search(String),
     /// Not in the interface yet: show the command that does it.
@@ -527,7 +529,7 @@ impl HomeModel {
                 "Check binaries, profiles and permissions",
                 later("toly doctor"),
             ),
-            ("/settings", "Preferences", later("toly config list")),
+            ("/settings", "Preferences", Action::Settings),
             (
                 "/setup",
                 "Background probe and shell integration",

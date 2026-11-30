@@ -59,6 +59,15 @@ fn write_enter(out: &mut impl Write, mouse: bool) -> io::Result<()> {
     out.flush()
 }
 
+/// Writes what starts or stops capturing the mouse.
+fn write_mouse(out: &mut impl Write, mouse: bool) -> io::Result<()> {
+    if mouse {
+        execute!(out, EnableMouseCapture)
+    } else {
+        execute!(out, DisableMouseCapture)
+    }
+}
+
 /// Writes what gives the screen back.
 fn write_leave(out: &mut impl Write, mouse: bool) -> io::Result<()> {
     if mouse {
@@ -184,6 +193,17 @@ impl TerminalGuard {
             held,
             muted,
         })
+    }
+
+    /// Starts or stops capturing the mouse, now if the terminal is held.
+    pub(super) fn set_mouse(&mut self, mouse: bool) -> Result<()> {
+        if self.held.device.mouse != mouse {
+            if self.held.taken {
+                write_mouse(&mut io::stdout(), mouse).context("failed to set the mouse")?;
+            }
+            self.held.device.mouse = mouse;
+        }
+        Ok(())
     }
 
     /// Hands the terminal back to the shell screen, for example for an agent.

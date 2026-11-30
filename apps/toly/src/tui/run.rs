@@ -14,6 +14,9 @@ use super::options::{DryRunState, OptionsData, OptionsEffect, OptionsState};
 use super::probe::{PendingProbe, ProbeJob, sync_dashboard_state};
 use super::refresh::Schedule;
 use super::routing::{RoutingChange, RoutingEffect, RoutingFrame, RoutingState, RoutingView};
+use super::settings::{
+    PreferenceChange, Preferences, SettingsEffect, SettingsFrame, SettingsState,
+};
 use super::terminal::TerminalGuard;
 use super::theme::Theme;
 use super::view::{fits_minimum, render_backdrop};
@@ -146,6 +149,20 @@ pub(crate) trait Host {
     /// What [`Surroundings`] holds that follows the routing settings: the project
     /// line, the default policy and the names of the chains.
     fn describe_project(&self) -> (String, String, Vec<String>);
+
+    /// The global preferences as they are on disk now.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the configuration cannot be read.
+    fn preferences(&mut self) -> Result<Preferences>;
+
+    /// Saves one preference, and returns how the interface looks and behaves with it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the configuration cannot be saved.
+    fn set_preference(&mut self, change: PreferenceChange) -> Result<UiOptions>;
 
     /// Where the profile of `account` is.
     fn profile_of(&self, account: &AccountConfig) -> String;
@@ -320,6 +337,7 @@ enum Screen {
     DryRun,
     Summary,
     Routing,
+    Settings,
 }
 
 /// What a key asks of the event loop.
@@ -369,6 +387,8 @@ enum Manage {
     Import(Vec<ProviderKind>),
     ReadRouting,
     Route(RoutingChange),
+    ReadPreferences,
+    Prefer(PreferenceChange),
 }
 
 /// What one frame shows, and what its keys act on.
@@ -434,6 +454,9 @@ struct Interface {
     status: String,
     home: HomeState,
     routing: RoutingState,
+    settings: SettingsState,
+    /// A saved preference changed how the interface looks or behaves.
+    restyled: Option<UiOptions>,
     /// The settings behind [`Surroundings`] changed.
     redescribe: bool,
     accounts: AccountsState,
@@ -474,6 +497,8 @@ impl Interface {
             home: HomeState::default(),
             accounts: AccountsState::default(),
             routing: RoutingState::default(),
+            settings: SettingsState::default(),
+            restyled: None,
             redescribe: false,
             options: None,
             dry_run: DryRunState::default(),
@@ -514,6 +539,11 @@ impl Interface {
                 }
                 match (self.screen, &self.ended) {
                     (Screen::Accounts, _) => accounts.render(frame, frame.area()),
+                    (Screen::Settings, _) => SettingsFrame {
+                        state: &self.settings,
+                        theme: &self.theme,
+                    }
+                    .render(frame, frame.area()),
                     (Screen::Routing, _) => RoutingFrame {
                         state: &self.routing,
                         theme: &self.theme,
@@ -744,6 +774,11 @@ impl Interface {
                         let effect = self.accounts.start_add();
                         self.on_accounts_effect(effect, shown.data.accounts)
                     }
+                    HomeEffect::Settings => {
+                        self.screen = Screen::Settings;
+                        self.settings.open();
+                        Step::Manage(Manage::ReadPreferences)
+                    }
                     HomeEffect::Routing => {
                         self.screen = Screen::Routing;
                         self.routing.open();
@@ -782,6 +817,15 @@ impl Interface {
                 }
                 RoutingEffect::Quit => Step::Quit,
                 RoutingEffect::Save(change) => Step::Manage(Manage::Route(change)),
+            },
+            Screen::Settings => match self.settings.handle_key(code, modifiers) {
+                SettingsEffect::None => Step::Stay,
+                SettingsEffect::Back => {
+                    self.screen = Screen::Home;
+                    Step::Stay
+                }
+                SettingsEffect::Quit => Step::Quit,
+                SettingsEffect::Save(change) => Step::Manage(Manage::Prefer(change)),
             },
             Screen::Summary => self.on_summary_key(code, modifiers),
         }
@@ -873,10 +917,49 @@ impl Interface {
         };
         match self.screen {
             Screen::Accounts => self.accounts.set_notice(notice),
-            Screen::Home | Screen::Options | Screen::DryRun | Screen::Summary | Screen::Routing => {
+            Screen::Home
+            | Screen::Options
+            | Screen::DryRun
+            | Screen::Summary
+            | Screen::Routing
+            | Screen::Settings => {
                 self.home.set_notice(notice);
             }
         }
+    }
+
+    fn read_preferences(&mut self, host: &mut impl Host) {
+        match host.preferences() {
+            Ok(preferences) => self.settings.show(preferences),
+            Err(error) => self
+                .settings
+                .set_notice(format!("Could not read the settings: {error:#}")),
+        }
+    }
+
+    fn prefer(&mut self, host: &mut impl Host, change: PreferenceChange) {
+        match host.set_preference(change) {
+            Ok(options) => {
+                self.theme = options.theme;
+                self.mascot = Mascot::new(options.motion, options.theme.color_mode());
+                self.restyled = Some(options);
+                self.redescribe = true;
+                self.settings.set_notice("Saved.");
+            }
+            Err(error) => self
+                .settings
+                .set_notice(format!("Could not save: {error:#}")),
+        }
+        self.read_preferences(host);
+    }
+
+    /// Passes on to the terminal and the refresh what a saved preference changed.
+    fn restyle(&mut self, guard: &mut TerminalGuard, feed: &mut Feed<'_>) -> Result<()> {
+        if let Some(options) = self.restyled.take() {
+            guard.set_mouse(options.mouse)?;
+            feed.schedule.follow(options.refresh);
+        }
+        Ok(())
     }
 
     /// Reads the surroundings again after the settings behind them changed.
@@ -922,6 +1005,8 @@ impl Interface {
 
     fn manage(&mut self, host: &mut impl Host, state: &RuntimeState, change: Manage) {
         match change {
+            Manage::ReadPreferences => self.read_preferences(host),
+            Manage::Prefer(change) => self.prefer(host, change),
             Manage::ReadRouting => self.read_routing(host, state),
             Manage::Route(change) => self.route(host, state, &change),
             Manage::SetEnabled(account, enabled) => self.set_enabled(host, &account, enabled),
@@ -1010,6 +1095,7 @@ pub(crate) fn run(
         if crate::session::INTERRUPTS.pending() {
             break;
         }
+        interface.restyle(&mut guard, &mut feed)?;
         interface.describe(host, &mut surroundings);
         feed.sync(runtime_state, &mut interface.status);
         let now = Utc::now();
@@ -1162,6 +1248,12 @@ mod tests {
             unimplemented!()
         }
         fn describe_project(&self) -> (String, String, Vec<String>) {
+            unimplemented!()
+        }
+        fn preferences(&mut self) -> Result<Preferences> {
+            unimplemented!()
+        }
+        fn set_preference(&mut self, _: PreferenceChange) -> Result<UiOptions> {
             unimplemented!()
         }
         fn profile_of(&self, _: &AccountConfig) -> String {

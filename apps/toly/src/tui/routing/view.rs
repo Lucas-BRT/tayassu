@@ -3,11 +3,11 @@
 use super::editor::ChainEditor;
 use super::{Chooser, RoutingState, RoutingView, Setting, Tab};
 use crate::tui::theme::Theme;
-use crate::tui::view::{panel, render_keys};
+use crate::tui::view::{choice_line, panel, render_footer, render_keys};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
+use ratatui::widgets::{Paragraph, Wrap};
 
 /// Rows of the answer to a choice.
 const NOTICE_ROWS: u16 = 2;
@@ -97,17 +97,6 @@ impl RoutingFrame<'_> {
         ])
     }
 
-    /// A line with the marker and style of the selection.
-    fn choice_line(&self, selected: bool, text: &str) -> Line<'static> {
-        let marker = if selected { "> " } else { "  " };
-        let line = Line::raw(format!("{marker}{text}"));
-        if selected {
-            line.style(self.theme.selected())
-        } else {
-            line
-        }
-    }
-
     fn setting_lines(&self, view: &RoutingView, width: usize) -> Vec<Line<'static>> {
         let named = |name: &str, path: &str| {
             let room = width.saturating_sub(name.len());
@@ -136,7 +125,8 @@ impl RoutingFrame<'_> {
                 lines.push(Line::styled("every project", self.theme.heading()));
             }
             let (name, value) = described(view, setting);
-            lines.push(self.choice_line(
+            lines.push(choice_line(
+                self.theme,
                 at == self.state.setting,
                 &format!("{name:<NAME_WIDTH$}{value}"),
             ));
@@ -168,7 +158,8 @@ impl RoutingFrame<'_> {
                 } else {
                     chain.targets.join(", ")
                 };
-                self.choice_line(
+                choice_line(
+                    self.theme,
                     at == self.state.chain,
                     &format!("{:<CHAIN_WIDTH$}{built_in}{targets}", chain.name),
                 )
@@ -205,8 +196,8 @@ impl RoutingFrame<'_> {
             self.theme.muted(),
         ));
         lines.push(Line::raw(""));
-        lines.push(self.choice_line(!delete, "Cancel"));
-        lines.push(self.choice_line(*delete, "Delete the chain"));
+        lines.push(choice_line(self.theme, !delete, "Cancel"));
+        lines.push(choice_line(self.theme, *delete, "Delete the chain"));
         lines
     }
 
@@ -232,7 +223,7 @@ impl RoutingFrame<'_> {
                 addable
                     .skip(first(cursor))
                     .take(shown)
-                    .map(|(at, target)| self.choice_line(at == cursor, target)),
+                    .map(|(at, target)| choice_line(self.theme, at == cursor, target)),
             );
         } else if editor.targets.is_empty() {
             lines.push(Line::raw("No target yet. Press a to add one."));
@@ -243,7 +234,11 @@ impl RoutingFrame<'_> {
                     .skip(first(editor.cursor))
                     .take(shown)
                     .map(|(at, target)| {
-                        self.choice_line(at == editor.cursor, &format!("{}  {target}", at + 1))
+                        choice_line(
+                            self.theme,
+                            at == editor.cursor,
+                            &format!("{}  {target}", at + 1),
+                        )
                     }),
             );
         }
@@ -272,7 +267,7 @@ impl RoutingFrame<'_> {
         let visible = chooser.choices.iter().enumerate().skip(first).take(shown);
         lines.extend(visible.map(|(at, (label, _))| {
             let now = if at == chooser.current { "  (now)" } else { "" };
-            self.choice_line(at == chooser.cursor, &format!("{label}{now}"))
+            choice_line(self.theme, at == chooser.cursor, &format!("{label}{now}"))
         }));
         lines
     }
@@ -317,24 +312,7 @@ impl RoutingFrame<'_> {
                 ("esc", "back"),
             ]
         };
-        let [rule, footer] =
-            Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(area);
-        frame.render_widget(
-            Block::default()
-                .borders(Borders::TOP)
-                .border_style(self.theme.line()),
-            rule,
-        );
-        let spans: Vec<_> = keys
-            .iter()
-            .flat_map(|(key, action)| {
-                [
-                    Span::styled(format!(" {key} "), self.theme.heading()),
-                    Span::raw(format!("{action} ")),
-                ]
-            })
-            .collect();
-        frame.render_widget(Paragraph::new(Line::from(spans)), footer);
+        render_footer(frame, area, keys, self.theme);
     }
 }
 

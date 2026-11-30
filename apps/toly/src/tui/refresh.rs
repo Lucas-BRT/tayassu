@@ -32,6 +32,11 @@ impl Schedule {
         }
     }
 
+    /// Follows other settings from now on, keeping what was done about each account.
+    pub(super) fn follow(&mut self, settings: RefreshSettings) {
+        self.settings = settings;
+    }
+
     /// The enabled accounts to read at `now`, which are then running.
     ///
     /// An account is due when both its last reading and the last attempt on it are older

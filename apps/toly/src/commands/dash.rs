@@ -127,6 +127,19 @@ impl tui::Host for DashHost<'_> {
         import::import_only(self.app, providers, &mut io::sink())
     }
 
+    fn preferences(&mut self) -> Result<tui::Preferences> {
+        self.app.config =
+            AppConfig::load(&self.app.paths.config_file).context("failed to load config.toml")?;
+        Ok(tui::Preferences::of(&self.app.config))
+    }
+
+    fn set_preference(&mut self, change: tui::PreferenceChange) -> Result<tui::UiOptions> {
+        self.app.update_config(|config| change.apply(config))?;
+        Ok(tui::UiOptions::resolve(&self.app.config, |name| {
+            env::var_os(name)
+        }))
+    }
+
     fn routing(&mut self, state: &RuntimeState) -> Result<tui::RoutingView> {
         self.app.config =
             AppConfig::load(&self.app.paths.config_file).context("failed to load config.toml")?;
