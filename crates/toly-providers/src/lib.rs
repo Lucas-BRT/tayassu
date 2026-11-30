@@ -678,10 +678,13 @@ OpenRouter      OpenRouter                  stored
 
             let auth_path = env.state_root().join(auth_rel);
             fs::create_dir_all(auth_path.parent().expect("parent")).expect("mkdir");
+            assert!(!adapter.holds_login(&env).expect("inspect"), "{provider}");
             fs::write(&auth_path, "secret").expect("write auth");
+            assert!(adapter.holds_login(&env).expect("inspect"), "{provider}");
 
             adapter.clear_auth(&env).expect("clear auth");
             assert!(!auth_path.exists(), "{provider} auth should be removed");
+            assert!(!adapter.holds_login(&env).expect("inspect"), "{provider}");
         }
     }
 

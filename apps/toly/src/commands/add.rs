@@ -40,6 +40,10 @@ pub struct Add {
     /// stays private to the account and the rest of your home is shared.
     #[arg(long = "login-path", value_name = "PATH")]
     login_path: Vec<String>,
+    /// Delete the login saved in a profile folder left from before under this name.
+    /// Without it, adding such a name is refused.
+    #[arg(long)]
+    replace_login: bool,
     /// Register only; skip the interactive login.
     #[arg(long)]
     no_login: bool,
@@ -56,6 +60,7 @@ impl Execute for Add {
             share: self.share,
             isolate_tools: self.isolate_tools,
             login_paths: self.login_path,
+            replace_login: self.replace_login,
         };
         let account = register(app, new, out)?;
         if self.no_login {
@@ -80,6 +85,8 @@ pub(crate) struct NewAccount {
     pub(crate) share: Vec<String>,
     pub(crate) isolate_tools: bool,
     pub(crate) login_paths: Vec<String>,
+    /// A login saved under this name may be deleted.
+    pub(crate) replace_login: bool,
 }
 
 /// Validates `new`, prepares its profile and saves it to the configuration.
@@ -129,6 +136,17 @@ pub(crate) fn register(
             bail!("--share has no effect for {provider}: its profile does not replace your home");
         }
         let env_profile = adapter.build_environment(&account, &locked.paths.profiles_dir);
+        if !new.replace_login
+            && adapter
+                .holds_login(&env_profile)
+                .with_context(|| format!("failed to inspect the profile of {id}"))?
+        {
+            bail!(
+                "a login is saved in {}, left from an earlier account '{id}'; adding would \
+                 delete it. Choose another name, or pass --replace-login to delete it",
+                env_profile.profile_dir.display()
+            );
+        }
         adapter
             .clear_auth(&env_profile)
             .with_context(|| format!("failed to clear stale credentials for {id}"))?;

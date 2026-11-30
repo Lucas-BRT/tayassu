@@ -703,6 +703,7 @@ fn choosing_a_provider_and_enter_is_enough_to_add_an_account() {
                 share: Vec::new(),
                 isolate_tools: false,
                 login_paths: Vec::new(),
+                replace_login: false,
             },
             log_in: true,
         }
@@ -722,7 +723,7 @@ fn the_form_shows_the_default_name_the_limit_and_a_leftover_profile() {
     press_all(&world, &mut state, &[KeyCode::Left, KeyCode::Left]);
     state.set_add_preview(AddPreview {
         default_id: "opencode-2".parse().expect("id"),
-        leftover_profile: true,
+        saved_login: true,
     });
 
     let screen = world.screen(&state, None);
@@ -730,7 +731,34 @@ fn the_form_shows_the_default_name_the_limit_and_a_leftover_profile() {
     assert!(screen.contains("< opencode >"), "{screen}");
     assert!(screen.contains("opencode-2"), "{screen}");
     assert!(screen.contains("limit: its keyring use"), "{screen}");
-    assert!(screen.contains("Adding clears the login"), "{screen}");
+    assert!(screen.contains("keep it (choose another name)"), "{screen}");
+
+    // Enter alone does not delete the login; only the choice about it does.
+    assert_eq!(
+        world.press(&mut state, KeyCode::Enter),
+        AccountsEffect::None
+    );
+    assert!(
+        state
+            .notice
+            .as_deref()
+            .expect("why")
+            .contains("login is saved")
+    );
+    press_all(&world, &mut state, &[KeyCode::Down, KeyCode::Down]);
+    world.press(&mut state, KeyCode::Char(' '));
+    assert!(
+        added(world.press(&mut state, KeyCode::Enter))
+            .account
+            .replace_login
+    );
+
+    // Another name starts over.
+    press_all(&world, &mut state, &[KeyCode::Up, KeyCode::Char('x')]);
+    assert_eq!(
+        state.add.as_ref().expect("form").old_login,
+        super::add::OldLogin::Keep
+    );
 }
 
 #[test]

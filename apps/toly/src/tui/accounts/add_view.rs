@@ -1,6 +1,6 @@
 //! Drawing the screen that adds an account.
 
-use super::add::{AddForm, Row};
+use super::add::{AddForm, OldLogin, Row};
 use super::detail::provider_limit;
 use super::view::AccountsFrame;
 use ratatui::Frame;
@@ -39,13 +39,9 @@ impl AccountsFrame<'_> {
         if let Some(limit) = provider_limit(form.provider) {
             lines.push(Line::styled(format!("  limit: {limit}"), self.theme.warn()));
         }
-        if form.preview.as_ref().is_some_and(|p| p.leftover_profile) {
+        if form.saved_login() {
             lines.push(Line::styled(
-                "  A profile folder from before has this name. Adding clears the login",
-                self.theme.danger(),
-            ));
-            lines.push(Line::styled(
-                "  saved in it. Choose another name to keep it.",
+                "  A login saved by an earlier account has this name.",
                 self.theme.danger(),
             ));
         }
@@ -88,6 +84,11 @@ fn field_value(form: &AddForm, row: Row, here: bool, width: usize) -> String {
         }
         Row::LoginPaths => typed(&form.login_paths, "none"),
         Row::Binary => typed(&form.binary, "the provider's own"),
+        Row::SavedLogin => match form.old_login {
+            OldLogin::Keep => "keep it (choose another name)",
+            OldLogin::Delete => "delete it",
+        }
+        .to_owned(),
         Row::LogIn => if form.log_in { "after adding" } else { "later" }.to_owned(),
         Row::Tools => tools_value(form).to_owned(),
         Row::Advanced => if form.advanced {
@@ -117,6 +118,7 @@ const fn hint(row: Row) -> Option<&'static str> {
     match row {
         Row::Provider | Row::LogIn | Row::Tools => Some("space or arrows change it"),
         Row::Advanced => Some("space shows or hides these"),
+        Row::SavedLogin => Some("adding under this name needs the old login deleted"),
         Row::LoginPaths => Some("paths from your home where the login is kept, comma separated"),
         Row::Share => Some("paths from your home to link, comma separated, never a login"),
         Row::Priority => Some("a lower priority is preferred first"),

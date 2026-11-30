@@ -28,6 +28,8 @@ pub(super) enum Row {
     /// Where a custom CLI keeps its login.
     LoginPaths,
     Binary,
+    /// What happens to a login saved under the name.
+    SavedLogin,
     LogIn,
     Tools,
     Advanced,
@@ -44,6 +46,7 @@ impl Row {
             Self::Name => "name",
             Self::LoginPaths => "logins",
             Self::Binary => "binary",
+            Self::SavedLogin => "old login",
             Self::LogIn => "log in",
             Self::Tools => "tools",
             Self::Advanced => "advanced",
@@ -59,8 +62,9 @@ impl Row {
 pub(crate) struct AddPreview {
     /// The name used when none is typed.
     pub(crate) default_id: AccountId,
-    /// A profile folder is left from before, whose saved login adding clears.
-    pub(crate) leftover_profile: bool,
+    /// A profile left from before under this name holds a login, which adding would
+    /// delete.
+    pub(crate) saved_login: bool,
 }
 
 /// An account to add.
@@ -84,6 +88,14 @@ pub(super) enum Filled {
     Submitted(Addition),
 }
 
+/// What happens to a login saved under the name being added.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum OldLogin {
+    #[default]
+    Keep,
+    Delete,
+}
+
 /// The fields as they are being filled in.
 #[derive(Debug, Clone)]
 pub(super) struct AddForm {
@@ -92,6 +104,7 @@ pub(super) struct AddForm {
     pub(super) login_paths: String,
     pub(super) binary: String,
     pub(super) log_in: bool,
+    pub(super) old_login: OldLogin,
     pub(super) isolate_tools: bool,
     pub(super) advanced: bool,
     pub(super) label: String,
@@ -109,6 +122,7 @@ impl Default for AddForm {
             login_paths: String::new(),
             binary: String::new(),
             log_in: true,
+            old_login: OldLogin::default(),
             isolate_tools: false,
             advanced: false,
             label: String::new(),
@@ -144,6 +158,9 @@ impl AddForm {
     pub(super) fn rows(&self) -> Vec<Row> {
         let custom = self.provider == ProviderKind::Custom;
         let mut rows = vec![Row::Provider, Row::Name];
+        if self.saved_login() {
+            rows.push(Row::SavedLogin);
+        }
         if custom {
             rows.extend([Row::LoginPaths, Row::Binary]);
         }
@@ -158,6 +175,20 @@ impl AddForm {
             }
         }
         rows
+    }
+
+    /// Whether the name has a saved login that adding would delete.
+    pub(super) fn saved_login(&self) -> bool {
+        self.preview
+            .as_ref()
+            .is_some_and(|preview| preview.saved_login)
+    }
+
+    /// A choice about the login of one name does not carry over to another.
+    fn renamed(&mut self) -> Filled {
+        self.old_login = OldLogin::default();
+        self.preview = None;
+        Filled::Renamed
     }
 
     pub(super) fn selected_row(&self) -> Row {
@@ -184,7 +215,7 @@ impl AddForm {
             Row::Label => Some(&mut self.label),
             Row::Priority => Some(&mut self.priority),
             Row::Share => Some(&mut self.share),
-            Row::Provider | Row::LogIn | Row::Tools | Row::Advanced => None,
+            Row::Provider | Row::SavedLogin | Row::LogIn | Row::Tools | Row::Advanced => None,
         }
     }
 
@@ -195,8 +226,13 @@ impl AddForm {
                 let step = if forward { 1 } else { PROVIDERS.len() - 1 };
                 let at = PROVIDERS.iter().position(|kind| *kind == self.provider);
                 self.provider = PROVIDERS[(at.unwrap_or_default() + step) % PROVIDERS.len()];
-                self.preview = None;
-                return Filled::Renamed;
+                return self.renamed();
+            }
+            Row::SavedLogin => {
+                self.old_login = match self.old_login {
+                    OldLogin::Keep => OldLogin::Delete,
+                    OldLogin::Delete => OldLogin::Keep,
+                };
             }
             Row::LogIn => self.log_in = !self.log_in,
             Row::Tools => self.isolate_tools = !self.isolate_tools,
@@ -225,7 +261,7 @@ impl AddForm {
             }
         }
         if row == Row::Name {
-            return Filled::Renamed;
+            return self.renamed();
         }
         Filled::Open
     }
@@ -264,6 +300,12 @@ impl AddForm {
         let Ok(priority) = self.priority.parse::<u8>() else {
             return Filled::Refused("The priority is a number from 0 to 255.".to_owned());
         };
+        if self.saved_login() && self.old_login == OldLogin::Keep {
+            return Filled::Refused(
+                "A login is saved under this name. Change the name or the old login line."
+                    .to_owned(),
+            );
+        }
         let custom = self.provider == ProviderKind::Custom;
         let binary = self.binary.trim();
         Filled::Submitted(Addition {
@@ -285,6 +327,7 @@ impl AddForm {
                 } else {
                     Vec::new()
                 },
+                replace_login: self.old_login == OldLogin::Delete,
             },
             log_in: self.log_in,
         })

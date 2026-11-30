@@ -94,14 +94,17 @@ impl tui::Host for DashHost<'_> {
     fn add_preview(&self, provider: ProviderKind, id: Option<&AccountId>) -> tui::AddPreview {
         let default_id = self.app.config.next_free_id(provider);
         let id = id.unwrap_or(&default_id).clone();
-        // An existing name is refused when added, and its profile is not left over.
-        let leftover_profile = self.app.config.find_account(&id).is_none()
-            && self
-                .profile_dir(&AccountConfig::new(id, provider, ""))
-                .exists();
+        // An existing name is refused when added, so nothing of it is at stake.
+        let saved_login = self.app.config.find_account(&id).is_none() && {
+            let adapter = AdapterRegistry.adapter_for(provider);
+            let account = AccountConfig::new(id, provider, "");
+            let profile = adapter.build_environment(&account, &self.app.paths.profiles_dir);
+            // A profile that cannot be inspected is refused when added.
+            adapter.holds_login(&profile).unwrap_or(false)
+        };
         tui::AddPreview {
             default_id,
-            leftover_profile,
+            saved_login,
         }
     }
 
