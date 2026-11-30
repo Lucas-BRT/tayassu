@@ -1148,7 +1148,7 @@ mod tests {
                 }];
                 status.metrics = vec![Metric {
                     scope: MetricScope::Account,
-                    period: MetricPeriod::Month,
+                    period: Some(MetricPeriod::Month),
                     reading: MetricReading::Spend {
                         used: Money {
                             minor: 0,

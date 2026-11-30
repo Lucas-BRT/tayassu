@@ -373,7 +373,11 @@ toly asks before running it. Spending takes typing `y` and pressing Enter; `Esc`
 - Without a terminal, such as in a script, the account is not run.
 - `--require-quota` never offers paid usage, and neither does a cooldown you set
   with `toly cooldown`.
-- Only Claude accounts report paid usage to toly so far.
+- Claude and Codex accounts report paid usage to toly. For Codex it is the account's
+  credits; they count as unable to pay while a spend control or a workspace limit is
+  reached. **Codex spends existing credits by itself** once the included usage runs
+  out, so a session that reaches the limit while running goes on with them without
+  toly asking.
 
 toly decides from the last probe. It does not ask when it has no such reading, for
 example after the usage screen fallback, or when a session reaches its limit while
