@@ -97,7 +97,3 @@ Read the [safety notes](docs/safety.md) before using these.
 
 Open pull requests against `develop`. See [development](docs/development.md) for
 checks, layout and releases, and [AGENTS.md](AGENTS.md) for project conventions.
-
-## License
-
-[MIT](LICENSE)
