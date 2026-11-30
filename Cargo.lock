@@ -1864,101 +1864,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tayassu"
-version = "0.6.1"
-dependencies = [
- "anyhow",
- "chrono",
- "clap",
- "clap_complete",
- "crossterm",
- "ctrlc",
- "flate2",
- "mockall",
- "portable-pty",
- "ratatui",
- "semver",
- "serde",
- "serde_json",
- "sha2",
- "tar",
- "tayassu-core",
- "tayassu-mascot",
- "tayassu-providers",
- "tayassu-store",
- "tempfile",
- "tracing",
- "tracing-subscriber",
- "ureq",
- "vt100",
-]
-
-[[package]]
-name = "tayassu-core"
-version = "0.6.1"
-dependencies = [
- "chrono",
- "proptest",
- "serde",
- "tayassu-macros",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "tayassu-macros"
-version = "0.6.1"
-
-[[package]]
-name = "tayassu-mascot"
-version = "0.6.1"
-dependencies = [
- "ratatui",
- "tayassu-core",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "tayassu-mascot-preview"
-version = "0.6.1"
-dependencies = [
- "anyhow",
- "clap",
- "crossterm",
- "ratatui",
- "tayassu-core",
- "tayassu-mascot",
-]
-
-[[package]]
-name = "tayassu-providers"
-version = "0.6.1"
-dependencies = [
- "chrono",
- "rustix",
- "serde",
- "serde_json",
- "sha2",
- "tayassu-core",
- "tempfile",
- "thiserror 2.0.21",
- "toml",
- "tracing",
-]
-
-[[package]]
-name = "tayassu-store"
-version = "0.6.1"
-dependencies = [
- "chrono",
- "serde",
- "serde_json",
- "tayassu-core",
- "tempfile",
- "thiserror 2.0.21",
- "toml",
-]
-
-[[package]]
 name = "tempfile"
 version = "3.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2066,6 +1971,101 @@ checksum = "abc840c238154d58f9e86b2792261edfde565a17696e1cda1a449de27979801a"
 dependencies = [
  "displaydoc",
  "zerovec",
+]
+
+[[package]]
+name = "toly"
+version = "0.6.1"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "clap",
+ "clap_complete",
+ "crossterm",
+ "ctrlc",
+ "flate2",
+ "mockall",
+ "portable-pty",
+ "ratatui",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tar",
+ "tempfile",
+ "toly-core",
+ "toly-mascot",
+ "toly-providers",
+ "toly-store",
+ "tracing",
+ "tracing-subscriber",
+ "ureq",
+ "vt100",
+]
+
+[[package]]
+name = "toly-core"
+version = "0.6.1"
+dependencies = [
+ "chrono",
+ "proptest",
+ "serde",
+ "thiserror 2.0.21",
+ "toly-macros",
+]
+
+[[package]]
+name = "toly-macros"
+version = "0.6.1"
+
+[[package]]
+name = "toly-mascot"
+version = "0.6.1"
+dependencies = [
+ "ratatui",
+ "thiserror 2.0.21",
+ "toly-core",
+]
+
+[[package]]
+name = "toly-mascot-preview"
+version = "0.6.1"
+dependencies = [
+ "anyhow",
+ "clap",
+ "crossterm",
+ "ratatui",
+ "toly-core",
+ "toly-mascot",
+]
+
+[[package]]
+name = "toly-providers"
+version = "0.6.1"
+dependencies = [
+ "chrono",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "toly-core",
+ "toml",
+ "tracing",
+]
+
+[[package]]
+name = "toly-store"
+version = "0.6.1"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "toly-core",
+ "toml",
 ]
 
 [[package]]

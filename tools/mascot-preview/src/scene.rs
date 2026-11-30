@@ -6,8 +6,8 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::widgets::Widget;
 use std::time::Duration;
-use tayassu_core::ProviderKind;
-use tayassu_mascot::{
+use toly_core::ProviderKind;
+use toly_mascot::{
     Armadillo, Coat, Mascot, Moment, Posture, ROLL_IN_TRAVEL, SPRITE_ROWS, SpriteSize,
 };
 
@@ -269,7 +269,7 @@ impl Stage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tayassu_mascot::{ColorMode, Motion};
+    use toly_mascot::{ColorMode, Motion};
 
     /// Height of the smallest supported terminal.
     const SCREEN_ROWS: u16 = 24;

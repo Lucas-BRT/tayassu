@@ -22,23 +22,23 @@ CI also runs `shellcheck` on the installer and packaging scripts, and
 
 | Path | Contents |
 | --- | --- |
-| `apps/tayassu` | Command-line application. |
-| `crates/tayassu-core` | Domain model, cooldown tracking and account selection. |
-| `crates/tayassu-macros` | Derive macro used by the domain types. |
-| `crates/tayassu-mascot` | Armadillo mascot for the planned terminal interface. The application only reads its number of shades per provider; it does not draw it yet. |
-| `crates/tayassu-providers` | Provider adapters, their optional capabilities, and Linux profile isolation. |
-| `crates/tayassu-store` | Configuration, state and XDG paths. |
+| `apps/toly` | Command-line application. |
+| `crates/toly-core` | Domain model, cooldown tracking and account selection. |
+| `crates/toly-macros` | Derive macro used by the domain types. |
+| `crates/toly-mascot` | Armadillo mascot for the planned terminal interface. The application only reads its number of shades per provider; it does not draw it yet. |
+| `crates/toly-providers` | Provider adapters, their optional capabilities, and Linux profile isolation. |
+| `crates/toly-store` | Configuration, state and XDG paths. |
 | `tools` | Packaging, installer tests and asset generators. |
 | `tools/mascot-preview` | Developer-only preview of the mascot, never shipped. See [AGENTS.md](../AGENTS.md#mascot-preview) to run it. |
 
 ## Screen snapshots
 
 Whole dashboard screens are compared with the text files in
-`apps/tayassu/src/tui/snapshots/`. After an intended change, rewrite them and
+`apps/toly/src/tui/snapshots/`. After an intended change, rewrite them and
 review the difference:
 
 ```bash
-UPDATE_SNAPSHOTS=1 cargo nextest run --locked -p tayassu snapshots
+UPDATE_SNAPSHOTS=1 cargo nextest run --locked -p toly snapshots
 ```
 
 ## Documentation

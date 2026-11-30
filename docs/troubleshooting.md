@@ -3,21 +3,21 @@
 Start with these two commands. Neither starts an agent session.
 
 ```bash
-tayassu doctor
-tayassu ls
+toly doctor
+toly ls
 ```
 
 To see why a given account is or is not chosen, use
-`tayassu run <provider> --dry-run`. For more detail, prefix a command with
+`toly run <provider> --dry-run`. For more detail, prefix a command with
 `RUST_LOG=debug`. Remove tokens and personal data from logs before you share them.
 
 ## Installation
 
-- **`tayassu: command not found`:** add `~/.local/bin`, or your
-  `TAYASSU_INSTALL_DIR`, to `PATH`.
+- **`toly: command not found`:** add `~/.local/bin`, or your
+  `TOLY_INSTALL_DIR`, to `PATH`.
 - **The script installed an old version:** if it cannot look up the latest
   release (offline, or GitHub's request limit), it falls back to **v0.4.0**. Set
-  `TAYASSU_VERSION` to the [release](https://github.com/Lucas-BRT/tayassu/releases)
+  `TOLY_VERSION` to the [release](https://github.com/Lucas-BRT/toly/releases)
   you want and run it again, as shown in
   [install](getting-started.md#install).
 - **`could not verify, unpack, or install the release asset`:** the script stops
@@ -27,20 +27,20 @@ To see why a given account is or is not chosen, use
 ## Accounts and login
 
 - **Nothing found by `import`:** check that the CLI is on `PATH`, in
-  `~/.local/bin` or in `~/.opencode/bin`, then run `tayassu import --dry-run`.
-- **State `AUTH`:** run `tayassu login <id>`. Some providers need a new login
+  `~/.local/bin` or in `~/.opencode/bin`, then run `toly import --dry-run`.
+- **State `AUTH`:** run `toly login <id>`. Some providers need a new login
   after their files are copied.
 - **State `ERROR`:** the line under the account shows the reason. Run
-  `tayassu doctor`, then `tayassu probe <id>`. Custom accounts show this after a
+  `toly doctor`, then `toly probe <id>`. Custom accounts show this after a
   probe, which is expected.
-- **A `copilot` account stays `unverified`:** tayassu could not read quota from
-  the CLI. Check the login with `tayassu run copilot <id>`.
+- **A `copilot` account stays `unverified`:** toly could not read quota from
+  the CLI. Check the login with `toly run copilot <id>`.
 
 ## Running
 
 - **"no available account":** the message lists why accounts were skipped and,
-  when known, the next time one becomes available. `tayassu cooldown ls` lists
-  cooldowns, and `tayassu cooldown clear <id>` removes a wrong one.
+  when known, the next time one becomes available. `toly cooldown ls` lists
+  cooldowns, and `toly cooldown clear <id>` removes a wrong one.
 - **`--require-quota` or `auto run` selects nothing:** they need a measured
   percentage or an unlimited plan. See
   [quota sources](configuration.md#quota-sources).
@@ -49,26 +49,26 @@ To see why a given account is or is not chosen, use
   never fails over.
 - **Wrong account, or a wrapper misbehaves:** call the CLI directly with
   `command <cli>`, or inspect the choice with
-  `tayassu run <provider> --dry-run`.
-- **Codex app server does not become ready:** on Linux, tayassu can restore a
+  `toly run <provider> --dry-run`.
+- **Codex app server does not become ready:** on Linux, toly can restore a
   missing control link when the profile's daemon is still listening. If the daemon
-  is not available, try `tayassu run codex -- --no-daemon`. For resume and fork
+  is not available, try `toly run codex -- --no-daemon`. For resume and fork
   arguments, follow the Codex error message.
 - **A provider stopped working after an upgrade:** run
-  `tayassu providers update`, then `tayassu doctor`.
+  `toly providers update`, then `toly doctor`.
 
 ## Background probing
 
 - **Quota never refreshes:** `setup` does not enable the timer. Check
-  `systemctl --user status tayassu-probe.timer` and see
+  `systemctl --user status toly-probe.timer` and see
   [background probing](advanced.md#background-probing).
 - **Probes stopped after an update, or the interval went back to 15 minutes:**
   see [updates and the probe timer](advanced.md#updates-and-the-probe-timer).
 - **A CLI works in your shell but not in the timer:** the `systemd` user session
   may have a different `PATH`. Set `binary_override` to the full path of the
   executable. Read the errors with
-  `journalctl --user -u tayassu-probe.service`.
-- **No `systemd` user session:** run `tayassu probe` yourself.
+  `journalctl --user -u toly-probe.service`.
+- **No `systemd` user session:** run `toly probe` yourself.
 
 ## Profiles
 
@@ -81,9 +81,9 @@ To see why a given account is or is not chosen, use
   home.
 - **A new Codex account lost a custom model provider:** `model_providers` is not
   copied, because it can hold tokens. Add it to the profile's `config.toml`.
-- **Broken profile links:** run `tayassu doctor --strict`.
+- **Broken profile links:** run `toly doctor --strict`.
 - **`mirror moved an existing entry aside`:** a profile already had its own entry
-  where a link to your home belongs. It was renamed with a `.tayassu-backup`
+  where a link to your home belongs. It was renamed with a `.toly-backup`
   suffix. Compare it, then merge or delete it.
 - **Orphaned profile directory:** it belongs to no configured account, usually
   after `rm` without `--purge`. It may still contain credentials.
@@ -91,12 +91,12 @@ To see why a given account is or is not chosen, use
 ## Updates
 
 - **GitHub rate limit:** wait until the time shown, or set
-  `TAYASSU_GITHUB_TOKEN`. If the GitHub CLI is signed in:
+  `TOLY_GITHUB_TOKEN`. If the GitHub CLI is signed in:
 
   ```bash
-  TAYASSU_GITHUB_TOKEN="$(gh auth token --hostname github.com)" tayassu update
+  TOLY_GITHUB_TOKEN="$(gh auth token --hostname github.com)" toly update
   ```
 
 - **"looks managed by Cargo":** update the way you installed it, for example
-  `cargo install --locked --git https://github.com/Lucas-BRT/tayassu`. This
+  `cargo install --locked --git https://github.com/Lucas-BRT/toly`. This
   builds the repository's default branch.

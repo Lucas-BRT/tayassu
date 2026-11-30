@@ -4,8 +4,8 @@ Reference for settings, environment variables, files and quota sources.
 
 ## config.toml
 
-Location: `$XDG_CONFIG_HOME/tayassu/config.toml`, by default
-`~/.config/tayassu/config.toml`. `add` and `import` create accounts in it, and
+Location: `$XDG_CONFIG_HOME/toly/config.toml`, by default
+`~/.config/toly/config.toml`. `add` and `import` create accounts in it, and
 you can edit it by hand. Commands that change it rewrite the file, so comments
 are not kept.
 
@@ -62,9 +62,9 @@ sharing = "allowlist"
 | `login_paths` | `[]` | **Unreleased.** For `custom`: where the CLI keeps its login, relative to your home. These paths stay private to the account. |
 | `opencode_copilot_account` | none | [Link an OpenCode account to a Copilot account](advanced.md#opencode-specifics). |
 | `connected_at` | set by `add` and `import` | **Unreleased:** when the account was registered. Accounts are ordered by it and the first one is the main one. Accounts without it come first, in file order. |
-| `shade` | assigned by tayassu | **Unreleased:** colour shade for the planned account mascot; no visible effect yet. |
+| `shade` | assigned by toly | **Unreleased:** colour shade for the planned account mascot; no visible effect yet. |
 
-## .tayassu.toml
+## .toly.toml
 
 [Per-project overrides](advanced.md#per-project-settings).
 
@@ -78,23 +78,23 @@ sharing = "allowlist"
 
 | Variable | Meaning |
 | --- | --- |
-| `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_DATA_HOME` | Move tayassu's configuration, state and profiles. |
+| `XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_DATA_HOME` | Move toly's configuration, state and profiles. |
 | `ZDOTDIR` | Where the shell setup and uninstall commands look for `.zshrc`. |
-| `TAYASSU_NO_UPDATE_CHECK` | `1` or `true` disables the release check and notice. |
-| `TAYASSU_GITHUB_TOKEN` | Optional token for the GitHub release metadata requests made by tayassu. |
+| `TOLY_NO_UPDATE_CHECK` | `1` or `true` disables the release check and notice. |
+| `TOLY_GITHUB_TOKEN` | Optional token for the GitHub release metadata requests made by toly. |
 | `RUST_LOG` | Log filter on standard error. Default `warn`; try `info` or `debug`. |
-| `TAYASSU_VERSION`, `TAYASSU_INSTALL_DIR` | [Install script only](getting-started.md#install). |
+| `TOLY_VERSION`, `TOLY_INSTALL_DIR` | [Install script only](getting-started.md#install). |
 
-When tayassu starts an agent it also sets internal `TAYASSU_HOST_*` variables, so
-that a `tayassu` command run inside the agent still finds your real files.
+When toly starts an agent it also sets internal `TOLY_HOST_*` variables, so
+that a `toly` command run inside the agent still finds your real files.
 
 ### Update notice
 
-At most once every 24 hours, tayassu checks for a new release in the background.
+At most once every 24 hours, toly checks for a new release in the background.
 When a newer one is known and standard error is a terminal, a command that
 succeeds prints a one-line notice. `run`, `activate`, `update` and `uninstall`
 neither check nor print it. Turn it off with
-`tayassu config set update-check off`.
+`toly config set update-check off`.
 
 ## Files and directories
 
@@ -102,13 +102,13 @@ Paths below use the default XDG locations.
 
 | Path | Contents |
 | --- | --- |
-| `~/.config/tayassu/config.toml` | Accounts, policy and chains. |
-| `~/.local/state/tayassu/state.json` | Quota, cooldowns, running sessions, last account per directory. |
-| `~/.local/state/tayassu/update-check.json` | Cached release check. |
-| `~/.local/share/tayassu/profiles/<provider>/<id>/` | One profile per account, with its credentials. For `agy`, `opencode` and `custom`, the profile's home is its `home/` subdirectory. |
-| `.tayassu.toml` | Optional per-project settings. |
-| `~/.config/systemd/user/tayassu-probe.service` and `.timer` | Probe units, if installed. |
-| `~/.local/bin/tayassu` | Binary, when installed by the script. |
+| `~/.config/toly/config.toml` | Accounts, policy and chains. |
+| `~/.local/state/toly/state.json` | Quota, cooldowns, running sessions, last account per directory. |
+| `~/.local/state/toly/update-check.json` | Cached release check. |
+| `~/.local/share/toly/profiles/<provider>/<id>/` | One profile per account, with its credentials. For `agy`, `opencode` and `custom`, the profile's home is its `home/` subdirectory. |
+| `.toly.toml` | Optional per-project settings. |
+| `~/.config/systemd/user/toly-probe.service` and `.timer` | Probe units, if installed. |
+| `~/.local/bin/toly` | Binary, when installed by the script. |
 
 Small `*.lock` files sit next to some of these. Configuration and state are
 written atomically, and updates take a file lock, so concurrent runs and
@@ -125,7 +125,7 @@ output and interfaces, which can change between their versions.
 | `claude` | Login state from `claude auth status`; plan usage read from the interactive usage screen, opened in a temporary directory. | Login confirmed without quota. |
 | `codex` | Rate limits from the CLI's app server. | Login state from `codex login status`. |
 | `copilot` | Quota from the CLI's server interface, including unlimited plans. | Only checks for stored credential files: the probe records an error, either "login required" (no file) or "unverified". |
-| `opencode` | Connections and model list from the CLI. For OpenCode Go and OpenRouter connections, tayassu reads the connection's API key from the profile and queries that service's usage endpoint. | The connections are listed without quota. |
+| `opencode` | Connections and model list from the CLI. For OpenCode Go and OpenRouter connections, toly reads the connection's API key from the profile and queries that service's usage endpoint. | The connections are listed without quota. |
 | `custom` | None. | The probe records an error. |
 
 An OpenRouter key budget is shown separately as an amount of money; it is not a
