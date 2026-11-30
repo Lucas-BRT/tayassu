@@ -177,3 +177,27 @@ impl Drop for SessionGuard {
         });
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use signal_hook::low_level::raise;
+
+    /// `raise` signals the calling thread and returns after the handler did, so anything
+    /// the handler leaves to another thread would not be there yet.
+    /// Installing the handler is process-wide; nextest runs each test in its own process.
+    #[test]
+    fn a_press_is_recorded_by_the_time_it_is_delivered() {
+        install_ctrlc_handler();
+
+        for round in 0..PRESS_ROUNDS {
+            raise(SIGINT).expect("signal this thread");
+            assert!(INTERRUPTS.pending(), "round {round}");
+            INTERRUPTS.clear();
+            assert!(!INTERRUPTS.pending(), "round {round}");
+        }
+    }
+
+    /// Presses repeated to give a late handler the chance to show.
+    const PRESS_ROUNDS: usize = 100;
+}

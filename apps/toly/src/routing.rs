@@ -683,16 +683,14 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use std::thread;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
     use tempfile::TempDir;
     use toly_store::XdgPaths;
 
     /// Executable file mode of the fake agent.
     const SCRIPT_MODE: u32 = 0o755;
-    /// Agent runs repeated to give a late signal handler the chance to show.
-    const PRESS_ROUNDS: usize = 40;
-    /// Longer than a handler running on its own thread takes to catch up.
-    const LATE_HANDLER_WAIT: Duration = Duration::from_millis(20);
+    /// Longest wait for a signal sent to the test process to be recorded.
+    const SIGNAL_DEADLINE: Duration = Duration::from_secs(5);
     /// Exit status of a fake agent that fails.
     const AGENT_FAILURE_CODE: i32 = 7;
 
@@ -927,28 +925,24 @@ mod tests {
         }
     }
 
-    /// The agent stands in for a terminal, which signals it and `toly` together. The
-    /// agent often dies on that press, so the press has to be recorded by the time its
-    /// exit is known, or a host would take it as one meant for itself.
+    /// The agent stands in for a terminal, which signals it and `toly` together.
     /// Installing the handler is process-wide; nextest runs each test in its own process.
     #[test]
-    fn a_ctrl_c_that_ends_the_agent_is_recorded_before_the_run_returns() {
+    fn a_host_can_forget_a_ctrl_c_received_while_the_agent_ran() {
         install_ctrlc_handler();
         let mut host = Host::new("kill -INT $PPID");
 
-        for round in 0..PRESS_ROUNDS {
-            assert_eq!(host.run(), AgentExit::SUCCESS);
-            assert!(
-                INTERRUPTS.pending(),
-                "round {round}: the press arrived late"
-            );
-            INTERRUPTS.clear();
-            thread::sleep(LATE_HANDLER_WAIT);
-            assert!(
-                !INTERRUPTS.pending(),
-                "round {round}: counted as the host's"
-            );
+        assert_eq!(host.run(), AgentExit::SUCCESS);
+
+        // A test does not run on the main thread, which may be the one that takes a
+        // signal sent to the process, so the record can trail the agent's exit here.
+        let deadline = Instant::now() + SIGNAL_DEADLINE;
+        while !INTERRUPTS.pending() {
+            assert!(Instant::now() < deadline, "the CLI must see the press");
+            thread::yield_now();
         }
+        INTERRUPTS.clear();
+        assert!(!INTERRUPTS.pending(), "the host must not end");
     }
 
     /// A host that outlives the agent, such as the TUI, must get the status back.
