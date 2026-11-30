@@ -521,6 +521,58 @@ fn the_status_line_bridge_keeps_the_users_line_and_records_what_moved_forward() 
 
 #[cfg(unix)]
 #[test]
+fn the_agy_status_line_bridge_lives_in_the_profile_only_while_wanted() {
+    let env = TestEnv::new();
+    // Runs the installed status line the way `agy` does, inside the launch environment.
+    let agent = env.write_mock_script(
+        "mock-agy.sh",
+        r#"#!/bin/sh
+cp "$HOME/.gemini/antigravity-cli/settings.json" "$TOLY_HOST_HOME/../during.json"
+command=$(sed -n 's/.*"command": "\(.*\)",\{0,1\}$/\1/p' "$TOLY_HOST_HOME/../during.json")
+printf '%s' '{"email":"someone@example.com","quota":{"gemini-5h":{"remaining_fraction":0.62,"reset_time":"2099-01-01T00:00:00Z"}}}' |
+    sh -c "$command" > "$TOLY_HOST_HOME/../shown"
+"#,
+    );
+    env.run_ok(&["add", "agy", "work", "--no-login", "--binary", &agent]);
+    let profile = env
+        .dir
+        .path()
+        .join("data/toly/profiles/agy/work/home/.gemini/antigravity-cli/settings.json");
+    std::fs::create_dir_all(profile.parent().expect("parent")).expect("dir");
+    std::fs::write(&profile, r#"{"theme":"dark"}"#).expect("settings");
+    let read = |name: &str| std::fs::read_to_string(env.dir.path().join(name)).expect(name);
+    let json = |text: &str| serde_json::from_str::<serde_json::Value>(text).expect("json");
+    let launch = || {
+        let output = env
+            .command()
+            .env("GH_TOKEN", "unused")
+            .args(["run", "agy"])
+            .output()
+            .expect("spawn toly");
+        assert!(output.status.success(), "{output:?}");
+    };
+
+    env.run_ok(&["config", "set", "statusline-bridge", "on"]);
+    launch();
+
+    let during = json(&read("during.json"));
+    assert_eq!(during["theme"], "dark");
+    assert_eq!(during["statusLine"]["stack_with_default"], true);
+    assert_eq!(read("shown"), "work | gemini 5h 62% left\n");
+    let saved = env.run_ok(&["ls", "--json"]);
+    assert!(saved.contains("gemini") && saved.contains("62"), "{saved}");
+    assert!(!read("state/toly/state.json").contains("someone@"));
+
+    env.run_ok(&["config", "set", "statusline-bridge", "off"]);
+    std::fs::write(&agent, "#!/bin/sh\n").expect("quiet agent");
+    launch();
+
+    let after = std::fs::read_to_string(&profile).expect("settings");
+    assert_eq!(json(&after), json(r#"{"theme":"dark"}"#));
+}
+
+#[cfg(unix)]
+#[test]
 fn probe_supports_claude_codex_copilot_and_opencode_in_parallel() {
     let env = TestEnv::new();
 

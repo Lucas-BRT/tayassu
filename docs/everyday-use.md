@@ -321,6 +321,29 @@ runs toly, for that session only. No file of yours is changed.
 
 An open dashboard in another terminal picks the saved reading up right away.
 
+### Quota from agy sessions
+
+**Unreleased:** the same setting also covers `agy`, which sends its quota to its
+status line. `agy` has no option to set one for a single session, so toly edits
+`.gemini/antigravity-cli/settings.json` **in the account's toly profile**, never
+the one in your home. Other settings are kept, and a file that is a link or not
+plain JSON is left alone.
+
+- If the profile has an enabled status line, it still runs with the same input and
+  shows its output. Without one, the built-in line stays and toly adds a line
+  with what is left below it
+  ([`agy` docs](https://antigravity.google/docs/cli/statusline/)).
+- toly keeps the entry it replaced. After you turn the setting off, the next
+  `toly run` of that account puts it back. A status line you changed meanwhile
+  stays.
+- The input also holds your account email. toly reads only the quota and saves
+  nothing else.
+- Readings follow the same rule as for Claude: saved only when they moved
+  forward. A reading may arrive only after a prompt finishes.
+- The documentation shows only one of the limit names toly reads, and this
+  bridge has not been tried with a signed-in account yet. Unknown names are
+  ignored, and probes keep working.
+
 ## Run an agent
 
 ```bash

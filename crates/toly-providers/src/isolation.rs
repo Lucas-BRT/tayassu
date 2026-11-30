@@ -480,7 +480,7 @@ fn acquire_profile_lock(lock_path: &Path) -> Result<fs::File, ProviderError> {
     Ok(file)
 }
 
-fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), ProviderError> {
+pub(crate) fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), ProviderError> {
     let io_err = |source| ProviderError::Io {
         path: path.to_path_buf(),
         source,
