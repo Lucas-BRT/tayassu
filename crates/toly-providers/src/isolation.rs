@@ -379,10 +379,12 @@ impl ProfileEnvironment {
     /// Ensures the profile directory exists, reconciles shared symlinks, seeds missing configs,
     /// and merges shared non-auth JSON keys under an exclusive per-profile lock.
     ///
+    /// Returns what the user should be told: entries moved aside or left uncopied.
+    ///
     /// # Errors
     ///
     /// Returns [`ProviderError`] if path validation, locking, directory creation, or I/O fails.
-    pub fn prepare(&self, real_home: &Path) -> Result<(), ProviderError> {
+    pub fn prepare(&self, real_home: &Path) -> Result<Vec<String>, ProviderError> {
         self.ensure_links_keep_logins_private(real_home)?;
         let mut links = self.all_shared_links();
         let mut mirrored = BTreeSet::new();
@@ -416,12 +418,21 @@ impl ProfileEnvironment {
         let state_root = self.state_root();
         create_private_dir_all(&state_root)?;
 
-        reconcile_symlinks(&self.profile_dir, &state_root, real_home, &links, &mirrored)?;
+        let mut notices = Vec::new();
+        reconcile_symlinks(
+            &self.profile_dir,
+            &state_root,
+            real_home,
+            &links,
+            &mirrored,
+            &mut notices,
+        )?;
         seed_missing_files(
             &state_root,
             real_home,
             &self.seed_files,
             self.seed_toml_keys,
+            &mut notices,
         )?;
         for merge in &self.json_merges {
             merge_json_keys(&state_root, real_home, merge)?;
@@ -431,7 +442,7 @@ impl ProfileEnvironment {
             write_service_port(&state_root.join(OPENCODE_SERVICE_CONFIG), port)?;
         }
 
-        Ok(())
+        Ok(notices)
     }
 }
 
@@ -499,6 +510,7 @@ fn reconcile_symlinks(
     real_home: &Path,
     links: &[SharedLink],
     mirrored: &BTreeSet<String>,
+    notices: &mut Vec<String>,
 ) -> Result<(), ProviderError> {
     let manifest_path = profile_dir.join(MANAGED_LINKS_MANIFEST);
     let legacy_manifest = profile_dir.join(LEGACY_LINKS_MANIFEST);
@@ -563,19 +575,9 @@ fn reconcile_symlinks(
                 active_managed.insert(dst_rel.display().to_string());
             }
             Ok(_) if mirrored.contains(&dst_rel.display().to_string()) => {
-                // A mirror link replaces a pre-existing entry; keep the old one as a backup.
-                let mut backup = link_path.clone().into_os_string();
-                backup.push(BACKUP_SUFFIX);
-                let backup = PathBuf::from(backup);
-                if backup.symlink_metadata().is_ok() {
-                    tracing::warn!(path = %link_path.display(), "mirror link skipped: backup already exists");
+                if !move_aside(&link_path, notices)? {
                     continue;
                 }
-                fs::rename(&link_path, &backup).map_err(|source| ProviderError::Io {
-                    path: link_path.clone(),
-                    source,
-                })?;
-                tracing::warn!(path = %link_path.display(), backup = %backup.display(), "moved existing entry aside for mirror link");
                 create_symlink(&source_path, &link_path)?;
                 active_managed.insert(dst_rel.display().to_string());
             }
@@ -607,6 +609,31 @@ fn reconcile_symlinks(
     Ok(())
 }
 
+/// Makes room for a mirror link by keeping the entry in its place as a backup. `false`
+/// when a backup is already there, so that the entry has to stay.
+fn move_aside(path: &Path, notices: &mut Vec<String>) -> Result<bool, ProviderError> {
+    let mut backup = path.to_path_buf().into_os_string();
+    backup.push(BACKUP_SUFFIX);
+    let backup = PathBuf::from(backup);
+    if backup.symlink_metadata().is_ok() {
+        notices.push(format!(
+            "left '{}' in place instead of linking it: a backup of it already exists",
+            path.display()
+        ));
+        return Ok(false);
+    }
+    fs::rename(path, &backup).map_err(|source| ProviderError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    notices.push(format!(
+        "moved '{}' to '{}' to link the shared one",
+        path.display(),
+        backup.display()
+    ));
+    Ok(true)
+}
+
 fn is_dir_empty(path: &Path) -> bool {
     fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_none())
 }
@@ -616,6 +643,7 @@ fn seed_missing_files(
     real_home: &Path,
     seed_files: &[SharedLink],
     toml_keys: Option<&[&str]>,
+    notices: &mut Vec<String>,
 ) -> Result<(), ProviderError> {
     for seed in seed_files {
         let src_rel = validate_relative_link(&seed.source_rel)?;
@@ -634,7 +662,10 @@ fn seed_missing_files(
         {
             let Some(filtered) = filter_toml_keys(&bytes, keys) else {
                 // The parse error is not logged: it quotes the file, which can hold tokens.
-                tracing::warn!(path = %source_path.display(), "not copied: unable to parse TOML");
+                notices.push(format!(
+                    "did not copy '{}': it is not valid TOML",
+                    source_path.display()
+                ));
                 continue;
             };
             bytes = filtered;

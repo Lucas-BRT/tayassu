@@ -100,9 +100,10 @@ impl Execute for Add {
             adapter
                 .clear_auth(&env_profile)
                 .with_context(|| format!("failed to clear stale credentials for {id}"))?;
-            env_profile
+            let notices = env_profile
                 .prepare(&locked.paths.home_dir)
                 .with_context(|| format!("failed to prepare profile for {id}"))?;
+            notices.into_iter().for_each(crate::notice::tell);
 
             locked
                 .config

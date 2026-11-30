@@ -1,4 +1,5 @@
 use crate::app::{App, Execute};
+use crate::notice;
 use crate::shell::provider_candidates;
 use crate::spawn::transfer_credentials;
 use anyhow::{Context, Result};
@@ -13,7 +14,6 @@ use toly_providers::{
     AdapterRegistry, AuthFlow, DiscoveredAgent, FAKE_HOME_SUBDIR, HostDiscovery, IsolationStrategy,
     MigrationMode, ProfileEnvironment,
 };
-use tracing::warn;
 
 /// Auto-discover installed AI CLIs and safely import their host credentials into isolated profiles.
 #[derive(Debug, Args)]
@@ -112,6 +112,7 @@ impl Import {
             let summary = agent
                 .apply(&profile_env, &app.paths.home_dir, mode)
                 .with_context(|| format!("failed to import {}", agent.provider))?;
+            summary.notices.iter().for_each(notice::tell);
 
             if existing.is_none() {
                 app.config
@@ -163,7 +164,9 @@ fn report_transfer(
             Ok(true)
         }
         Some(Err(err)) => {
-            warn!(error = %err, "{provider} credential transfer failed");
+            notice::tell(format_args!(
+                "{provider} credential transfer failed: {err:#}"
+            ));
             Ok(false)
         }
         None => Ok(false),
