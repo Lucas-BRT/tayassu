@@ -40,7 +40,10 @@ impl TestEnv {
             .env_remove("TAYASSU_HOST_STATE_FILE")
             .env_remove("TAYASSU_HOST_PROFILES_DIR")
             .env_remove("GH_TOKEN")
-            .env_remove("GITHUB_TOKEN");
+            .env_remove("GITHUB_TOKEN")
+            // Without these, `systemctl --user` cannot reach the developer's user manager.
+            .env_remove("XDG_RUNTIME_DIR")
+            .env_remove("DBUS_SESSION_BUS_ADDRESS");
         command
     }
 
