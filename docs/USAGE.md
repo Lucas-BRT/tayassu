@@ -68,7 +68,7 @@ provider. An error during removal can still leave some originals already moved.
 | ------- | ----- | ------- |
 | `ls [provider]` | (bare `tayassu`) | Quota, cooldowns and sessions per account; `--json`. |
 | `add <provider> [id]` | | Register an account and log in (`--no-login` to skip). |
-| `rm <id>` | | Remove an account from `config.toml` (`--purge` also deletes profile files). |
+| `rm <id>` | | Remove an account from `config.toml` (`--purge` also deletes profile files). Refused while it has an active `run` session. |
 | `login <id>` | | Re-authenticate inside the isolated profile. |
 | `import` | | Discover installed CLIs and import credentials. |
 | `use [account]` | | Pin account, `--chain` or `--policy` for this project (`.tayassu.toml`); `--global` for the policy. |
@@ -196,6 +196,19 @@ Installing these units does not enable the timer. Check its status with
 `systemctl --user status tayassu-probe.timer`; `--no-systemd` skips installation.
 Use `tayassu auto probe` to refresh quotas and enable the timer. If the systemd
 user manager is unavailable, use `tayassu probe` to refresh quotas manually.
+
+### Removing an account
+
+`tayassu rm <id>`, with or without `--purge`, is refused while a `tayassu run`
+session (including the provider shell wrappers) is using the account; close the
+agent first. Records left by exited processes do not block, and there is no
+override flag.
+
+Only `run` sessions are tracked. Close these yourself before removing an account:
+`tayassu login` (including the login started by `add`), probes, a provider CLI
+launched directly against the profile directory, background processes an agent
+leaves behind, and an agent that outlives a killed `tayassu` process.
+`tayassu uninstall --purge` does not check sessions.
 
 ### `tayassu update`, `tayassu uninstall`, and `tayassu providers update`
 
