@@ -5,7 +5,7 @@ use crate::release::{
     asset_checksum_name, current_target, current_version, extract_binary, is_cargo_install,
     replace_binary_atomically, verify_sha256,
 };
-use crate::systemd::{DEFAULT_PROBE_INTERVAL_MINUTES, SystemdUnits};
+use crate::systemd::{Systemctl, SystemdUnits};
 use anyhow::{Context, Result, bail};
 use clap::Args;
 use std::env;
@@ -33,7 +33,7 @@ impl Execute for Update {
     fn execute(self, app: &mut App, out: &mut dyn Write) -> Result<()> {
         let exe = env::current_exe().context("failed to resolve current tayassu binary")?;
         let source = GitHubReleases::new();
-        self.run_with(&source, &exe, app, out)
+        self.run_with(&source, &exe, &Systemctl::default(), app, out)
     }
 }
 
@@ -42,6 +42,7 @@ impl Update {
         &self,
         source: &dyn ReleaseSource,
         exe: &Path,
+        systemctl: &Systemctl,
         app: &App,
         out: &mut dyn Write,
     ) -> Result<()> {
@@ -63,6 +64,12 @@ impl Update {
 
         if self.version.is_none() && release.version <= current {
             writeln!(out, "tayassu v{current} is already up to date.")?;
+            if !self.dry_run {
+                let dir = SystemdTimer::systemd_dir(app)?;
+                for line in SystemdUnits::repair_replaced_binary_in(&dir, exe, systemctl)? {
+                    writeln!(out, "systemd: {line}")?;
+                }
+            }
             return Ok(());
         }
 
@@ -119,16 +126,11 @@ impl Update {
                 writeln!(out, "shell: {line}")?;
             }
         }
-        if let Some(config_base) = app.paths.config_file.parent().and_then(Path::parent) {
-            let systemd_dir = config_base.join("systemd/user");
-            if !SystemdUnits::installed_in(&systemd_dir).is_empty() {
-                for line in (SystemdTimer {
-                    interval_minutes: DEFAULT_PROBE_INTERVAL_MINUTES,
-                })
-                .install(app)?
-                {
-                    writeln!(out, "systemd: {line}")?;
-                }
+        // `current_exe()` now names the replaced file, so keep using the pre-update `exe`.
+        let systemd_dir = SystemdTimer::systemd_dir(app)?;
+        if !SystemdUnits::installed_in(&systemd_dir).is_empty() {
+            for line in SystemdUnits::refresh_in(&systemd_dir, exe, systemctl)? {
+                writeln!(out, "systemd: {line}")?;
             }
         }
         Ok(())
@@ -147,12 +149,15 @@ mod tests {
     use super::*;
     use crate::release::MockReleaseSource;
     use crate::release::ReleaseAsset;
+    use crate::systemd::{SYSTEMD_SERVICE_NAME, SYSTEMD_TIMER_NAME};
     use flate2::Compression;
     use flate2::write::GzEncoder;
     use semver::Version;
     use sha2::{Digest, Sha256};
     use std::collections::HashMap;
     use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
     use tayassu_store::XdgPaths;
 
     struct FakeReleaseRegistry {
@@ -222,29 +227,38 @@ mod tests {
             dry_run: false,
         };
         let error = cmd
-            .run_with(&source, &exe, &app, &mut Vec::new())
+            .run_with(&source, &exe, &unused_systemctl(), &app, &mut Vec::new())
             .expect_err("reject invalid checksum");
         assert!(error.to_string().contains("checksum"));
         assert_eq!(fs::read(exe).expect("read original"), b"original");
     }
 
-    #[test]
-    fn verifies_checksum_and_replaces_binary_atomically() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let exe = dir.path().join("tayassu");
-        fs::write(&exe, b"old-binary").expect("write old");
+    /// Payload of the fake release binary.
+    const NEW_BINARY: &[u8] = b"new-binary-v99";
 
+    /// Interval a user chose instead of the default, in minutes.
+    const CUSTOM_INTERVAL_MINUTES: u64 = 45;
+
+    /// Executable mode of the fake `systemctl` script.
+    const SCRIPT_MODE: u32 = 0o755;
+
+    fn unused_systemctl() -> Systemctl {
+        Systemctl::new("/nonexistent/systemctl".into())
+    }
+
+    /// A release `v99.0.0` whose archive contains [`NEW_BINARY`].
+    fn fake_registry() -> FakeReleaseRegistry {
         let mut tar_gz = Vec::new();
         {
             let gz = GzEncoder::new(&mut tar_gz, Compression::default());
             let mut builder = tar::Builder::new(gz);
-            let new_bin = b"new-binary-v99";
+            let new_bin = NEW_BINARY;
             let mut header = tar::Header::new_gnu();
             header.set_size(new_bin.len() as u64);
             header.set_mode(0o755);
             header.set_cksum();
             builder
-                .append_data(&mut header, "tayassu", &new_bin[..])
+                .append_data(&mut header, "tayassu", new_bin)
                 .expect("append");
             builder.into_inner().expect("gz").finish().expect("finish");
         }
@@ -259,7 +273,7 @@ mod tests {
             });
         let sums = format!("{hex}  {asset_name}\n");
 
-        let registry = FakeReleaseRegistry {
+        FakeReleaseRegistry {
             releases: vec![Release {
                 tag: "v99.0.0".to_owned(),
                 version: Version::new(99, 0, 0),
@@ -279,7 +293,15 @@ mod tests {
                 ("mem://archive".to_owned(), tar_gz),
                 ("mem://sums".to_owned(), sums.into_bytes()),
             ]),
-        };
+        }
+    }
+
+    #[test]
+    fn verifies_checksum_and_replaces_binary_atomically() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let exe = dir.path().join("tayassu");
+        fs::write(&exe, b"old-binary").expect("write old");
+        let registry = fake_registry();
 
         let app = App {
             paths: XdgPaths::under(dir.path()),
@@ -293,9 +315,147 @@ mod tests {
             dry_run: false,
         };
         let mut out = Vec::new();
-        cmd.run_with(&registry, &exe, &app, &mut out)
+        cmd.run_with(&registry, &exe, &unused_systemctl(), &app, &mut out)
             .expect("update");
-        assert_eq!(fs::read(&exe).expect("read"), b"new-binary-v99");
+        assert_eq!(fs::read(&exe).expect("read"), NEW_BINARY);
         assert!(String::from_utf8(out).expect("utf8").contains("v99.0.0"));
+    }
+
+    /// Outcome of a real update run over prepared unit files.
+    struct UnitUpdate {
+        _dir: tempfile::TempDir,
+        exe: PathBuf,
+        units_dir: PathBuf,
+        report: String,
+        systemctl_calls: String,
+    }
+
+    impl UnitUpdate {
+        fn run(prepare: impl FnOnce(&Path, &Path)) -> Self {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let exe = dir.path().join("tayassu");
+            fs::write(&exe, b"old-binary").expect("write old");
+            let app = App {
+                paths: XdgPaths::under(dir.path()),
+                config: tayassu_store::AppConfig::default(),
+                state: tayassu_store::RuntimeState::default(),
+            };
+            let units_dir = SystemdTimer::systemd_dir(&app).expect("unit dir");
+            fs::create_dir_all(&units_dir).expect("create unit dir");
+            prepare(&units_dir, &exe);
+            let log = dir.path().join("systemctl.log");
+            let fake = dir.path().join("systemctl");
+            fs::write(
+                &fake,
+                format!("#!/bin/sh\necho \"$@\" >> '{}'\n", log.display()),
+            )
+            .expect("write fake systemctl");
+            fs::set_permissions(&fake, fs::Permissions::from_mode(SCRIPT_MODE)).expect("chmod");
+            let cmd = Update {
+                check: false,
+                version: None,
+                pre: false,
+                dry_run: false,
+            };
+            let mut out = Vec::new();
+            cmd.run_with(
+                &fake_registry(),
+                &exe,
+                &Systemctl::new(fake),
+                &app,
+                &mut out,
+            )
+            .expect("update");
+            Self {
+                exe,
+                units_dir,
+                report: String::from_utf8(out).expect("utf8"),
+                systemctl_calls: fs::read_to_string(log).unwrap_or_default(),
+                _dir: dir,
+            }
+        }
+
+        fn unit(&self, name: &str) -> String {
+            fs::read_to_string(self.units_dir.join(name)).expect("read unit")
+        }
+    }
+
+    #[test]
+    fn update_keeps_installed_path_and_custom_interval_in_broken_units() {
+        let updated = UnitUpdate::run(|units_dir, exe| {
+            let broken = PathBuf::from(format!("{} (deleted)", exe.display()));
+            SystemdUnits::new(broken, CUSTOM_INTERVAL_MINUTES)
+                .install_to(units_dir)
+                .expect("install units");
+        });
+
+        let (service, timer) =
+            SystemdUnits::new(updated.exe.clone(), CUSTOM_INTERVAL_MINUTES).render();
+        assert_eq!(updated.unit(SYSTEMD_SERVICE_NAME), service);
+        assert_eq!(updated.unit(SYSTEMD_TIMER_NAME), timer);
+        assert_eq!(
+            updated.systemctl_calls,
+            format!("--user daemon-reload\n--user try-restart {SYSTEMD_TIMER_NAME}\n")
+        );
+    }
+
+    #[test]
+    fn update_leaves_current_units_alone() {
+        let updated = UnitUpdate::run(|units_dir, exe| {
+            SystemdUnits::new(exe.to_path_buf(), CUSTOM_INTERVAL_MINUTES)
+                .install_to(units_dir)
+                .expect("install units");
+        });
+
+        assert!(
+            updated
+                .unit(SYSTEMD_TIMER_NAME)
+                .contains("OnUnitActiveSec=45m")
+        );
+        assert!(!updated.report.contains("systemd:"), "{}", updated.report);
+        assert_eq!(updated.systemctl_calls, "");
+    }
+
+    #[test]
+    fn update_upgrades_a_legacy_timer_keeping_its_interval() {
+        let updated = UnitUpdate::run(|units_dir, exe| {
+            let units = SystemdUnits::new(exe.to_path_buf(), CUSTOM_INTERVAL_MINUTES);
+            units.install_to(units_dir).expect("install units");
+            let legacy = units.render().1.replace("OnActiveSec=", "OnBootSec=");
+            fs::write(units_dir.join(SYSTEMD_TIMER_NAME), legacy).expect("legacy timer");
+        });
+
+        let (_, timer) = SystemdUnits::new(updated.exe.clone(), CUSTOM_INTERVAL_MINUTES).render();
+        assert_eq!(updated.unit(SYSTEMD_TIMER_NAME), timer);
+    }
+
+    #[test]
+    fn update_does_not_overwrite_hand_edited_or_unreadable_units() {
+        /// A timer value tayassu never renders.
+        const HAND_EDITED: &str = "[Timer]\nOnUnitActiveSec=1h\n";
+        /// Bytes that cannot be read as a UTF-8 unit file.
+        const NOT_UTF8: &[u8] = &[0xff, 0xfe];
+        let edited = UnitUpdate::run(|units_dir, _| {
+            fs::write(units_dir.join(SYSTEMD_TIMER_NAME), HAND_EDITED).expect("timer");
+        });
+        assert_eq!(edited.unit(SYSTEMD_TIMER_NAME), HAND_EDITED);
+        assert!(
+            edited.report.contains("kept hand-edited"),
+            "{}",
+            edited.report
+        );
+
+        let unreadable = UnitUpdate::run(|units_dir, _| {
+            fs::write(units_dir.join(SYSTEMD_TIMER_NAME), NOT_UTF8).expect("timer");
+        });
+        assert_eq!(
+            fs::read(unreadable.units_dir.join(SYSTEMD_TIMER_NAME)).expect("read"),
+            NOT_UTF8
+        );
+        assert!(
+            unreadable.report.contains("kept unreadable"),
+            "{}",
+            unreadable.report
+        );
     }
 }

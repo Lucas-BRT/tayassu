@@ -198,6 +198,11 @@ tayassu uninstall --purge       # also remove config, state and isolated profile
 tayassu providers update        # run each provider CLI's native updater with real $HOME
 ```
 
+After replacing the binary, `update` refreshes installed probe units. It keeps
+the probe interval and leaves hand-edited or unreadable unit files unchanged,
+reporting them. Changed units are applied with `systemctl --user daemon-reload`
+and `try-restart`, so an active timer is re-armed and a stopped one stays stopped.
+
 If GitHub's unauthenticated API quota is exhausted, retry after the time shown
 or set `TAYASSU_GITHUB_TOKEN`. With GitHub CLI already signed in, run:
 
