@@ -16,6 +16,8 @@ pub(super) const MIN_ROWS: u16 = 24;
 const HELP_WIDTH: u16 = 62;
 /// Width of the key column in the help window.
 const HELP_KEY_WIDTH: usize = 17;
+/// Rows inside a framed screen at the minimum size, above its keys.
+pub(super) const FRAMED_ROWS: u16 = MIN_ROWS - 4;
 /// Rows taken by a panel's top and bottom borders.
 const PANEL_BORDERS: u16 = 2;
 
@@ -35,6 +37,15 @@ pub(super) fn render_backdrop(frame: &mut Frame<'_>, theme: &Theme) -> bool {
     ];
     frame.render_widget(Paragraph::new(lines).centered(), area);
     false
+}
+
+/// Columns inside the frame of a screen at the minimum size.
+const STAGE_COLUMNS: u16 = MIN_COLUMNS - 2;
+
+/// The middle of `area` where a screen laid out in `rows` rows of the minimum size is
+/// drawn. At the minimum size it is `area` itself.
+pub(super) fn stage(area: Rect, rows: u16) -> Rect {
+    area.centered(Constraint::Length(STAGE_COLUMNS), Constraint::Length(rows))
 }
 
 /// Frames a screen, with its keys in the last row, and returns the area inside.

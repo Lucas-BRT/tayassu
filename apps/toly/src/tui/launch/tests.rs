@@ -1,6 +1,6 @@
 use super::view::{FailoverFrame, HandoffFrame, SummaryFrame};
 use super::*;
-use crate::tui::snapshots::assert_snapshot;
+use crate::tui::snapshots::{assert_centred, assert_snapshot};
 use crate::tui::theme::Theme;
 use crate::tui::view::render_backdrop;
 use chrono::TimeDelta;
@@ -344,4 +344,51 @@ fn the_armadillo_is_seen_rolling_away_for_the_whole_handoff() {
         .map(|(_, column)| column.expect("seen"))
         .collect();
     assert!(columns.first() > columns.last(), "{columns:?}");
+}
+
+/// Rows of a run screen at the minimum size, above its footer rule.
+const RUN_ROWS: std::ops::Range<usize> = 1..21;
+
+#[test]
+fn the_screens_of_a_run_stay_in_the_middle_of_a_large_terminal() {
+    let mascot = Mascot::new(Motion::Off, ColorMode::TrueColor);
+    let account = id("claude-work");
+    assert_centred(RUN_ROWS, |frame, theme| {
+        HandoffFrame {
+            theme,
+            mascot,
+            asked: "claude",
+            account: &account,
+            elapsed: Duration::ZERO,
+        }
+        .render(frame);
+    });
+    let from = limit("claude-work");
+    let to = AccountConfig::new(id("claude-home"), ProviderKind::Claude, "Home");
+    assert_centred(RUN_ROWS, |frame, theme| {
+        FailoverFrame {
+            theme,
+            mascot,
+            from: &from,
+            to: &to,
+            now: now(),
+            elapsed: Duration::ZERO,
+            seconds: 3,
+        }
+        .render(frame);
+    });
+    let end = ended(&["work", "home"], &["work"], 0);
+    assert_centred(RUN_ROWS, |frame, theme| {
+        SummaryFrame {
+            state: &SummaryState::default(),
+            end: &end,
+            theme,
+            mascot,
+            status: None,
+            checking: true,
+            now: now(),
+            elapsed: Duration::ZERO,
+        }
+        .render(frame);
+    });
 }

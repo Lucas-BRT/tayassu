@@ -3,7 +3,7 @@
 use super::{FAILOVER_DELAY, Limit, Outcome, SessionEnd, SummaryState};
 use crate::tui::quota::{span, windows_left};
 use crate::tui::theme::Theme;
-use crate::tui::view::framed;
+use crate::tui::view::{FRAMED_ROWS, framed, stage};
 use chrono::{DateTime, Utc};
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Rect};
@@ -76,7 +76,7 @@ pub(in crate::tui) struct HandoffFrame<'a> {
 
 impl HandoffFrame<'_> {
     pub(in crate::tui) fn render(&self, frame: &mut Frame<'_>) {
-        let body = framed(frame, "toly", &[], self.theme);
+        let body = stage(framed(frame, "toly", &[], self.theme), FRAMED_ROWS);
         let middle = body.x + body.width.saturating_sub(MAIN_COLUMNS) / 2;
         let travelled = u16::try_from(self.elapsed.as_millis() / ROLL_AWAY_COLUMN.as_millis())
             .unwrap_or(u16::MAX);
@@ -132,11 +132,14 @@ pub(in crate::tui) struct FailoverFrame<'a> {
 
 impl FailoverFrame<'_> {
     pub(in crate::tui) fn render(&self, frame: &mut Frame<'_>) {
-        let body = framed(
-            frame,
-            "toly > Failover",
-            &[("esc", "stop and go back")],
-            self.theme,
+        let body = stage(
+            framed(
+                frame,
+                "toly > Failover",
+                &[("esc", "stop and go back")],
+                self.theme,
+            ),
+            FRAMED_ROWS,
         );
         centered(
             frame,
@@ -295,11 +298,14 @@ impl SummaryFrame<'_> {
     }
 
     pub(in crate::tui) fn render(&self, frame: &mut Frame<'_>) {
-        let body = framed(
-            frame,
-            "toly > Session ended",
-            &[("up/down", "choose"), ("enter", "confirm"), ("esc", "home")],
-            self.theme,
+        let body = stage(
+            framed(
+                frame,
+                "toly > Session ended",
+                &[("up/down", "choose"), ("enter", "confirm"), ("esc", "home")],
+                self.theme,
+            ),
+            FRAMED_ROWS,
         );
         let outcome = self.end.outcome();
         let (posture, style) = match outcome {

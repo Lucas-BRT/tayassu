@@ -2,11 +2,16 @@
 
 use super::view::AccountsFrame;
 use crate::tui::quota::summarize_buckets;
+use crate::tui::view::stage;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
+/// Rows of the progress at the minimum size.
+const PROGRESS_ROWS: u16 = 18;
+/// Rows above the list of accounts.
+const HEADING_ROWS: u16 = 4;
 /// Cells of the progress bar.
 const BAR_WIDTH: usize = 30;
 /// Width of the account column.
@@ -14,6 +19,8 @@ const NAME_WIDTH: usize = 17;
 
 impl AccountsFrame<'_> {
     pub(super) fn render_progress(&self, frame: &mut Frame<'_>, area: Rect) {
+        let listed = u16::try_from(self.data.accounts.len()).unwrap_or(u16::MAX);
+        let area = stage(area, PROGRESS_ROWS.max(HEADING_ROWS.saturating_add(listed)));
         let [_, title, bar, _, lines] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Length(1),

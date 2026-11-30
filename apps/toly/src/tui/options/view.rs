@@ -4,10 +4,9 @@ use super::{Field, OptionsData, OptionsState, Target, shell_command};
 use crate::decision::RunPlan;
 use crate::tui::quota::windows_left;
 use crate::tui::theme::Theme;
-use crate::tui::view::{framed, put_line};
+use crate::tui::view::{FRAMED_ROWS, framed, put_line, stage};
 use chrono::{DateTime, Utc};
 use ratatui::Frame;
-use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use toly_core::StatusLookup;
@@ -173,7 +172,7 @@ impl OptionsFrame<'_> {
     pub(in crate::tui) fn render(&self, frame: &mut Frame<'_>) {
         let mut keys = vec![("tab", "next"), ("left/right", "change")];
         keys.extend([("space", "toggle"), ("enter", "confirm"), ("esc", "back")]);
-        let body = framed(frame, "toly > Run", &keys, self.theme);
+        let body = stage(framed(frame, "toly > Run", &keys, self.theme), FRAMED_ROWS);
         let theme = self.theme;
         let lines = [
             (Field::Agent, "Agent"),
@@ -315,13 +314,15 @@ impl DryRunFrame<'_> {
             keys.push(("up/down", "scroll"));
         }
         keys.push(("esc", "back"));
-        let body = framed(frame, "toly > Run > Dry run", &keys, self.theme);
+        let body = stage(
+            framed(frame, "toly > Run > Dry run", &keys, self.theme),
+            FRAMED_ROWS,
+        );
         for (row, (name, value)) in (0..).zip(self.rows.iter().skip(self.scroll).take(DRY_RUN_ROWS))
         {
             let line = named(name, value.clone(), self.theme.ink(), self.theme);
             put_line(frame, body, row + 1, line);
         }
-        let bar = Rect::new(body.x, body.y, body.width, body.height);
         let last = self.scroll + DRY_RUN_ROWS;
         if scrolls {
             let position = format!(
@@ -332,7 +333,7 @@ impl DryRunFrame<'_> {
             );
             put_line(
                 frame,
-                bar,
+                body,
                 0,
                 named("", position, self.theme.muted(), self.theme),
             );
