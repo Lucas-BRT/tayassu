@@ -37,6 +37,11 @@ known to need a login, and has no active cooldown or exhausted quota window for
 the requested bucket. An account that was never probed is eligible, and so is one
 whose last probe failed for a reason other than authentication.
 
+**Unreleased:** when no account is eligible and one has used up its included
+limit but could go on with [paid usage](everyday-use.md#paid-usage), toly offers
+that one and asks before running it. An account you name or resume is also asked
+about before it spends.
+
 `toly run <provider> --dry-run` and `toly where <provider>` print the chosen
 account, the reason, notes on the other accounts, the executable and the
 environment variables that would be set.
