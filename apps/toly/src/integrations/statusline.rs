@@ -1,5 +1,9 @@
-//! The status line toly gives Claude Code and `agy`, when asked to: it records the quota
-//! they report and shows the user's own status line as if toly were not there.
+//! The status line toly gives Claude Code, `agy` and Codex, when asked to: it records the
+//! quota they report and shows the user's own status line as if toly were not there.
+
+mod codex;
+
+pub(crate) use codex::{CODEX_COMMAND_NAME, CodexStatusline, codex_profile_line};
 
 use anyhow::{Context, Result};
 use chrono::Utc;
@@ -197,6 +201,13 @@ fn show(command: &str, input: &[u8]) -> Result<i32> {
 /// What is shown when the user has no status line of their own.
 fn own_line(account: &AccountId, windows: &[QuotaWindow]) -> String {
     let mut parts = vec![account.to_string()];
+    parts.extend(quota_segments(windows));
+    parts.join(" | ")
+}
+
+/// Formats each measured quota window as `<bucket> <period> <pct>% left`.
+pub(super) fn quota_segments(windows: &[QuotaWindow]) -> Vec<String> {
+    let mut parts = Vec::new();
     for window in windows {
         let Some(left) = window.remaining else {
             continue;
@@ -209,11 +220,15 @@ fn own_line(account: &AccountId, windows: &[QuotaWindow]) -> String {
         };
         parts.push(format!("{group}{name} {}% left", left.value()));
     }
-    parts.join(" | ")
+    parts
 }
 
 /// Saves what moved forward, without writing when nothing did.
-fn record(state_file: &Path, account: &AccountId, windows: Vec<QuotaWindow>) -> Result<()> {
+pub(super) fn record(
+    state_file: &Path,
+    account: &AccountId,
+    windows: Vec<QuotaWindow>,
+) -> Result<()> {
     if windows.is_empty() {
         return Ok(());
     }

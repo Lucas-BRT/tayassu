@@ -19,6 +19,7 @@ pub use agy::AGY_PROBE_TIMEOUT_SECS;
 pub use agy::report::parse_agy_statusline;
 pub use agy::statusline::AgyStatusLine;
 pub use claude::statusline::parse_claude_statusline;
+pub use codex::statusline::{CodexStatusLine, parse_codex_statusline};
 pub use collect::read_account;
 pub use error::UsageError;
 pub use snapshot::parse_quota_snapshot;

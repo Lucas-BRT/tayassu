@@ -399,6 +399,7 @@ impl App {
                     Ok(added)
                 }),
             ProviderKind::Agy => self.set_agy_status_line(account).map(|()| None),
+            ProviderKind::Codex => self.set_codex_status_line(account).map(|()| None),
             _ => return arguments,
         };
         match added {
@@ -422,6 +423,22 @@ impl App {
             &account.id,
         )?)? {
             debug!(account = %account.id, "agy settings left alone");
+        }
+        Ok(())
+    }
+
+    /// Codex reads its status line MCP provider from `config.toml`, so the profile gets
+    /// `toly_statusline` while the bridge is enabled and its previous choice back afterwards.
+    fn set_codex_status_line(&self, account: &AccountConfig) -> Result<()> {
+        let line = statusline::codex_profile_line(&self.paths, account);
+        if self.config.statusline_bridge {
+            let toly = toly_executable()?;
+            let toly = toly.to_str().context("the toly path is not valid UTF-8")?;
+            if !line.install(toly, &[statusline::CODEX_COMMAND_NAME, account.id.as_str()])? {
+                debug!(account = %account.id, "codex settings left alone");
+            }
+        } else {
+            line.restore()?;
         }
         Ok(())
     }
