@@ -95,6 +95,61 @@ fn a_registered_account_is_refreshed_over_its_saved_login() {
     );
 }
 
+/// A fake `agy` whose login screen is left with a `Ctrl-C` that the terminal also sends
+/// to `toly`, then ends as `leaving` says. Its usage query runs `usage`.
+#[cfg(unix)]
+fn agy_left_by_interrupting(env: &TestEnv, usage: &str, leaving: &str) {
+    let script = env.write_mock_script(
+        "agy-stub",
+        &format!(
+            "#!/bin/sh\ncase \"$*\" in\n*usage*) {usage};;\n\
+             *) kill -INT $PPID; {leaving};;\nesac\n"
+        ),
+    );
+    env.run_ok(&["add", "agy", "solo", "--no-login", "--binary", &script]);
+}
+
+/// The two ways the login screen can end after the press: with the status a shell gives
+/// an interrupted command, or ended by the signal itself.
+#[cfg(unix)]
+const LEAVING_WAYS: [&str; 2] = ["exit 130", "kill -INT $$; sleep 1"];
+
+#[cfg(unix)]
+#[test]
+fn leaving_the_login_with_a_signal_still_reads_the_quota() {
+    for leaving in LEAVING_WAYS {
+        let env = TestEnv::new();
+        agy_left_by_interrupting(
+            &env,
+            "printf 'Gemini Models\\tWeekly Limit Remaining\\t90%%\\t2030-12-03T11:01:24Z\\n'",
+            leaving,
+        );
+
+        let login = env.run_cli(&["login", "solo"]);
+
+        assert!(login.status.success(), "{leaving}: {login:?}");
+        let table = env.run_ok(&["ls"]);
+        assert!(table.contains("gemini:90%"), "{leaving}: {table}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn leaving_the_login_signed_out_still_ends_as_interrupted() {
+    for leaving in LEAVING_WAYS {
+        let env = TestEnv::new();
+        agy_left_by_interrupting(&env, "echo 'not signed in' >&2; exit 1", leaving);
+
+        let login = env.run_cli(&["login", "solo"]);
+
+        assert_eq!(
+            login.status.code(),
+            Some(SIGINT_EXIT_CODE),
+            "{leaving}: {login:?}"
+        );
+    }
+}
+
 #[test]
 fn account_lifecycle_and_aligned_status_table() {
     let env = TestEnv::new();
