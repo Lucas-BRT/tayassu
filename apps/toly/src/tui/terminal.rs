@@ -144,12 +144,9 @@ impl<D: Device> Drop for Held<D> {
 pub(super) struct TerminalGuard {
     pub(super) terminal: Terminal<CrosstermBackend<Stdout>>,
     held: Held<Tty>,
-    // After `held`, so that the terminal is restored before the log returns to it.
-    #[expect(
-        dead_code,
-        reason = "dropping it lets the log reach the terminal again"
-    )]
-    muted: LogMute,
+    /// Never read: dropping it lets the log reach the terminal again. It comes after
+    /// `held`, so that the terminal is restored first.
+    _muted: LogMute,
 }
 
 impl TerminalGuard {
@@ -162,7 +159,7 @@ impl TerminalGuard {
         Ok(Self {
             terminal,
             held,
-            muted,
+            _muted: muted,
         })
     }
 
