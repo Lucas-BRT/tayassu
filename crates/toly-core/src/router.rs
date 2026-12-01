@@ -347,7 +347,7 @@ impl AccountRouter {
         match self.policy {
             SelectionPolicy::Priority => {
                 candidates.sort_by_key(|(account, status, bucket)| {
-                    let active = status.map_or(0, |st| st.active_sessions);
+                    let active = status.map_or(0, |st| st.sessions.count());
                     let remaining = status.and_then(|st| st.quota_rank(bucket, now));
                     (
                         account.priority,
@@ -359,7 +359,7 @@ impl AccountRouter {
             }
             SelectionPolicy::MostQuota => {
                 candidates.sort_by_key(|(account, status, bucket)| {
-                    let active = status.map_or(0, |st| st.active_sessions);
+                    let active = status.map_or(0, |st| st.sessions.count());
                     let remaining = status.and_then(|st| st.quota_rank(bucket, now));
                     (
                         Reverse(remaining),
@@ -371,7 +371,7 @@ impl AccountRouter {
             }
             SelectionPolicy::SoonestReset => {
                 candidates.sort_by_key(|(account, status, bucket)| {
-                    let active = status.map_or(0, |st| st.active_sessions);
+                    let active = status.map_or(0, |st| st.sessions.count());
                     let reset_ts = status
                         .and_then(|st| st.soonest_reset(bucket, now))
                         .map_or(i64::MAX, |dt| dt.timestamp());

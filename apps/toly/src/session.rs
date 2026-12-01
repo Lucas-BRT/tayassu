@@ -97,7 +97,7 @@ pub fn process_token(pid: u32) -> Option<u64> {
 /// Prunes dead or PID-recycled sessions across every account in `state`.
 pub fn prune_all_sessions(state: &mut RuntimeState) {
     for status in &mut state.statuses {
-        status.prune_sessions_with(process_token);
+        status.sessions.prune_gone(process_token);
     }
 }
 
@@ -107,7 +107,7 @@ pub fn any_sessions_stale(state: &RuntimeState) -> bool {
     state
         .statuses
         .iter()
-        .any(|status| status.sessions_stale_with(process_token))
+        .any(|status| status.sessions.any_gone(process_token))
 }
 
 /// The live `toly run` sessions of one account, which block deleting its data.
@@ -119,10 +119,10 @@ pub struct ActiveSessions {
 impl ActiveSessions {
     /// Prunes dead or PID-recycled sessions of `status` and returns those still live, if any.
     pub fn prune(status: &mut AccountStatus) -> Option<Self> {
-        status.prune_sessions_with(process_token);
-        (!status.session_pids.is_empty()).then(|| Self {
+        status.sessions.prune_gone(process_token);
+        (!status.sessions.pids().is_empty()).then(|| Self {
             account_id: status.account_id.clone(),
-            pids: status.session_pids.clone(),
+            pids: status.sessions.pids().to_vec(),
         })
     }
 
@@ -169,9 +169,7 @@ impl SessionGuard {
                 configured,
                 "account '{account_id}' was removed before the session started"
             );
-            state
-                .status_for_mut(&account_id)
-                .add_session_with_token(pid, token);
+            state.status_for_mut(&account_id).sessions.add(pid, token);
             Ok(())
         })
         .with_context(|| format!("failed to record active session for '{account_id}'"))?;
@@ -187,7 +185,7 @@ impl Drop for SessionGuard {
     fn drop(&mut self) {
         let id = self.account_id.clone();
         let _ = RuntimeState::update_locked(&self.state_file, |state| {
-            state.status_for_mut(&id).remove_session(process::id());
+            state.status_for_mut(&id).sessions.remove(process::id());
         });
     }
 }

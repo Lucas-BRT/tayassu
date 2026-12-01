@@ -104,7 +104,7 @@ impl AccountsFrame<'_> {
     /// Who the account is, where its profile is and what it shares.
     fn heading_lines(&self, account: &AccountConfig) -> Vec<Line<'static>> {
         let status = self.data.status(account);
-        let sessions = status.map_or(0, |s| s.active_sessions);
+        let sessions = status.map_or(0, |s| s.sessions.count());
         let badge = toly_core::AccountStatus::classify(
             account,
             status,

@@ -222,7 +222,7 @@ impl AccountsFrame<'_> {
     /// What the columns leave out about the selected account, and what to do about it.
     fn render_strip(&self, frame: &mut Frame<'_>, area: Rect, account: &AccountConfig) {
         let status = self.data.status(account);
-        let sessions = status.map_or(0, |s| s.active_sessions);
+        let sessions = status.map_or(0, |s| s.sessions.count());
         let mut lines = vec![Line::styled(
             format!(
                 " {}, {}, priority {}, \"{}\", {sessions} sessions",

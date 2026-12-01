@@ -6,6 +6,7 @@ mod countdown;
 mod failure;
 mod health;
 mod percent;
+mod sessions;
 mod status;
 mod window;
 
@@ -18,5 +19,6 @@ pub use countdown::format_countdown;
 pub use failure::{ProbeFailure, ProbeFailureKind};
 pub use health::AccountHealth;
 pub use percent::{MAX_REMAINING_PERCENT, MIN_REMAINING_PERCENT, RemainingPercent};
+pub use sessions::Sessions;
 pub use status::{AccountStatus, StatusLookup};
 pub use window::{FRESH_WINDOW_MINUTES, QuotaWindow, WindowPeriod, WindowState};

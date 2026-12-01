@@ -118,7 +118,7 @@ impl<'a> StatusTable<'a> {
                 || "never".to_owned(),
                 |time| time.format("%Y-%m-%d %H:%M:%S").to_string(),
             );
-            let sessions = status.map_or(0, |st| st.active_sessions);
+            let sessions = status.map_or(0, |st| st.sessions.count());
 
             writeln!(
                 writer,

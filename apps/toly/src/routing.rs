@@ -1050,7 +1050,7 @@ mod tests {
             RuntimeState::load(&self.app.paths.state_file)
                 .expect("load state")
                 .status_for(&account_id("work"))
-                .map_or(0, |status| status.active_sessions)
+                .map_or(0, |status| status.sessions.count())
         }
     }
 

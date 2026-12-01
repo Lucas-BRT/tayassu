@@ -2,7 +2,6 @@
 
 mod availability;
 mod readings;
-mod sessions;
 mod updates;
 
 use crate::account::{AccountConfig, AccountId, DEFAULT_MODEL_BUCKET, ModelBucket};
@@ -10,6 +9,7 @@ use crate::quota::budget::KeyBudget;
 use crate::quota::cooldown::CooldownEntry;
 use crate::quota::failure::ProbeFailure;
 use crate::quota::health::AccountHealth;
+use crate::quota::sessions::Sessions;
 use crate::quota::window::QuotaWindow;
 use crate::usage::Metric;
 use chrono::{DateTime, Utc};
@@ -59,21 +59,9 @@ pub struct AccountStatus {
     /// Most recent failed probe, cleared on the next successful probe.
     #[serde(default)]
     pub last_probe_error: Option<ProbeFailure>,
-    /// Number of concurrent `toly run` sessions currently using this account.
-    #[serde(default)]
-    pub active_sessions: u32,
-    /// Process ids of the sessions counted in [`Self::active_sessions`], used to drop sessions
-    /// whose `toly` process was killed without running its destructors.
-    #[serde(default)]
-    pub session_pids: Vec<u32>,
-    /// Optional OS process start-time ticks keyed by PID to detect PID recycling.
-    #[serde(
-        rename = "session_start_ticks",
-        alias = "session_tokens",
-        default,
-        skip_serializing_if = "BTreeMap::is_empty"
-    )]
-    pub session_tokens: BTreeMap<u32, u64>,
+    /// The `toly run` processes using this account.
+    #[serde(flatten)]
+    pub sessions: Sessions,
 }
 
 pub(in crate::quota) fn bucket_covers(
@@ -99,9 +87,7 @@ impl AccountStatus {
             metrics: Vec::new(),
             cooldowns: Vec::new(),
             last_probe_error: None,
-            active_sessions: 0,
-            session_pids: Vec::new(),
-            session_tokens: BTreeMap::new(),
+            sessions: Sessions::default(),
         }
     }
 
