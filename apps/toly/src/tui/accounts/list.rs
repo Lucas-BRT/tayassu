@@ -2,6 +2,10 @@
 
 use super::AccountState;
 use super::view::AccountsFrame;
+use crate::tui::accounts::AccountsData;
+use crate::tui::accounts::AccountsState;
+use crate::tui::accounts::DetailAction;
+use crate::tui::accounts::SortMode;
 use crate::tui::quota::{span, state_style, summarize_buckets};
 use chrono::{DateTime, Utc};
 use ratatui::Frame;
@@ -254,5 +258,96 @@ impl AccountsFrame<'_> {
             summarize_buckets(status, self.data.now).join("  ")
         )));
         frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
+    }
+}
+
+impl AccountsState {
+    /// The accounts the list shows, in its order.
+    pub(in crate::tui) fn visible<'a>(&self, data: AccountsData<'a>) -> Vec<&'a AccountConfig> {
+        let mut visible: Vec<&AccountConfig> = data
+            .accounts
+            .iter()
+            .filter(|account| {
+                self.provider_filter
+                    .is_none_or(|kind| account.provider == kind)
+            })
+            .filter(|account| self.filter.matches(data.state_of(account)))
+            .collect();
+        let by_priority = |a: &&AccountConfig, b: &&AccountConfig| {
+            a.priority.cmp(&b.priority).then_with(|| a.id.cmp(&b.id))
+        };
+        match self.sort {
+            SortMode::Configured => {}
+            SortMode::Priority => visible.sort_by(by_priority),
+            SortMode::Provider => visible.sort_by(|a, b| {
+                a.provider
+                    .as_str()
+                    .cmp(b.provider.as_str())
+                    .then_with(|| by_priority(a, b))
+            }),
+            SortMode::State => visible.sort_by(|a, b| {
+                data.state_of(a)
+                    .severity()
+                    .cmp(&data.state_of(b).severity())
+                    .then_with(|| by_priority(a, b))
+            }),
+        }
+        visible
+    }
+
+    /// The row of the selected account, or the first one.
+    fn selected_row(&self, visible: &[&AccountConfig]) -> usize {
+        visible
+            .iter()
+            .position(|account| Some(&account.id) == self.selected.as_ref())
+            .unwrap_or_default()
+    }
+
+    /// The account the keys act on: the one in detail, else the selected row.
+    pub(in crate::tui::accounts) fn current<'a>(
+        &self,
+        data: AccountsData<'a>,
+    ) -> Option<&'a AccountConfig> {
+        if let Some(id) = &self.detail {
+            return data.accounts.iter().find(|account| &account.id == id);
+        }
+        let visible = self.visible(data);
+        visible.get(self.selected_row(&visible)).copied()
+    }
+
+    pub(in crate::tui::accounts) fn select_row(&mut self, row: usize, data: AccountsData<'_>) {
+        self.selected = self.visible(data).get(row).map(|a| a.id.clone());
+    }
+
+    /// Moves the selection one line, wrapping around.
+    pub(in crate::tui::accounts) fn step(&mut self, forward: bool, data: AccountsData<'_>) {
+        let count = if self.detail.is_some() {
+            DetailAction::ALL.len()
+        } else {
+            self.visible(data).len()
+        };
+        if count == 0 {
+            return;
+        }
+        let step = if forward { 1 } else { count - 1 };
+        if self.detail.is_some() {
+            self.action = (self.action + step) % count;
+        } else {
+            let row = self.selected_row(&self.visible(data));
+            self.select_row((row + step) % count, data);
+        }
+    }
+
+    /// Cycles through all providers and each one that has an account.
+    pub(in crate::tui::accounts) fn next_provider(&mut self, accounts: &[AccountConfig]) {
+        let mut providers: Vec<_> = accounts.iter().map(|account| account.provider).collect();
+        providers.sort_unstable_by_key(|kind| kind.as_str());
+        providers.dedup();
+        let next = providers
+            .iter()
+            .position(|kind| Some(*kind) == self.provider_filter)
+            .map_or(0, |index| index + 1);
+        self.provider_filter = providers.get(next).copied();
+        self.selected = None;
     }
 }

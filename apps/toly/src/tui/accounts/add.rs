@@ -2,6 +2,8 @@
 //! provider and pressing `enter` is enough.
 
 use crate::ops::account::NewAccount;
+use crate::tui::accounts::AccountsEffect;
+use crate::tui::accounts::AccountsState;
 use crossterm::event::KeyCode;
 use toly_core::{
     AccountId, AccountLabel, CoreError, DEFAULT_ACCOUNT_PRIORITY, Priority, ProviderKind,
@@ -343,5 +345,57 @@ impl AddForm {
             },
             log_in: self.log_in,
         })
+    }
+}
+
+impl AccountsState {
+    /// Opens the form that adds an account.
+    pub(in crate::tui) fn start_add(&mut self) -> AccountsEffect {
+        self.detail = None;
+        self.notice = None;
+        let form = AddForm::default();
+        let provider = form.provider;
+        self.add = Some(form);
+        AccountsEffect::PreviewAdd(provider, None)
+    }
+
+    /// A key given to the open add form, which every key is while it is open.
+    pub(in crate::tui::accounts) fn handle_add_key(&mut self, code: KeyCode) -> AccountsEffect {
+        let Some(form) = &mut self.add else {
+            return AccountsEffect::None;
+        };
+        let filled = form.handle_key(code);
+        if filled != Filled::Open {
+            self.notice = None;
+        }
+        match filled {
+            Filled::Open => AccountsEffect::None,
+            // A name that cannot be used previews as no name.
+            Filled::Renamed => {
+                AccountsEffect::PreviewAdd(form.provider, form.typed_id().unwrap_or_default())
+            }
+            Filled::Refused(why) => {
+                self.notice = Some(why);
+                AccountsEffect::None
+            }
+            Filled::Cancelled => {
+                self.add = None;
+                AccountsEffect::None
+            }
+            Filled::Submitted(addition) => AccountsEffect::Add(addition),
+        }
+    }
+
+    /// Adds what the host knows to the open add form.
+    pub(in crate::tui) fn set_add_preview(&mut self, preview: AddPreview) {
+        if let Some(form) = &mut self.add {
+            form.preview = Some(preview);
+        }
+    }
+
+    /// Closes the add form and shows the account it added.
+    pub(in crate::tui) fn added(&mut self, account: AccountId) {
+        self.add = None;
+        self.open_detail(account);
     }
 }

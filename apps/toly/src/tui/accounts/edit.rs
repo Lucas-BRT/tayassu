@@ -1,5 +1,7 @@
 //! Editing the label and priority of the account in detail.
 
+use crate::tui::accounts::AccountsEffect;
+use crate::tui::accounts::AccountsState;
 use crossterm::event::KeyCode;
 use toly_core::{AccountConfig, AccountId, AccountLabel, Priority};
 
@@ -104,5 +106,31 @@ impl EditForm {
             return Edited::Cancelled;
         }
         Edited::Saved(change)
+    }
+}
+
+impl AccountsState {
+    pub(in crate::tui::accounts) fn start_edit(&mut self, account: &AccountConfig) {
+        self.notice = None;
+        self.edit = Some(EditForm::new(account));
+    }
+
+    /// A key typed into the open form, which every key is while it is open.
+    pub(in crate::tui::accounts) fn handle_edit_key(&mut self, code: KeyCode) -> AccountsEffect {
+        let Some(form) = &mut self.edit else {
+            return AccountsEffect::None;
+        };
+        let effect = match form.handle_key(code) {
+            Edited::Open => return AccountsEffect::None,
+            Edited::Refused(why) => {
+                self.notice = Some(why.to_owned());
+                return AccountsEffect::None;
+            }
+            Edited::Cancelled => AccountsEffect::None,
+            Edited::Saved(change) => AccountsEffect::Edit(change),
+        };
+        self.edit = None;
+        self.notice = None;
+        effect
     }
 }

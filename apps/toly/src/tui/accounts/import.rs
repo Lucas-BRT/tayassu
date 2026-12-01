@@ -2,6 +2,8 @@
 
 use super::view::AccountsFrame;
 use crate::ops::import::{ImportCandidate, ImportSource};
+use crate::tui::accounts::AccountsEffect;
+use crate::tui::accounts::AccountsState;
 use crate::tui::theme::Theme;
 use crossterm::event::KeyCode;
 use ratatui::Frame;
@@ -185,4 +187,47 @@ pub(in crate::tui) fn render_list(
         }
     }
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
+}
+
+impl AccountsState {
+    /// Opens the checklist of logins to import.
+    pub(in crate::tui) fn start_import(&mut self) -> AccountsEffect {
+        self.detail = None;
+        self.notice = None;
+        self.import = Some(ImportList::default());
+        AccountsEffect::ReadImport
+    }
+
+    /// A key given to the open checklist, which every key is while it is open.
+    pub(in crate::tui::accounts) fn handle_import_key(&mut self, code: KeyCode) -> AccountsEffect {
+        let Some(list) = &mut self.import else {
+            return AccountsEffect::None;
+        };
+        match list.handle_key(code) {
+            Picked::Open => {
+                self.notice = None;
+                AccountsEffect::None
+            }
+            Picked::Refused(why) => {
+                self.notice = Some(why.to_owned());
+                AccountsEffect::None
+            }
+            Picked::Cancelled => {
+                self.import = None;
+                self.notice = None;
+                AccountsEffect::None
+            }
+            Picked::Import(providers) => {
+                self.import = None;
+                AccountsEffect::Import(providers)
+            }
+        }
+    }
+
+    /// Shows what was found in the open checklist.
+    pub(in crate::tui) fn set_import_candidates(&mut self, candidates: Vec<ImportCandidate>) {
+        if let Some(list) = &mut self.import {
+            list.found(candidates);
+        }
+    }
 }

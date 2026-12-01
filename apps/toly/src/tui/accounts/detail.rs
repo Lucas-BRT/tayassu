@@ -1,10 +1,13 @@
 //! One account: how it is set up, what it shares, its quota and what can be done.
 
+use super::QUOTA_PAGE_SIZE;
 use super::edit::{EditForm, Field};
 use super::remove::{Choice, FolderSize, RemoveForm};
 use super::view::AccountsFrame;
-use super::{DetailAction, QUOTA_PAGE_SIZE};
+use crate::tui::accounts::AccountsEffect;
+use crate::tui::accounts::AccountsState;
 use crate::tui::quota::{model_scopes, quota_view_lines, span};
+use crossterm::event::KeyCode;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::text::Line;
@@ -359,5 +362,83 @@ impl AccountsFrame<'_> {
         self.render_quota(frame, quota_title, quota, account);
         frame.render_widget(Paragraph::new(tail).wrap(Wrap { trim: false }), tail_area);
         frame.render_widget(Paragraph::new(self.menu_lines(account)), actions);
+    }
+}
+
+/// A line of the detail's menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::tui) enum DetailAction {
+    Run,
+    Login,
+    Toggle,
+    Edit,
+    Remove,
+}
+
+impl DetailAction {
+    pub(in crate::tui::accounts) const ALL: [Self; 5] = [
+        Self::Run,
+        Self::Login,
+        Self::Toggle,
+        Self::Edit,
+        Self::Remove,
+    ];
+
+    const fn label(self, enabled: bool) -> &'static str {
+        match self {
+            Self::Run => "Run on this account",
+            Self::Login => "Log in again",
+            Self::Toggle if enabled => "Disable",
+            Self::Toggle => "Enable",
+            Self::Edit => "Edit label and priority",
+            Self::Remove => "Remove...",
+        }
+    }
+}
+
+impl AccountsState {
+    pub(in crate::tui::accounts) fn toggle(account: &AccountConfig) -> AccountsEffect {
+        AccountsEffect::SetEnabled(account.id.clone(), !account.enabled)
+    }
+
+    pub(in crate::tui::accounts) fn activate(&mut self, account: &AccountConfig) -> AccountsEffect {
+        match DetailAction::ALL.get(self.action) {
+            Some(DetailAction::Run) if account.enabled => AccountsEffect::Run(account.id.clone()),
+            Some(DetailAction::Run) => {
+                self.notice = Some("Enable the account before running on it.".to_owned());
+                AccountsEffect::None
+            }
+            Some(DetailAction::Login) => AccountsEffect::Login(account.id.clone()),
+            Some(DetailAction::Toggle) => Self::toggle(account),
+            Some(DetailAction::Edit) => {
+                self.start_edit(account);
+                AccountsEffect::None
+            }
+            Some(DetailAction::Remove) => {
+                self.notice = None;
+                self.removal = Some(RemoveForm::new(account.id.clone()));
+                AccountsEffect::MeasureProfile(account.id.clone())
+            }
+            None => AccountsEffect::None,
+        }
+    }
+
+    /// The keys that only page and switch what the detail lists.
+    pub(in crate::tui::accounts) fn handle_detail_key(&mut self, code: KeyCode) {
+        match code {
+            KeyCode::PageDown => {
+                self.quota_page = (self.quota_page + 1).min(self.last_quota_page.get());
+            }
+            KeyCode::PageUp => self.quota_page = self.quota_page.saturating_sub(1),
+            KeyCode::Char('m') => {
+                self.show_models = !self.show_models;
+                self.quota_page = 0;
+            }
+            KeyCode::Char('g') => {
+                self.scope_index = self.scope_index.wrapping_add(1);
+                self.quota_page = 0;
+            }
+            _ => {}
+        }
     }
 }
