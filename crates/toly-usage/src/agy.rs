@@ -306,18 +306,13 @@ fn agy_limits_from_json(answer: &serde_json::Value) -> Result<Option<Vec<AgyLimi
 
 /// A remaining fraction as a percentage, rounded up so that a small remainder does not
 /// read as exhausted.
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "the validated percentage fits in u8"
-)]
 fn percent_of_fraction(value: &serde_json::Value) -> Result<RemainingPercent, UsageError> {
-    let fraction = value
+    value
         .as_f64()
-        .filter(|fraction| (0.0..=1.0).contains(fraction))
-        .ok_or_else(|| agy_parse_error("invalid remaining fraction"))?;
-    let percent = (fraction * f64::from(toly_core::MAX_REMAINING_PERCENT)).ceil() as u8;
-    RemainingPercent::try_from(percent).map_err(|_| agy_parse_error("invalid remaining fraction"))
+        .and_then(|fraction| {
+            RemainingPercent::rounded_up(fraction * f64::from(toly_core::MAX_REMAINING_PERCENT))
+        })
+        .ok_or_else(|| agy_parse_error("invalid remaining fraction"))
 }
 
 /// Expands short timezone offsets (`-03`, `+05`) into `+HHMM` / `-HHMM` for `chrono`.

@@ -37,7 +37,7 @@ pub fn parse_agy_statusline(input: &Value) -> Vec<QuotaWindow> {
             Some(QuotaWindow {
                 window_name: (*name).to_owned(),
                 bucket: bucket.parse::<ModelBucket>().ok()?,
-                remaining: Some(percent_left(left, left).ok()?),
+                remaining: Some(percent_left(left).ok()?),
                 resets_at: Some(resets_at),
             })
         })

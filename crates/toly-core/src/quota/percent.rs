@@ -27,6 +27,19 @@ impl RemainingPercent {
     pub const fn is_exhausted(self) -> bool {
         self.0 == MIN_REMAINING_PERCENT
     }
+
+    /// The percentage a provider reported with a fraction, rounded up so that a small
+    /// remainder does not read as exhausted. `None` outside `0..=100`.
+    #[must_use]
+    pub fn rounded_up(percent: f64) -> Option<Self> {
+        let allowed = f64::from(MIN_REMAINING_PERCENT)..=f64::from(MAX_REMAINING_PERCENT);
+        if !allowed.contains(&percent) {
+            return None;
+        }
+        (MIN_REMAINING_PERCENT..=MAX_REMAINING_PERCENT)
+            .find(|whole| f64::from(*whole) >= percent)
+            .map(Self)
+    }
 }
 
 impl TryFrom<u8> for RemainingPercent {
@@ -53,5 +66,29 @@ impl From<RemainingPercent> for u8 {
 impl fmt::Display for RemainingPercent {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}%", self.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_fraction_of_a_percent_is_rounded_up_within_the_range() {
+        for (reported, whole) in [
+            (0.0, Some(0)),
+            (0.01, Some(1)),
+            (42.0, Some(42)),
+            (42.5, Some(43)),
+            (99.1, Some(100)),
+            (100.0, Some(100)),
+            (-0.5, None),
+            (100.5, None),
+            (f64::NAN, None),
+            (f64::INFINITY, None),
+        ] {
+            let rounded = RemainingPercent::rounded_up(reported).map(RemainingPercent::value);
+            assert_eq!(rounded, whole, "{reported}");
+        }
     }
 }

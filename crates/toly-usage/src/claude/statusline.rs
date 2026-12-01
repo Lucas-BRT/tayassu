@@ -66,7 +66,7 @@ pub(crate) fn windows(answer: &Value) -> Result<Vec<QuotaWindow>, &'static str> 
         windows.push(QuotaWindow {
             window_name: label.to_owned(),
             bucket,
-            remaining: Some(percent_left(f64::from(MAX_REMAINING_PERCENT) - used, used)?),
+            remaining: Some(percent_left(f64::from(MAX_REMAINING_PERCENT) - used)?),
             resets_at,
         });
     }
@@ -129,7 +129,7 @@ pub fn parse_claude_statusline(input: &Value) -> Vec<QuotaWindow> {
             let meter = &limits[*key];
             let used = meter["used_percentage"].as_f64()?;
             let resets_at = chrono::DateTime::from_timestamp(meter["resets_at"].as_i64()?, 0)?;
-            let left = percent_left(f64::from(MAX_REMAINING_PERCENT) - used, used).ok()?;
+            let left = percent_left(f64::from(MAX_REMAINING_PERCENT) - used).ok()?;
             Some(QuotaWindow {
                 window_name: (*label).to_owned(),
                 bucket: ModelBucket::default_bucket(),

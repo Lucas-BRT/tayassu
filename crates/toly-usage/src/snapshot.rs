@@ -76,7 +76,7 @@ fn append_codex_windows(
         let used = meter["usedPercent"]
             .as_f64()
             .ok_or("invalid Codex usedPercent")?;
-        let remaining = percent_left(f64::from(MAX_REMAINING_PERCENT) - used, used)?;
+        let remaining = percent_left(f64::from(MAX_REMAINING_PERCENT) - used)?;
         let resets_at = match &meter["resetsAt"] {
             Value::Null => None,
             value => Some(
@@ -142,27 +142,16 @@ fn copilot_windows(snapshot: &Value) -> Result<Vec<QuotaWindow>, &'static str> {
         windows.push(QuotaWindow {
             window_name: name.replace('_', "-"),
             bucket: ModelBucket::default_bucket(),
-            remaining: Some(percent_left(percent, percent)?),
+            remaining: Some(percent_left(percent)?),
             resets_at,
         });
     }
     Ok(windows)
 }
 
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "the validated remainder fits in u8"
-)]
-pub(crate) fn percent_left(
-    remaining: f64,
-    reported: f64,
-) -> Result<RemainingPercent, &'static str> {
-    if !(0.0..=f64::from(MAX_REMAINING_PERCENT)).contains(&reported) {
-        return Err("percentage outside 0..=100");
-    }
-    // Keep a fractional nonzero remainder distinct from exhaustion.
-    RemainingPercent::try_from(remaining.ceil() as u8).map_err(|_| "invalid remaining percentage")
+/// What is left of a window, from a percentage a provider reported or its complement.
+pub(crate) fn percent_left(remaining: f64) -> Result<RemainingPercent, &'static str> {
+    RemainingPercent::rounded_up(remaining).ok_or("percentage outside 0..=100")
 }
 
 #[cfg(test)]
