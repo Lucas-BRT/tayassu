@@ -658,6 +658,42 @@ fn an_interrupted_login_counts_only_for_agy_and_only_when_a_probe_confirms_it() 
 
 #[cfg(unix)]
 #[test]
+fn the_project_file_of_the_former_name_applies_until_there_is_a_new_one() {
+    let env = TestEnv::new();
+    for (id, priority) in [("claude-preferred", "90"), ("claude-first", "1")] {
+        env.run_ok(&["add", "claude", id, "--no-login", "--priority", priority]);
+    }
+    let project = env.dir.path().join("project");
+    fs::create_dir_all(&project).expect("project");
+    let former = project.join(".tayassu.toml");
+    let current = project.join(".toly.toml");
+    let preference = "[preferred_accounts]\nclaude = \"claude-preferred\"\n";
+    fs::write(&former, preference).expect("former file");
+    let chosen = || {
+        let output = env.run_cli_in(&project, &["where", "claude"]);
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).expect("utf8")
+    };
+
+    assert!(
+        chosen().contains("account: claude-preferred"),
+        "{}",
+        chosen()
+    );
+
+    // A change goes to the new name and keeps what the former file said.
+    let used = env.run_cli_in(&project, &["use", "--policy", "priority"]);
+    assert!(used.status.success(), "{used:?}");
+    let written = fs::read_to_string(&current).expect("new file");
+    assert!(written.contains("claude-preferred"), "{written}");
+    assert!(written.contains("priority"), "{written}");
+    assert_eq!(fs::read_to_string(&former).expect("former"), preference);
+
+    fs::write(&current, "").expect("empty new file");
+    assert!(chosen().contains("account: claude-first"), "{}", chosen());
+}
+
+#[test]
 fn opencode_without_an_account_runs_with_the_host_configuration() {
     /// Exit status of the fake host `opencode`.
     const HOST_EXIT_CODE: i32 = 5;

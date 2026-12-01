@@ -121,7 +121,9 @@ there is no command that edits it.
 
 ## .toly.toml
 
-[Per-project overrides](advanced.md#per-project-settings).
+[Per-project overrides](advanced.md#per-project-settings). **Unreleased:** a
+`.tayassu.toml`, the former name, is still read in a directory that has no
+`.toly.toml`.
 
 | Key | Meaning |
 | --- | --- |

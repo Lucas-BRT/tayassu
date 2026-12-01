@@ -61,4 +61,4 @@ cargo run --locked --release -p toly-mascot-preview
 
 ## Former name
 
-The application was `tayassu`. The old name may appear only where existing installations are handled: `apps/toly/src/legacy.rs` and `apps/toly/src/legacy/`, the profile manifest, backup and data root names in `toly-providers`, `LEGACY_APP_DIR_NAME`, the installer notice and its test, the migration tests and documentation about migrating or about tayassu releases.
+The application was `tayassu`. The old name may appear only where existing installations are handled: `apps/toly/src/legacy.rs` and `apps/toly/src/legacy/`, the profile manifest, backup and data root names in `toly-providers`, `LEGACY_APP_DIR_NAME`, the former project file name in `toly-store`, the installer notice and its test, the migration tests and documentation about migrating or about tayassu releases.

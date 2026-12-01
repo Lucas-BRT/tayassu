@@ -81,6 +81,10 @@ impl Execute for Migrate {
             out,
             "Migration complete. The old tayassu binary, if still installed, can be deleted."
         )?;
+        writeln!(
+            out,
+            "Project files named .tayassu.toml are still read; rename them to .toly.toml."
+        )?;
         Ok(())
     }
 }

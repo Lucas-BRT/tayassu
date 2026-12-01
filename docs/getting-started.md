@@ -99,6 +99,10 @@ toly migrate
   if the old one was. Shell hooks are renamed in place.
 - Until you migrate, every other `toly` command stops and says so.
 - Variables are now `TOLY_*`. Update any that you set yourself.
+- Project files are not moved, because toly cannot know where your projects are.
+  A `.tayassu.toml` is still read in a directory that has no `.toly.toml`, so
+  rename each one when you can. When toly changes such a project, it writes a
+  `.toly.toml` with the old content and your change, and leaves the old file.
 - Delete the old `tayassu` binary afterwards. Running it against the migrated
   data can drop settings that it does not know.
 
