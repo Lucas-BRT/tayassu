@@ -154,6 +154,54 @@ impl RunObserver for Recorder {
     }
 }
 
+#[test]
+fn a_limit_message_of_an_agent_that_succeeded_changes_nothing() {
+    let mut host = Host::with_accounts(
+        &["work", "spare"],
+        "echo 'Error 429: usage limit reached, try again in 45 minutes' >&2",
+    );
+    let mut seen = Recorder::default();
+
+    assert_eq!(host.follow(&automatic(), &mut seen), AgentExit::SUCCESS);
+
+    assert_eq!(seen.events, ["launch work"]);
+    let state = RuntimeState::load(&host.app.paths.state_file).expect("load state");
+    let cooling = state
+        .status_for(&account_id("work"))
+        .map_or(0, |status| status.cooldowns.len());
+    assert_eq!(cooling, 0);
+}
+
+#[test]
+fn a_run_without_a_usable_account_fails_before_anything_is_launched() {
+    let mut host = Host::new("exit 0");
+    cool_codex_down(&mut host);
+    let mut seen = Recorder::default();
+
+    let refused = host.app.run_agent(&automatic(), &mut seen, &mut Vec::new());
+
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(seen.events, Vec::<String>::new());
+    assert!(!host.dir.path().join("profiles/codex/work").exists());
+}
+
+#[test]
+fn paid_usage_refused_after_a_limit_keeps_the_status_of_the_first_agent() {
+    let mut host = Host::with_accounts(&["work", "spare"], &limited_on("*/work*"));
+    use_up(&mut host, "spare");
+    let mut seen = Recorder::default();
+
+    let exit = host.follow(&automatic(), &mut seen);
+
+    assert_eq!(exit, AgentExit::from_code(AGENT_FAILURE_CODE));
+    assert_eq!(
+        seen.events,
+        ["launch work", "limit work", "ask spare", "pay spare"]
+    );
+    assert!(!host.dir.path().join("profiles/codex/spare").exists());
+    assert_eq!(host.recorded_sessions(), 0);
+}
+
 /// A fake agent that hits a rate limit on the accounts matched by `limited`.
 fn limited_on(limited: &str) -> String {
     format!(
