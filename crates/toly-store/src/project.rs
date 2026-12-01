@@ -10,6 +10,10 @@ use toly_core::{AccountId, ProviderKind, SelectionPolicy};
 /// Per-repository policy filename discovered upward from the working directory.
 pub const PROJECT_CONFIG_FILE_NAME: &str = ".toly.toml";
 
+/// The name the project file had while toly was tayassu. It is read where a directory
+/// has no [`PROJECT_CONFIG_FILE_NAME`]: `toly migrate` cannot find every project.
+const LEGACY_PROJECT_CONFIG_FILE_NAME: &str = ".tayassu.toml";
+
 /// Git repository marker stopping upward `.toly.toml` discovery at repository boundaries.
 const GIT_MARKER_NAME: &str = ".git";
 
@@ -36,8 +40,10 @@ impl Persistable for ProjectConfig {
 }
 
 impl ProjectConfig {
-    /// Walks upward from `start_dir` looking for `.toly.toml` within trusted directories
-    /// owned by the current user, stopping at `.git`, `$HOME`, or untrusted parent directories.
+    /// Walks upward from `start_dir` looking for `.toly.toml`, or the file of the former
+    /// name where there is none, within trusted directories owned by the current user,
+    /// stopping at `.git`, `$HOME`, or untrusted parent directories. The path returned
+    /// says which file was read.
     ///
     /// # Errors
     ///
@@ -49,7 +55,11 @@ impl ProjectConfig {
             if !is_trusted_path(dir, current_uid) {
                 break;
             }
-            let candidate = dir.join(PROJECT_CONFIG_FILE_NAME);
+            let mut candidate = dir.join(PROJECT_CONFIG_FILE_NAME);
+            // A file under the present name decides, even one that is not trusted.
+            if candidate.symlink_metadata().is_err() {
+                candidate = dir.join(LEGACY_PROJECT_CONFIG_FILE_NAME);
+            }
             if candidate.is_file() && is_trusted_path(&candidate, current_uid) {
                 let raw = fs::read_to_string(&candidate).map_err(|source| StoreError::Io {
                     path: candidate.clone(),

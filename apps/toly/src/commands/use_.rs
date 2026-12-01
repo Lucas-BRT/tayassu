@@ -89,8 +89,9 @@ pub(crate) fn update_project(
     change: impl FnOnce(&mut ProjectConfig) -> Result<()>,
 ) -> Result<PathBuf> {
     let found = ProjectConfig::discover(cwd).context("failed to load .toly.toml")?;
-    let (path, mut project) = if let Some(found) = found {
-        found
+    let (path, mut project) = if let Some((read, project)) = found {
+        // A file of the former name is left as it is, and replaced by a new one.
+        (read.with_file_name(PROJECT_CONFIG_FILE_NAME), project)
     } else {
         let path = cwd.join(PROJECT_CONFIG_FILE_NAME);
         if path.symlink_metadata().is_ok() {
