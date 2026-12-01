@@ -222,6 +222,31 @@ fn router_selects_idle_account_on_priority_tie_and_supports_fallback_chain() {
 }
 
 #[test]
+fn an_agy_family_whose_reset_passed_is_routed_while_the_other_is_spent() {
+    let now = Utc::now();
+    let spent = |bucket: &str, resets_at| QuotaWindow {
+        window_name: "weekly".to_owned(),
+        bucket: bucket.parse().expect("bucket"),
+        remaining: Some(RemainingPercent::try_from(MIN_REMAINING_PERCENT).expect("pct")),
+        resets_at: Some(resets_at),
+    };
+    let mut st = AccountStatus::empty("agy-a".parse().expect("id"));
+    st.windows = vec![
+        spent("gemini", now - TimeDelta::hours(TEST_COOLDOWN_HOURS)),
+        spent("claude", now + TimeDelta::hours(TEST_COOLDOWN_HOURS)),
+    ];
+
+    let resolved = AccountRouter::new(SelectionPolicy::MostQuota).resolve_bucket(
+        ProviderKind::Agy,
+        Some(&st),
+        &ModelBucket::default_bucket(),
+        now,
+    );
+
+    assert_eq!(resolved.as_ref().map(ModelBucket::as_str), Some("gemini"));
+}
+
+#[test]
 fn claude_require_quota_routes_default_or_measured_family() {
     let now = Utc::now();
     let claude = AccountConfig::new(
