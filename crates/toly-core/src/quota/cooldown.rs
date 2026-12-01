@@ -1,0 +1,44 @@
+//! Time during which an account is not used.
+
+use crate::account::ModelBucket;
+use chrono::{DateTime, TimeDelta, Utc};
+use serde::{Deserialize, Serialize};
+
+/// Default fallback cooldown duration (5 hours) when a CLI omits an explicit reset timestamp.
+pub const DEFAULT_FALLBACK_COOLDOWN_SECS: i64 = 5 * 60 * 60;
+
+/// Reason prefix marking cooldowns inferred from CLI output rather than reported by a provider.
+pub const PASSIVE_COOLDOWN_REASON_PREFIX: &str = "detected-rate-limit";
+
+/// Reason prefix for cooldowns derived from AGY quota probes.
+pub const AGY_PROBE_COOLDOWN_REASON_PREFIX: &str = "agy-probe:";
+
+/// Active or historical cooldown recorded for an `(account, bucket)` pair.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CooldownEntry {
+    /// Model bucket affected by the cooldown.
+    pub bucket: ModelBucket,
+    /// Instant when the cooldown expires.
+    pub resets_at: DateTime<Utc>,
+    /// Source or reason for the cooldown (e.g. `manual`, `probe`, `stderr-429`).
+    pub reason: String,
+}
+
+impl CooldownEntry {
+    /// Returns `true` if the cooldown is still active at `now`.
+    #[must_use]
+    pub fn is_active(&self, now: DateTime<Utc>) -> bool {
+        self.resets_at > now
+    }
+
+    /// Returns the remaining duration until reset, or `None` if already expired.
+    #[must_use]
+    pub fn remaining(&self, now: DateTime<Utc>) -> Option<TimeDelta> {
+        let delta = self.resets_at.signed_duration_since(now);
+        if delta > TimeDelta::zero() {
+            Some(delta)
+        } else {
+            None
+        }
+    }
+}

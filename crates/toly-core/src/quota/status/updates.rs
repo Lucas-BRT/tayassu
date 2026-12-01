@@ -1,0 +1,216 @@
+//! How new facts change what is recorded.
+
+use crate::account::ModelBucket;
+use crate::quota::cooldown::{
+    AGY_PROBE_COOLDOWN_REASON_PREFIX, CooldownEntry, PASSIVE_COOLDOWN_REASON_PREFIX,
+};
+use crate::quota::failure::ProbeFailure;
+use crate::quota::status::{AccountStatus, bucket_covers};
+use crate::quota::window::QuotaWindow;
+use chrono::{DateTime, Utc};
+
+impl AccountStatus {
+    /// Records a failed probe.
+    pub fn set_probe_failure(&mut self, failure: ProbeFailure) {
+        self.last_probe_error = Some(failure);
+    }
+
+    /// Clears any recorded probe failure after a successful probe.
+    pub fn clear_probe_failure(&mut self) {
+        self.last_probe_error = None;
+    }
+
+    /// Replaces or inserts a cooldown entry for its model bucket.
+    pub fn set_cooldown(&mut self, entry: CooldownEntry) {
+        self.cooldowns
+            .retain(|existing| existing.bucket != entry.bucket);
+        self.cooldowns.push(entry);
+    }
+
+    /// Copies from `other` the rate limits detected by agent runs, keeping the later reset.
+    pub fn adopt_passive_cooldowns(&mut self, other: &Self) {
+        for entry in &other.cooldowns {
+            let is_news = entry.reason.starts_with(PASSIVE_COOLDOWN_REASON_PREFIX)
+                && !self.cooldowns.iter().any(|known| {
+                    known.bucket == entry.bucket && known.resets_at >= entry.resets_at
+                });
+            if is_news {
+                self.set_cooldown(entry.clone());
+            }
+        }
+    }
+
+    /// Removes any recorded cooldown for `bucket`. Returns `true` if an entry was removed.
+    pub fn clear_cooldown(&mut self, bucket: &ModelBucket) -> bool {
+        let before = self.cooldowns.len();
+        self.cooldowns.retain(|entry| &entry.bucket != bucket);
+        self.cooldowns.len() < before
+    }
+
+    /// Reconciles probe-derived cooldowns with a new successful provider snapshot.
+    pub fn refresh_probe_windows(
+        &mut self,
+        windows: Vec<QuotaWindow>,
+        cooldowns: Vec<CooldownEntry>,
+        now: DateTime<Utc>,
+    ) {
+        self.windows = windows;
+        self.prune_expired(now);
+        self.cooldowns
+            .retain(|entry| !entry.reason.starts_with(AGY_PROBE_COOLDOWN_REASON_PREFIX));
+        self.clear_contradicted_passive_cooldowns();
+        for cooldown in cooldowns {
+            match self
+                .cooldowns
+                .iter_mut()
+                .find(|entry| entry.bucket == cooldown.bucket)
+            {
+                None => self.cooldowns.push(cooldown),
+                Some(entry)
+                    if entry.reason.starts_with(AGY_PROBE_COOLDOWN_REASON_PREFIX)
+                        && entry.resets_at < cooldown.resets_at =>
+                {
+                    *entry = cooldown;
+                }
+                Some(_) => {}
+            }
+        }
+    }
+
+    /// Takes in readings that carry no time of their own and so may be old.
+    ///
+    /// A reading is used only if it moved forward from the recorded window: the recorded
+    /// one has reset, the reading resets later, or it has less left before the same
+    /// reset. Other windows are kept. The probe time moves only when nothing recorded
+    /// was left unread, so that those windows are still probed. Returns whether anything
+    /// changed.
+    pub fn advance_windows(&mut self, readings: Vec<QuotaWindow>, now: DateTime<Utc>) -> bool {
+        let covers_all = self.windows.iter().all(|window| {
+            readings
+                .iter()
+                .any(|reading| reading.is_same_window(window))
+        });
+        let mut advanced = false;
+        for reading in readings {
+            if reading.has_reset_at(now) {
+                continue;
+            }
+            match self
+                .windows
+                .iter_mut()
+                .find(|window| reading.is_same_window(window))
+            {
+                None => self.windows.push(reading),
+                Some(window) if reading.is_after(window, now) => *window = reading,
+                Some(_) => continue,
+            }
+            advanced = true;
+        }
+        if advanced {
+            if covers_all {
+                self.last_probed_at = Some(now);
+                // Only a signed-in session reports new usage.
+                self.clear_probe_failure();
+            }
+            self.clear_contradicted_passive_cooldowns();
+        }
+        advanced
+    }
+
+    /// Removes passively detected cooldowns contradicted by fresh windows that still show quota.
+    pub fn clear_contradicted_passive_cooldowns(&mut self) {
+        let windows = &self.windows;
+        let model_buckets = &self.model_buckets;
+        self.cooldowns.retain(|entry| {
+            if !entry.reason.starts_with(PASSIVE_COOLDOWN_REASON_PREFIX) {
+                return true;
+            }
+            let covering = windows
+                .iter()
+                .filter(|window| bucket_covers(model_buckets, &window.bucket, &entry.bucket))
+                .filter_map(|window| window.remaining);
+            // Keep the cooldown unless every covering window reports quota left.
+            let mut seen = false;
+            for remaining in covering {
+                seen = true;
+                if remaining.is_exhausted() {
+                    return true;
+                }
+            }
+            !seen
+        });
+    }
+
+    /// Drops cooldown entries that have already expired at `now`.
+    pub fn prune_expired(&mut self, now: DateTime<Utc>) {
+        self.cooldowns.retain(|entry| entry.is_active(now));
+    }
+}
+
+#[cfg(test)]
+mod advance_tests {
+    use super::*;
+    use crate::RemainingPercent;
+    use chrono::TimeDelta;
+
+    fn now() -> DateTime<Utc> {
+        DateTime::from_timestamp(1_800_000_000, 0).expect("time")
+    }
+
+    fn window(name: &str, left: u8, resets_in: Option<i64>) -> QuotaWindow {
+        QuotaWindow {
+            window_name: name.to_owned(),
+            bucket: ModelBucket::default_bucket(),
+            remaining: Some(RemainingPercent::try_from(left).expect("percent")),
+            resets_at: resets_in.map(|seconds| now() + TimeDelta::seconds(seconds)),
+        }
+    }
+
+    fn recorded(windows: Vec<QuotaWindow>) -> AccountStatus {
+        let mut status = AccountStatus::empty("work".parse().expect("id"));
+        status.windows = windows;
+        status
+    }
+
+    #[test]
+    fn an_undated_reading_is_used_only_when_it_moved_forward() {
+        let mut status = recorded(vec![
+            window("session", 50, Some(3600)),
+            window("opus", 70, Some(9000)),
+        ]);
+        let before = status.clone();
+
+        // The same, more left, an earlier window and one already reset: all may be old.
+        for stale in [
+            window("session", 50, Some(3600)),
+            window("session", 60, Some(3630)),
+            window("session", 10, Some(600)),
+            window("session", 10, Some(-1)),
+        ] {
+            assert!(!status.advance_windows(vec![stale], now()));
+        }
+        assert_eq!(status, before);
+
+        let used = window("session", 40, Some(3570));
+        assert!(status.advance_windows(vec![used.clone()], now()));
+        assert_eq!(status.windows[0], used);
+        assert!(status.advance_windows(vec![window("session", 100, Some(21_600))], now()));
+        assert_eq!(status.windows[1], window("opus", 70, Some(9000)));
+        // `opus` was not read, so the account is still due for a probe.
+        assert_eq!(status.last_probed_at, None);
+    }
+
+    #[test]
+    fn a_reading_of_every_recorded_window_counts_as_a_probe() {
+        let mut status = recorded(vec![window("session", 5, Some(-1))]);
+        status.set_probe_failure(ProbeFailure::other("offline"));
+
+        assert!(status.advance_windows(vec![window("session", 100, Some(3600))], now()));
+
+        assert_eq!(status.last_probed_at, Some(now()));
+        assert_eq!(status.last_probe_error, None);
+        status.windows = vec![window("session", 30, None)];
+        assert!(!status.advance_windows(vec![window("session", 30, Some(60))], now()));
+        assert!(status.advance_windows(vec![window("session", 29, Some(60))], now()));
+    }
+}
