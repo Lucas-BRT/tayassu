@@ -317,6 +317,9 @@ runs toly, for that session only. No file of yours is changed.
   it moved forward: the limit reset since, or more of it is used. The periodic
   probe stays, and is delayed only when the reading covers every limit recorded
   for the account.
+- A reading removes a [detected cooldown](advanced.md#failover-after-a-rate-limit) only
+  when it includes every window the cooldown is judged by and at least one of
+  them moved forward.
 - Claude Code runs a status line only in trusted folders and in interactive
   sessions, and not at all with `disableAllHooks`. Sessions started without
   `toly run` report nothing.

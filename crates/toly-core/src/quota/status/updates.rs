@@ -1,9 +1,7 @@
 //! How new facts change what is recorded.
 
 use crate::account::ModelBucket;
-use crate::quota::cooldown::{
-    AGY_PROBE_COOLDOWN_REASON_PREFIX, CooldownEntry, PASSIVE_COOLDOWN_REASON_PREFIX,
-};
+use crate::quota::cooldown::{AGY_PROBE_COOLDOWN_REASON_PREFIX, CooldownEntry};
 use crate::quota::failure::ProbeFailure;
 use crate::quota::status::{AGY_MODEL_FAMILIES, AccountStatus, bucket_covers};
 use crate::quota::window::QuotaWindow;
@@ -62,7 +60,8 @@ impl AccountStatus {
         self.prune_expired(now);
         self.cooldowns
             .retain(|entry| !entry.reason.starts_with(AGY_PROBE_COOLDOWN_REASON_PREFIX));
-        self.clear_contradicted_passive_cooldowns();
+        // A probe reads every window anew.
+        self.clear_contradicted_passive_cooldowns(|_| true);
         for cooldown in cooldowns {
             match self
                 .cooldowns
@@ -94,31 +93,42 @@ impl AccountStatus {
                 .iter()
                 .any(|reading| reading.is_same_window(window))
         });
-        let mut advanced = false;
+        let mut read = Vec::new();
+        let mut advanced = Vec::new();
         for reading in readings {
             if reading.has_reset_at(now) {
                 continue;
             }
+            read.push(reading.clone());
             match self
                 .windows
                 .iter_mut()
                 .find(|window| reading.is_same_window(window))
             {
-                None => self.windows.push(reading),
-                Some(window) if reading.is_after(window, now) => *window = reading,
+                None => self.windows.push(reading.clone()),
+                Some(window) if reading.is_after(window, now) => *window = reading.clone(),
                 Some(_) => continue,
             }
-            advanced = true;
+            advanced.push(reading);
         }
-        if advanced {
-            if covers_all {
-                self.last_probed_at = Some(now);
-                // Only a signed-in session reports new usage.
-                self.clear_probe_failure();
-            }
-            self.clear_contradicted_passive_cooldowns();
+        if advanced.is_empty() {
+            return false;
         }
-        advanced
+        if covers_all {
+            self.last_probed_at = Some(now);
+            // Only a signed-in session reports new usage.
+            self.clear_probe_failure();
+        }
+        // A window left out of these readings may be older than the limit it would
+        // lift, and so may all of them unless one of them moved forward.
+        let among = |windows: &[QuotaWindow], wanted: &QuotaWindow| {
+            windows.iter().any(|window| wanted.is_same_window(window))
+        };
+        self.clear_contradicted_passive_cooldowns(|judged| {
+            judged.iter().all(|window| among(&read, window))
+                && judged.iter().any(|window| among(&advanced, window))
+        });
+        true
     }
 
     /// Removes passively detected cooldowns contradicted by fresh windows that still show quota.
@@ -127,37 +137,44 @@ impl AccountStatus {
     /// on. That one is contradicted once any model family has quota in all its windows,
     /// as the account is only exhausted when every family is. A family that is spent
     /// stays held by its own windows.
-    pub fn clear_contradicted_passive_cooldowns(&mut self) {
-        let windows = &self.windows;
-        let model_buckets = &self.model_buckets;
+    ///
+    /// `settles` says whether the windows a cooldown is judged by are recent enough to
+    /// lift it.
+    fn clear_contradicted_passive_cooldowns(&mut self, settles: impl Fn(&[&QuotaWindow]) -> bool) {
+        let measured: Vec<&QuotaWindow> = self
+            .windows
+            .iter()
+            .filter(|window| window.remaining.is_some())
+            .collect();
+        let all_left = |judged: &[&QuotaWindow]| {
+            !judged.is_empty()
+                && judged
+                    .iter()
+                    .all(|window| window.remaining.is_some_and(|left| !left.is_exhausted()))
+                && settles(judged)
+        };
         let agy_has_quota = AGY_MODEL_FAMILIES.into_iter().any(|family| {
-            let mut readings = windows
+            let of_family: Vec<_> = measured
                 .iter()
+                .copied()
                 .filter(|window| window.bucket.as_str() == family)
-                .filter_map(|window| window.remaining)
-                .peekable();
-            readings.peek().is_some() && readings.all(|remaining| !remaining.is_exhausted())
+                .collect();
+            all_left(&of_family)
         });
+        let model_buckets = &self.model_buckets;
         self.cooldowns.retain(|entry| {
-            if !entry.reason.starts_with(PASSIVE_COOLDOWN_REASON_PREFIX) {
+            if !entry.is_detected() {
                 return true;
             }
             if agy_has_quota && entry.is_on_agy_default_model() {
                 return false;
             }
-            let covering = windows
+            let covering: Vec<_> = measured
                 .iter()
+                .copied()
                 .filter(|window| bucket_covers(model_buckets, &window.bucket, &entry.bucket))
-                .filter_map(|window| window.remaining);
-            // Keep the cooldown unless every covering window reports quota left.
-            let mut seen = false;
-            for remaining in covering {
-                seen = true;
-                if remaining.is_exhausted() {
-                    return true;
-                }
-            }
-            !seen
+                .collect();
+            !all_left(&covering)
         });
     }
 

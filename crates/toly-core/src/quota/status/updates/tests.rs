@@ -84,12 +84,46 @@ fn an_agy_limit_on_the_default_model_clears_when_one_family_has_quota() {
 
 /// Hours of a hold that outlasts any limit of these tests.
 const LONG_HOLD_HOURS: i64 = 100;
+/// How much the later of two readings of a window has less left.
+const USED_SINCE_PCT: u8 = 1;
+
+/// A reading of `bucket` that can be ordered against a later one by what is left.
+fn dated(bucket: &str, remaining: u8) -> QuotaWindow {
+    QuotaWindow {
+        resets_at: Some(Utc::now() + TimeDelta::days(3)),
+        ..weekly(bucket, remaining)
+    }
+}
+
 fn held(bucket: &str, hours: i64, reason: &str) -> CooldownEntry {
     CooldownEntry {
         bucket: bucket.parse().expect("bucket"),
         resets_at: Utc::now() + TimeDelta::hours(hours),
         reason: reason.to_owned(),
     }
+}
+
+#[test]
+fn a_partial_reading_only_clears_limits_on_what_it_read() {
+    let claude = dated("claude", HIGH_QUOTA_PCT);
+    let gemini = dated("gemini", HIGH_QUOTA_PCT);
+    let used = |window: &QuotaWindow| QuotaWindow {
+        remaining: Some(RemainingPercent::try_from(HIGH_QUOTA_PCT - USED_SINCE_PCT).expect("pct")),
+        ..window.clone()
+    };
+    let mut status = AccountStatus::empty("work".parse().expect("id"));
+    status.windows = vec![claude.clone(), gemini.clone()];
+    status.set_cooldown(held(
+        "claude",
+        TEST_COOLDOWN_HOURS,
+        "detected-rate-limit:agy",
+    ));
+
+    assert!(status.advance_windows(vec![used(&gemini)], Utc::now()));
+    assert_eq!(status.cooldowns.len(), 1, "claude was not read again");
+
+    assert!(status.advance_windows(vec![used(&claude)], Utc::now()));
+    assert_eq!(status.cooldowns, []);
 }
 
 #[test]
