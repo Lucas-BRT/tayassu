@@ -10,6 +10,91 @@ const HOME_LOGIN_CLI: &str = "#!/bin/sh\n\
 if [ -n \"$LOGIN_AS\" ]; then mkdir -p \"$HOME/.fakecli\" && echo \"$LOGIN_AS\" > \"$HOME/.fakecli/token\"\n\
 else cat \"$HOME/.fakecli/token\" 2>/dev/null || echo none; fi\n";
 
+#[cfg(unix)]
+#[test]
+fn import_leaves_a_login_saved_in_a_kept_profile_unless_told_to_replace_it() {
+    let env = TestEnv::new();
+    env.write_mock_script("claude", "#!/bin/sh\nexit 0\n");
+    let host = env.dir.path().join("home/.claude/.credentials.json");
+    fs::create_dir_all(host.parent().expect("parent")).expect("host dir");
+    fs::write(&host, "host-login").expect("host login");
+    let import = |extra: &[&str]| {
+        let path = format!("{}:/usr/bin:/bin", env.dir.path().display());
+        let output = env
+            .command()
+            .env("PATH", path)
+            .args(["import", "--provider", "claude"])
+            .args(extra)
+            .output()
+            .expect("spawn toly");
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).expect("utf8")
+    };
+    let saved = env
+        .dir
+        .path()
+        .join("data/toly/profiles/claude/claude-host/.credentials.json");
+    let login = || fs::read_to_string(&saved).expect("saved login");
+
+    import(&[]);
+    fs::write(&saved, "profile-login").expect("own login");
+    // A registered account is only copied over when asked to refresh it.
+    import(&[]);
+    assert_eq!(login(), "profile-login");
+    env.run_ok(&["rm", "claude-host"]);
+
+    for extra in [&[][..], &["--dry-run"], &["--refresh"], &["--move-auth"]] {
+        let printed = import(extra);
+        assert!(
+            printed.contains("Skipping 'claude-host'") && printed.contains("--replace-login"),
+            "{extra:?}: {printed}"
+        );
+        assert_eq!(login(), "profile-login", "{extra:?}");
+        assert_eq!(fs::read_to_string(&host).expect("host"), "host-login");
+    }
+    assert!(!env.run_ok(&["ls"]).contains("claude-host"));
+
+    import(&["--replace-login"]);
+    assert_eq!(login(), "host-login");
+    env.run_ok(&["rm", "claude-host"]);
+    import(&["--replace-login"]);
+    assert!(env.run_ok(&["ls"]).contains("claude-host"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_registered_account_is_refreshed_over_its_saved_login() {
+    let env = TestEnv::new();
+    env.write_mock_script("claude", "#!/bin/sh\nexit 0\n");
+    let host = env.dir.path().join("home/.claude/.credentials.json");
+    fs::create_dir_all(host.parent().expect("parent")).expect("host dir");
+    fs::write(&host, "host-login").expect("host login");
+    let path = format!("{}:/usr/bin:/bin", env.dir.path().display());
+    let import = |extra: &[&str]| {
+        let output = env
+            .command()
+            .env("PATH", &path)
+            .args(["import", "--provider", "claude"])
+            .args(extra)
+            .output()
+            .expect("spawn toly");
+        assert!(output.status.success(), "{output:?}");
+    };
+    import(&[]);
+    fs::write(&host, "newer-host-login").expect("newer");
+
+    import(&["--refresh"]);
+
+    let saved = env
+        .dir
+        .path()
+        .join("data/toly/profiles/claude/claude-host/.credentials.json");
+    assert_eq!(
+        fs::read_to_string(saved).expect("saved"),
+        "newer-host-login"
+    );
+}
+
 #[test]
 fn account_lifecycle_and_aligned_status_table() {
     let env = TestEnv::new();
