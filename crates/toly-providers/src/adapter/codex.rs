@@ -1,5 +1,7 @@
 //! Codex CLI.
 
+mod dialect;
+
 use crate::adapter::ProviderAdapter;
 use crate::adapter::spec::{AllowlistSpec, HostMigrationSpec, ProviderSpec};
 use crate::isolation::ProfileEnvironment;
@@ -101,7 +103,7 @@ pub struct CodexAdapter;
 
 impl Provider for CodexAdapter {
     fn arg_dialect(&self) -> Option<&'static dyn ArgDialect> {
-        Some(&crate::translation::CODEX)
+        Some(&dialect::DIALECT)
     }
 
     fn kind(&self) -> ProviderKind {

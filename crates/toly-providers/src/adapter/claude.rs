@@ -1,5 +1,7 @@
 //! Claude Code.
 
+mod dialect;
+
 use crate::adapter::ProviderAdapter;
 use crate::adapter::spec::{AllowlistSpec, HostMigrationSpec, ProviderSpec};
 use crate::isolation::JsonKeyMerge;
@@ -114,7 +116,7 @@ pub struct ClaudeAdapter;
 
 impl Provider for ClaudeAdapter {
     fn arg_dialect(&self) -> Option<&'static dyn ArgDialect> {
-        Some(&crate::translation::CLAUDE)
+        Some(&dialect::DIALECT)
     }
 
     fn kind(&self) -> ProviderKind {

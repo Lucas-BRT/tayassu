@@ -8,15 +8,12 @@
 //! The option names come from `--help` of Claude Code 2.1.332, Codex CLI 0.172.0, GitHub
 //! Copilot CLI 1.0.117, agy 1.5.20 and `OpenCode` 2.4.2.
 
-mod dialects;
-mod parse;
+pub(crate) mod parse;
 #[cfg(test)]
 mod tests;
 
 use crate::AdapterRegistry;
 use toly_core::ProviderKind;
-
-pub(crate) use dialects::{AGY, CLAUDE, CODEX, COPILOT, OPENCODE};
 
 /// What the arguments of a run ask for, in no CLI's words.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -70,6 +67,22 @@ impl Loss {
             kind,
         }
     }
+
+    /// For a target with no way to ask for plan mode. Losing it lets the agent change
+    /// things it was only to plan.
+    pub(crate) fn plan_mode() -> Self {
+        Self::new("plan mode", LossKind::Restricts)
+    }
+
+    /// For a target that only answers headless when given a prompt.
+    pub(crate) fn headless_without_prompt() -> Self {
+        Self::new("headless mode without a prompt", LossKind::Other)
+    }
+}
+
+/// Arguments to be written, from their words.
+pub(crate) fn owned(words: &[&str]) -> Vec<String> {
+    words.iter().map(|word| (*word).to_owned()).collect()
 }
 
 /// The arguments for the target and what they do not carry.

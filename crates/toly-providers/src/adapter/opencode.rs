@@ -1,5 +1,7 @@
 //! `OpenCode`.
 
+mod dialect;
+
 use crate::adapter::spec::{AllowlistSpec, HostMigrationSpec, ProviderSpec};
 use crate::adapter::{ENV_GNOME_KEYRING_CONTROL, ProviderAdapter};
 use crate::isolation::{JsonKeyMerge, ProfileEnvironment};
@@ -154,7 +156,7 @@ pub struct OpencodeAdapter;
 
 impl Provider for OpencodeAdapter {
     fn arg_dialect(&self) -> Option<&'static dyn ArgDialect> {
-        Some(&crate::translation::OPENCODE)
+        Some(&dialect::DIALECT)
     }
 
     fn kind(&self) -> ProviderKind {

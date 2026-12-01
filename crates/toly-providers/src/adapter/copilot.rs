@@ -1,5 +1,7 @@
 //! Copilot CLI.
 
+mod dialect;
+
 use crate::adapter::spec::{AllowlistSpec, HostMigrationSpec, ProviderSpec};
 use crate::adapter::{ENV_GNOME_KEYRING_CONTROL, ProviderAdapter};
 use crate::isolation::JsonKeyMerge;
@@ -97,7 +99,7 @@ pub struct CopilotAdapter;
 
 impl Provider for CopilotAdapter {
     fn arg_dialect(&self) -> Option<&'static dyn ArgDialect> {
-        Some(&crate::translation::COPILOT)
+        Some(&dialect::DIALECT)
     }
 
     fn kind(&self) -> ProviderKind {

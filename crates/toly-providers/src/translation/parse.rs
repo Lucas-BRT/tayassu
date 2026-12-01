@@ -4,7 +4,7 @@ use super::{LaunchIntent, Loss, LossKind};
 
 /// How many values follow an option.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Takes {
+pub(crate) enum Takes {
     Nothing,
     One,
     /// One, if the next argument is not an option.
@@ -15,7 +15,7 @@ pub(super) enum Takes {
 
 /// What an option asks for.
 #[derive(Debug, Clone, Copy)]
-pub(super) enum Role {
+pub(crate) enum Role {
     Headless,
     /// Its value is the prompt, answered headless or in the interface.
     Prompt {
@@ -32,11 +32,11 @@ pub(super) enum Role {
 
 /// The modes of a CLI other than planning. One that is not listed is unknown.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Modes {
+pub(crate) struct Modes {
     /// What the CLI does anyway, so that nothing is lost with it.
-    pub(super) ordinary: &'static [&'static str],
-    pub(super) widens: &'static [&'static str],
-    pub(super) restricts: &'static [&'static str],
+    pub(crate) ordinary: &'static [&'static str],
+    pub(crate) widens: &'static [&'static str],
+    pub(crate) restricts: &'static [&'static str],
 }
 
 impl Modes {
@@ -55,15 +55,26 @@ impl Modes {
 
 /// One option of a CLI under all its names.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Opt {
-    pub(super) names: &'static [&'static str],
-    pub(super) takes: Takes,
-    pub(super) role: Role,
+pub(crate) struct Opt {
+    pub(crate) names: &'static [&'static str],
+    pub(crate) takes: Takes,
+    pub(crate) role: Role,
+}
+
+impl Opt {
+    pub(crate) const fn new(names: &'static [&'static str], takes: Takes, role: Role) -> Self {
+        Self { names, takes, role }
+    }
+
+    /// An option that is never carried over.
+    pub(crate) const fn lost(names: &'static [&'static str], takes: Takes, kind: LossKind) -> Self {
+        Self::new(names, takes, Role::Lost(kind))
+    }
 }
 
 /// What a word that is not an option or a value means.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Words {
+pub(crate) enum Words {
     /// The first one is the prompt.
     Prompt,
     /// All of them make up the prompt.
@@ -74,18 +85,18 @@ pub(super) enum Words {
 
 /// The words and options of one CLI.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Grammar {
-    pub(super) options: &'static [Opt],
-    pub(super) words: Words,
+pub(crate) struct Grammar {
+    pub(crate) options: &'static [Opt],
+    pub(crate) words: Words,
     /// The subcommand that answers headless, with what words mean after it.
-    pub(super) headless_command: Option<(&'static [&'static str], Words)>,
+    pub(crate) headless_command: Option<(&'static [&'static str], Words)>,
     /// Subcommands that resume a conversation.
-    pub(super) session_commands: &'static [&'static str],
+    pub(crate) session_commands: &'static [&'static str],
     /// Options that resume a conversation. Others about conversations, such as one
     /// naming a new one, are not here.
-    pub(super) resume_options: &'static [&'static str],
+    pub(crate) resume_options: &'static [&'static str],
     /// Every other subcommand, whose arguments mean something of their own.
-    pub(super) commands: &'static [&'static str],
+    pub(crate) commands: &'static [&'static str],
 }
 
 /// The state of one reading.
@@ -134,13 +145,13 @@ impl Reading {
 }
 
 impl Grammar {
-    pub(super) fn read(&self, args: &[String]) -> (LaunchIntent, Vec<Loss>) {
+    pub(crate) fn read(&self, args: &[String]) -> (LaunchIntent, Vec<Loss>) {
         let reading = self.walk(args);
         (reading.intent, reading.losses)
     }
 
     /// Whether `args` resume a conversation.
-    pub(super) fn resumes(&self, args: &[String]) -> bool {
+    pub(crate) fn resumes(&self, args: &[String]) -> bool {
         self.walk(args).resumes
     }
 
