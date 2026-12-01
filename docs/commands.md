@@ -1,10 +1,9 @@
 # Command reference
 
-`toly [COMMAND]`. **Unreleased:** without a command it runs `dash` in an
+`toly [COMMAND]`. Without a command it runs `dash` in an
 interactive terminal and `ls` otherwise; tayassu 0.6.1 always ran `ls`. Every
 command accepts
-`-h`/`--help`; `-V`/`--version` prints the version. **Unreleased** marks
-behaviour that tayassu 0.6.1 did not have.
+`-h`/`--help`; `-V`/`--version` prints the version.
 
 Providers are `agy`, `claude`, `codex`, `copilot`, `opencode` and `custom`
 (`antigravity`, `claude-code` and `github-copilot` are accepted aliases). Account
@@ -40,7 +39,7 @@ Reads saved data only. See
 ## dash
 
 `toly dash` (alias `dashboard`), or just `toly` in an interactive terminal.
-**Unreleased:** it opens on a home that can run
+It opens on a home that can run
 an agent or log an account in. Screens and keys are described in
 [everyday use](everyday-use.md#use-the-dashboard).
 
@@ -52,7 +51,7 @@ Without a target, probes every enabled account. A provider name selects its
 enabled accounts; an account id selects that account even if disabled. `--notify`
 uses `notify-send` when a previously recorded cooldown has cleared.
 
-**Unreleased:** results are saved and printed one by one as they finish.
+Results are saved and printed one by one as they finish.
 
 ## add
 
@@ -63,18 +62,18 @@ uses `notify-send` when a previously recorded cooldown has cleared.
 | `--label <TEXT>` | `<provider> (<id>)` | Label shown in tables. |
 | `--priority <0-255>` | `50` | Lower is preferred. |
 | `--binary <BINARY>` | provider's command | Executable name or path to run for this account. |
-| `--isolate-tools` | off | **Unreleased.** [Turn off the default sharing](safety.md#isolating-tooling) of your tools with this account. |
-| `--login-path <PATH>` | none | **Unreleased.** Where a `custom` CLI keeps its login, relative to your home; repeatable. Required for `custom` unless `--isolate-tools` is given. |
-| `--share <PATH>` | none | **Unreleased.** Also link this path, relative to your home, into the profile; repeatable. For `agy`, `opencode` and `custom`. |
-| `--replace-login` | off | **Unreleased.** Delete the login saved in a profile folder left from before under this name. |
+| `--isolate-tools` | off | [Turn off the default sharing](safety.md#isolating-tooling) of your tools with this account. |
+| `--login-path <PATH>` | none | Where a `custom` CLI keeps its login, relative to your home; repeatable. Required for `custom` unless `--isolate-tools` is given. |
+| `--share <PATH>` | none | Also link this path, relative to your home, into the profile; repeatable. For `agy`, `opencode` and `custom`. |
+| `--replace-login` | off | Delete the login saved in a profile folder left from before under this name. |
 | `--no-login` | off | Do not start the login. |
 
-**Unreleased:** the account is created with `sharing = "allowlist"`: it
+The account is created with `sharing = "allowlist"`: it
 [shares your tools](safety.md#what-is-shared) and needs its own provider login. For providers where toly
 [cannot separate every login](safety.md#what-is-not-separated), `add` prints a
 note.
 
-Fails if the id exists. **Unreleased:** it also fails when the profile directory
+Fails if the id exists. It also fails when the profile directory
 for this provider and id, left from before, holds a login, unless
 `--replace-login` is given to delete it. Version 0.6.1 and earlier delete such a
 login without asking.
@@ -94,10 +93,10 @@ exist are skipped.
 | `--dry-run` | off | Show the plan and change nothing. |
 | `--refresh` | off | Copy files again for accounts already registered, overwriting the copies in the profile. |
 | `--move-auth` | off | Delete certain host files after copying. **Read the [warning](safety.md#import---move-auth) first.** |
-| `--replace-login` | off | **Unreleased.** Write over a login saved in a profile folder left from an earlier account. |
+| `--replace-login` | off | Write over a login saved in a profile folder left from an earlier account. |
 | `--priority <0-255>` | `50` | Priority for newly created accounts. |
 
-**Unreleased:** a CLI whose account was removed without `--purge`, so that its
+A CLI whose account was removed without `--purge`, so that its
 profile still holds a login, is skipped unless `--replace-login` is given.
 `--dry-run` says so too. Version 0.6.1 and earlier write over that login without
 asking.
@@ -123,7 +122,7 @@ Removes the account from the configuration and state. Without `--purge`, the
 profile directory is kept; with it, the directory is deleted. No confirmation is
 asked.
 
-**Unreleased:** refused while the account has a live `toly run` session. See
+Refused while the account has a live `toly run` session. See
 [removing an account](everyday-use.md#removing-an-account) for what is not
 tracked.
 
@@ -145,7 +144,7 @@ tracked.
 `ARGS` after `--` go to the provider CLI. Without a named account, you need a
 provider, `--chain` or a project chain.
 
-**Unreleased:** with `--require-quota`, quota is fetched again before every
+With `--require-quota`, quota is fetched again before every
 failover launch.
 
 ## where
@@ -201,7 +200,7 @@ Prints wrapper functions and completion code to standard output.
 
 Keys: `default-policy` (`priority`, `most-quota`, `soonest-reset`) and
 `update-check` (`on`/`off`; also `true`/`false`, `yes`/`no`, `1`/`0`).
-**Unreleased:** `statusline-bridge` (`on`/`off`), see
+`statusline-bridge` (`on`/`off`), see
 [quota from Claude Code sessions](everyday-use.md#quota-from-claude-code-sessions)
 and [from agy sessions](everyday-use.md#quota-from-agy-sessions).
 
@@ -221,7 +220,7 @@ Hidden from `toly --help`.
 Checks that each account's executable exists, that configured shared links are
 safe and not broken, and that known credential files are not accessible to other
 users. It also reports entries moved aside by home mirroring and orphaned
-profiles. **Unreleased:** it warns about each
+profiles. It warns about each
 [older account](safety.md#older-accounts), so `--strict` fails while one
 exists. It exits non-zero on errors; with `--strict`, on warnings too. It does
 not probe providers.
@@ -255,7 +254,7 @@ custom CLIs; update them the way you installed them.
 
 `toly migrate [--dry-run] [-y|--yes]`
 
-**Unreleased.** Moves the data of tayassu, the former name, and replaces its
+Moves the data of tayassu, the former name, and replaces its
 probe timer and shell hooks. See
 [coming from tayassu](getting-started.md#coming-from-tayassu).
 
@@ -267,6 +266,6 @@ Removes shell hooks, completion, probe units and the binary. `--purge` also
 deletes all configuration, state and profiles. It asks for confirmation unless
 `--yes` is given.
 
-**Unreleased:** `--purge` is refused while any account has a live `toly run`
+`--purge` is refused while any account has a live `toly run`
 session, even with `--yes`. In tayassu 0.6.1 it does not check. See
 [uninstall](everyday-use.md#uninstall) for what is not tracked.

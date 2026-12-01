@@ -104,5 +104,4 @@ To see why a given account is or is not chosen, use
 - **"looks managed by Cargo":** update the way you installed it. In a clone,
   `just update` pulls the current branch and installs it. The message suggests
   `cargo install --locked --git https://github.com/Lucas-BRT/toly`, which builds
-  the repository's default branch: until the first release under the Toly name,
-  that branch is still tayassu.
+  the repository's default branch.

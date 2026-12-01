@@ -46,12 +46,8 @@ UPDATE_SNAPSHOTS=1 cargo nextest run --locked -p toly snapshots
 
 User documentation lives in [docs](README.md). Check flags against the `--help`
 output of a binary built from your branch, and mark behaviour that is not in the
-latest release as **Unreleased**. At release time, remove those marks, update
-the version in the [documentation index](README.md#versions), and, for the first
-release under the Toly name, drop the notes in the
-[README](../README.md#install), [getting started](getting-started.md#install) and
-[troubleshooting](troubleshooting.md#updates) that say the install script and the
-default branch are still tayassu.
+latest release as **Unreleased**. At release time, remove those marks and update
+the version in the [documentation index](README.md#versions).
 
 The README animation is generated, not edited by hand. It needs Python 3 and
 `ffmpeg`:
