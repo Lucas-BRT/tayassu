@@ -21,7 +21,7 @@ toly add claude claude-work --label "Work plan" --priority 10
 ```
 
 This creates an isolated profile with no login, saves the account and starts the
-provider's login. It does not copy your host credentials. **Unreleased:** only
+provider's login. It does not copy your host credentials. Only
 [selected entries](safety.md#what-is-shared) such as skills, MCP configuration
 and developer tooling come from your home. Some logins
 [cannot be separated](safety.md#what-is-not-separated). Without an id, the
@@ -30,7 +30,7 @@ preferred (default 50).
 
 Add `--no-login` to register now and run `toly login claude-work` later.
 
-**Unreleased:** in the dashboard, press `a` on the accounts screens, or choose
+In the dashboard, press `a` on the accounts screens, or choose
 "Add an account" (`/add`) on the home. Everything has a default: choose the
 provider with the arrows and press `enter`. `tab` or the up and down arrows change
 line, and `esc` cancels. A `custom` account also asks for its login paths and
@@ -42,7 +42,7 @@ added until you pick another name or change the "old login" line to delete it.
 To reuse a login that a CLI already has, [import it](getting-started.md#bring-in-your-existing-logins)
 instead.
 
-**Unreleased:** to import in the dashboard, press `i` on the accounts screens, or
+To import in the dashboard, press `i` on the accounts screens, or
 choose `/import` on the home. It lists the installed CLIs: mark them with `space`
 and press `enter`. Those that bring a login start marked. One that would write over
 a login left in a kept profile says so and starts unmarked; marking it writes over
@@ -50,7 +50,7 @@ that login. Otherwise it imports as `toly import` does, keeping the original
 logins; `--refresh` and `--move-auth` are only on the command line.
 
 > **Warning:** if you removed an account without `--purge`, its login stays in the
-> profile. **Unreleased:** adding the same id again for the same provider is
+> profile. Adding the same id again for the same provider is
 > refused unless you pass `--replace-login`, which deletes that login so that the
 > new account starts logged out. Version 0.6.1 and earlier delete it without
 > asking.
@@ -106,7 +106,7 @@ toly ls --json
 | --- | --- |
 | `43%` | Measured less than 15 minutes ago. |
 | `~43%` | Older measurement. |
-| `reset` | The recorded reset time has passed, so the quota is presumed restored. **Unreleased:** tayassu 0.6.1 followed it with a check mark. |
+| `reset` | The recorded reset time has passed, so the quota is presumed restored. tayassu 0.6.1 followed it with a check mark. |
 | `unknown` | The table has no percentage to show. |
 | `(stale)` | The last probe failed; this is the previous value. |
 
@@ -125,7 +125,7 @@ toly probe claude-work    # one account
 
 Accounts are probed in parallel.
 
-**Unreleased:** each result is saved and printed as soon as its provider answers,
+Each result is saved and printed as soon as its provider answers,
 so lines follow completion order, not configuration order. If one result cannot
 be saved, the others are still saved and the command fails at the end. `Ctrl-C`
 keeps the results already printed, and probes stopped by it are not recorded as
@@ -137,11 +137,11 @@ account failures.
 toly            # or toly dash
 ```
 
-**Unreleased:** without a command, `toly` opens the dashboard when standard input
+Without a command, `toly` opens the dashboard when standard input
 and output are a terminal (and `TERM` is not `dumb`). In a pipe or a script it
 lists the accounts, as `toly ls` does.
 
-**Unreleased:** it opens on the [home](#home). The account table described after
+It opens on the [home](#home). The account table described after
 it is reached from there.
 
 ### Home
@@ -279,19 +279,19 @@ after quitting.
 The dashboard does not clear cooldowns; see
 [manual cooldowns](advanced.md#manual-cooldowns) for the command.
 
-**Unreleased:** the dashboard needs a terminal of at least 80x24 and shows a notice
+The dashboard needs a terminal of at least 80x24 and shows a notice
 below that. It uses the Mata theme, dark or light according to the
 [`theme` setting](configuration.md#top-level-keys). It uses 256 colours when the
 terminal does not announce 24-bit colour, and none when `NO_COLOR` is set. It
 needs no special font. `animations` controls the armadillos, which stay still over
 SSH unless you ask for movement, and `mouse` lets the wheel move the selection.
 
-**Unreleased:** during a probe you ask for, each account is refreshed as soon as
+During a probe you ask for, each account is refreshed as soon as
 its provider answers, and the dashboard shows how many have finished.
 
 ### Automatic refresh
 
-**Unreleased:** while it is open, the dashboard probes each enabled account again
+While it is open, the dashboard probes each enabled account again
 when its last reading gets old, so you do not have to press anything. This runs
 the same probes as `toly probe`, one account at a time each, without a status
 message. They wait while a probe you asked for is running, and no new one starts
@@ -312,7 +312,7 @@ refresh is recorded like any failed probe: the last quota is kept.
 
 ### Quota from Claude Code sessions
 
-**Unreleased:** Claude Code tells its status line how much of your plan is used.
+Claude Code tells its status line how much of your plan is used.
 toly can take that reading from the sessions it launches, which costs no extra
 query. It is off by default:
 
@@ -349,7 +349,7 @@ An open dashboard in another terminal picks the saved reading up right away.
 
 ### Quota from agy sessions
 
-**Unreleased:** the same setting also covers `agy`, which sends its quota to its
+The same setting also covers `agy`, which sends its quota to its
 status line. `agy` has no option to set one for a single session, so toly edits
 `.gemini/antigravity-cli/settings.json` **in the account's toly profile**, never
 the one in your home. Other settings are kept, and a file that is a link or not
@@ -388,7 +388,7 @@ an error, `toly run` exits with the same status (unless
 
 ### Paid usage
 
-**Unreleased:** some plans can go on past their limit at your cost. When a probe
+Some plans can go on past their limit at your cost. When a probe
 finds that an account's included limit is used up and paid usage could cover it,
 toly asks before running it. Spending takes typing `y` and pressing Enter; `Esc`,
 `Ctrl-C` or just Enter mean no, and the answer is not remembered.
@@ -412,7 +412,7 @@ provider.
 
 ## First run of the dashboard
 
-**Unreleased:** when no account is configured, `toly dash` opens a setup of three
+When no account is configured, `toly dash` opens a setup of three
 steps: whether the armadillo looks right (answering no uses text instead), the
 import checklist and a summary. `s` skips a step and `esc`
 leaves the setup. Finishing or leaving it is remembered, so it does not open
@@ -420,7 +420,7 @@ again; quitting with `Ctrl-C` is not. It never opens when there is an account.
 
 ## Settings in the dashboard
 
-**Unreleased:** `/settings` on the home opens the global preferences, in four tabs
+`/settings` on the home opens the global preferences, in four tabs
 (`tab` or the left and right arrows switch). `enter` lists the values of the
 selected one; picking another saves it to `config.toml`.
 
@@ -438,7 +438,7 @@ count. The screen also says when accounts still
 
 ## Doctor in the dashboard
 
-**Unreleased:** `/doctor` on the home runs the checks of
+`/doctor` on the home runs the checks of
 [`toly doctor`](commands.md#doctor) and lists what they find, errors first, then
 warnings. Under the list the selected finding is shown in full, with what can be
 done about it when there is a sure answer. `r` checks again. The screen changes
@@ -446,7 +446,7 @@ nothing.
 
 ## Update and uninstall in the dashboard
 
-**Unreleased:** `/update` or `/uninstall` on the home opens one screen. It looks
+`/update` or `/uninstall` on the home opens one screen. It looks
 for a newer release only when you ask, in the background. When there is one,
 "update now" asks first, starting on "Cancel", and installs the release it showed
 the way [`toly update`](commands.md#update) does. If the program was replaced the
@@ -467,7 +467,7 @@ toly edit claude-work --label "Work" --priority 5
 `toly run claude-work` still starts a disabled account, because naming it
 overrides routing.
 
-**Unreleased:** in the dashboard, open an account and press `e` to edit its label
+In the dashboard, open an account and press `e` to edit its label
 and priority there. `tab` changes field, `enter` saves and `esc` discards. It
 changes the same configuration as `toly edit`.
 
@@ -486,7 +486,7 @@ Run only one of these two. `toly rm` asks for no confirmation. If you already
 removed an account without `--purge`, `toly doctor` lists the leftover profile
 as orphaned.
 
-**Unreleased:** `rm`, with or without `--purge`, is refused while a
+`rm`, with or without `--purge`, is refused while a
 `toly run` session (including the shell wrappers) is using the account. Close
 the agent first; there is no override flag. Records left by processes that have
 exited do not block. In tayassu 0.6.1, `rm` does not check for sessions.
@@ -497,7 +497,7 @@ account, close these yourself: `toly login` (including the login started by
 background processes an agent left behind, and an agent that outlived a killed
 `toly` process.
 
-**Unreleased:** in the dashboard, open an account and choose "Remove..." in its
+In the dashboard, open an account and choose "Remove..." in its
 detail. It starts on "Cancel". You can keep the profile folder, or delete it after
 typing the account's name; its path and size are shown. Both do what `toly rm`
 does, with and without `--purge`.
@@ -533,7 +533,7 @@ Configuration, state and profiles are kept. The command asks for confirmation;
 > state and **every account profile, with its credentials**. Close every agent
 > first and read the [safety notes](safety.md#commands-that-delete-data).
 
-**Unreleased:** `--purge` is refused while any `toly run` session (including
+`--purge` is refused while any `toly run` session (including
 the shell wrappers) is live. The error names each affected account and nothing is
 removed. `--yes` only skips the confirmation, and there is no override flag.
 Records left by processes that have exited do not block. The check is repeated

@@ -27,8 +27,8 @@ integration. Account ids such as `claude-work` are placeholders.
 3. If the agent arguments resume a conversation, toly reuses the account last
    started in this directory for that provider, even if it is disabled or in
    cooldown (a warning is logged for a cooldown). With `--require-quota` the
-   command fails instead when that account has no confirmed quota. **Unreleased:**
-   resuming is read as each CLI words it:
+   command fails instead when that account has no confirmed quota.
+   Resuming is read as each CLI words it:
 
    | Provider | Resumes with |
    | --- | --- |
@@ -50,7 +50,7 @@ known to need a login, and has no active cooldown or exhausted quota window for
 the requested bucket. An account that was never probed is eligible, and so is one
 whose last probe failed for a reason other than authentication.
 
-**Unreleased:** when no account is eligible and one has used up its included
+When no account is eligible and one has used up its included
 limit but could go on with [paid usage](everyday-use.md#paid-usage), toly offers
 that one and asks before running it. An account you name or resume is also asked
 about before it spends.
@@ -103,7 +103,7 @@ quota left.
 ## Fallback chains
 
 A chain is an ordered list of `provider:bucket` targets, which may cross
-providers. Define it in `config.toml` or, **Unreleased**, on the
+providers. Define it in `config.toml` or on the
 [routing screen](#routing-in-the-dashboard); there is no command that edits chains. A
 target without `:bucket` means `default`.
 
@@ -121,14 +121,14 @@ toly run --chain coding
 ```
 
 Targets are tried in order. The first one with an eligible account wins, and the
-policy ranks the accounts inside that target. **Unreleased:** write the arguments
+policy ranks the accounts inside that target. Write the arguments
 after `--` for the CLI of the chain's first target. When the run starts on, or
 [fails over to](#arguments-on-another-provider), another provider, toly rewrites
 them. Version 0.6.1 and earlier pass them as written to whichever CLI wins.
 
 ### Built-in chains
 
-**Unreleased:** two chains need no configuration. Each has one target, in the
+Two chains need no configuration. Each has one target, in the
 `default` bucket, for every provider with an enabled account:
 
 | Chain | Order of the providers |
@@ -181,7 +181,7 @@ not owned by you, and ignores a file with those properties.
 
 ## Routing in the dashboard
 
-**Unreleased:** `/routing` on the home opens the routing screen, with two tabs
+`/routing` on the home opens the routing screen, with two tabs
 (`tab` switches):
 
 - **settings:** this project's policy, saying whether it is its own or the global
@@ -200,7 +200,7 @@ not owned by you, and ignores a file with those properties.
 
 A project change goes to the `.toly.toml` that covers the directory, creating one
 there if there is none. Like `toly use`, it rewrites the file, so comments are
-lost. **Unreleased:** neither writes over a `.toly.toml` that toly ignores: a
+lost. Neither writes over a `.toly.toml` that toly ignores: a
 link, a file anybody can write, or one of another user.
 
 ## Failover after a rate limit
@@ -223,12 +223,12 @@ or 5 hours if toly cannot read a duration. The cooldown is recorded even when
 no retry follows.
 
 A later quota reading removes a detected cooldown when the quota windows that
-cover it all have quota left. **Unreleased:** for `agy` on its default model, no
+cover it all have quota left. For `agy` on its default model, no
 window covers the cooldown, because toly cannot tell whether that model is a
 Claude or a Gemini one. It is removed when all the windows of either family have
 quota left; a family that is used up stays blocked.
 
-**Unreleased:** toly keeps the model the agent's arguments asked for, and the one
+toly keeps the model the agent's arguments asked for, and the one
 `--require-quota` adds, with the cooldown. When an OpenCode run named none, toly
 finds the session of that run with `opencode session list` and reads the model of
 the message that failed with `opencode session export`. The export holds the
@@ -255,7 +255,7 @@ toly run claude --no-failover
 
 ### Arguments on another provider
 
-**Unreleased:** the arguments are taken as written for the provider you named or,
+The arguments are taken as written for the provider you named or,
 with a chain, for its first target. When the run starts on another provider or
 fails over to one, they are rewritten. That also holds for the temporary chain of
 `auto run`, whose first provider is the one with the best account priority. A
@@ -299,7 +299,7 @@ all results. It then selects only an account whose last probe succeeded and that
 has a percentage above zero, or an unlimited plan. If none qualifies, the command
 fails and explains why.
 
-**Unreleased:** quota is fetched before the first launch and again before every
+Quota is fetched before the first launch and again before every
 failover launch, because the previous agent may have run for hours. (tayassu 0.6.1
 fetched once, before the first launch.) With this:
 
@@ -383,7 +383,7 @@ The first run happens 2 minutes after the timer starts, then once per interval.
 `--no-systemd` skips the units. Without a `systemd` user session, run
 `toly probe` by hand or from your own scheduler.
 
-**Unreleased:** when `setup` rewrites the units, it also restarts the timer if it
+When `setup` rewrites the units, it also restarts the timer if it
 is active, so a new interval applies at once. In tayassu 0.6.1, after changing the
 interval, run `systemctl --user restart toly-probe.timer`.
 
@@ -391,7 +391,7 @@ With `--notify`, `notify-send` reports a cooldown that has cleared.
 
 ### Updates and the probe timer
 
-**Unreleased:** after replacing the binary, `update` refreshes the installed
+After replacing the binary, `update` refreshes the installed
 units. It keeps your interval, leaves hand-edited or unreadable files unchanged
 and reports them (the exception is an executable path broken by an earlier
 update, which it corrects), and applies changes with `daemon-reload` and
@@ -455,7 +455,7 @@ toly cooldown set claude-work --minutes 90 --reason "keep for tomorrow"
 toly cooldown clear claude-work
 ```
 
-**Unreleased:** a limit toly detects on the same bucket is recorded next to your
+A limit toly detects on the same bucket is recorded next to your
 cooldown instead of replacing it, so a later reading cannot lift yours.
 
 `set` defaults to 300 minutes. `set` and `clear` act on the `default` bucket
@@ -472,7 +472,7 @@ toly run custom my-agent
 A custom account runs with its own `HOME`, but toly does not know where your
 tool keeps its login.
 
-**Unreleased:** a new custom account shares your home with the tool, except the
+A new custom account shares your home with the tool, except the
 places where it keeps its login. Name each of them, relative to your home, and
 log in once per account:
 

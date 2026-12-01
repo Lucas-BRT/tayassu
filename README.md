@@ -22,7 +22,7 @@ usage limits, and do not want to log out and back in to switch.
 - Shows quota, cooldowns and login state in a table or a terminal dashboard.
 - Picks an account by policy, with fallback chains and per-project preferences.
 - Retries once on another account when it detects a rate limit.
-- **Unreleased:** runs agents and manages accounts, routing and settings from the
+- Runs agents and manages accounts, routing and settings from the
   dashboard.
 
 How much quota information is available
@@ -30,28 +30,23 @@ How much quota information is available
 
 ## Install
 
-There is no release under the Toly name yet, so build it from source. You need
-`cargo` and [`just`](https://github.com/casey/just); the code described here is on
-the `develop` branch:
-
 ```bash
-git clone --branch develop https://github.com/Lucas-BRT/toly.git
-cd toly
-just install
+curl -fsSL https://raw.githubusercontent.com/Lucas-BRT/toly/main/install.sh | bash
 ```
 
-`just` alone lists the other recipes. See
-[getting started](docs/getting-started.md) for requirements and for building
-without `just`.
+This installs the latest release into `~/.local/bin` after verifying its
+checksum, and sets up tab completion. Restart your shell afterwards. See
+[getting started](docs/getting-started.md) for requirements, options and building
+from source.
 
-> **The install script does not install Toly yet.** The one on the `main` branch
-> installs the latest release, which is still tayassu 0.6.1.
+Coming from tayassu? [Migrate](docs/getting-started.md#coming-from-tayassu) after
+installing: `tayassu update` cannot upgrade to Toly.
 
 ## Quick start
 
 You need at least one supported CLI installed. This example uses Claude Code.
 
-**Unreleased:** in a terminal, `toly` alone opens the dashboard.
+In a terminal, `toly` alone opens the dashboard.
 
 ```bash
 toly import --dry-run        # preview: changes nothing
@@ -87,20 +82,21 @@ The [documentation index](docs/README.md) links everything.
 | [Troubleshooting](docs/troubleshooting.md)       | Common problems.                                               |
 | [Safety](docs/safety.md)                         | Isolation limits and destructive commands.                     |
 
-The pages follow `develop` and mark **Unreleased** behaviour.
+The pages follow `develop`, where behaviour that is not in the latest release is
+marked **Unreleased**.
 
 ## Safety
 
 - **Profiles separate accounts; they are not a sandbox.** An agent runs as your
   user, and [some of your settings and tooling are
-  shared](docs/safety.md#what-is-shared) with each profile. **Unreleased:** new
+  shared](docs/safety.md#what-is-shared) with each profile. New
   accounts share only a per-provider list;
   [older accounts](docs/safety.md#older-accounts), and tayassu 0.6.x, can share logins
   with your home.
 - `toly rm <id> --purge` deletes that account's profile, without
   confirmation.
 - `toly uninstall --purge` deletes **all** profiles and credentials.
-  **Unreleased:** it is refused while a `toly run` session is live; tayassu 0.6.1
+  It is refused while a `toly run` session is live; tayassu 0.6.1
   did not check. [Not every process is
   tracked](docs/everyday-use.md#uninstall).
 - `toly import --move-auth` deletes

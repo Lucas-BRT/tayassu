@@ -38,7 +38,7 @@ profile.
 
 ## What is shared
 
-**Unreleased:** the rules in this section apply to accounts created by `add` or
+The rules in this section apply to accounts created by `add` or
 `import`, which are stored with `sharing = "allowlist"`. A new account made with
 `add` starts logged out and needs its own login, with the exceptions listed under
 [what is not separated](#what-is-not-separated). `import` is different: it adopts
@@ -163,11 +163,11 @@ written through a link stays there.
 
 | Command | What is deleted | Confirmation | Checks running sessions |
 | --- | --- | --- | --- |
-| `toly rm <id> --purge` | That account's profile directory. | No | **Unreleased:** `run` sessions only. tayassu 0.6.1: no. |
-| `toly add <provider> <id>` | Login files left in a profile with the same provider and id. **Unreleased:** only with `--replace-login`; otherwise it is refused. | No | No |
-| `toly import` | **Unreleased:** with `--replace-login`, a login left in a kept profile is written over; otherwise that CLI is skipped. With `--refresh`, the copies of registered accounts are written over. tayassu 0.6.1 writes over a kept login without the flag. | No | No |
+| `toly rm <id> --purge` | That account's profile directory. | No | `run` sessions only. tayassu 0.6.1: no. |
+| `toly add <provider> <id>` | Login files left in a profile with the same provider and id. Only with `--replace-login`; otherwise it is refused. | No | No |
+| `toly import` | With `--replace-login`, a login left in a kept profile is written over; otherwise that CLI is skipped. With `--refresh`, the copies of registered accounts are written over. tayassu 0.6.1 writes over a kept login without the flag. | No | No |
 | `toly import --move-auth` | Certain files in your real home. | No | No |
-| `toly uninstall --purge` | `~/.config/toly`, `~/.local/state/toly` and `~/.local/share/toly`, including every profile and credential. | Yes, unless `--yes` | **Unreleased:** `run` sessions only. tayassu 0.6.1: no. |
+| `toly uninstall --purge` | `~/.config/toly`, `~/.local/state/toly` and `~/.local/share/toly`, including every profile and credential. | Yes, unless `--yes` | `run` sessions only. tayassu 0.6.1: no. |
 
 `import` and `uninstall` have `--dry-run`; use it first. Close all agents before
 removing accounts or purging.

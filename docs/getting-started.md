@@ -16,15 +16,11 @@ replace `claude` with another provider if you use a different one.
 
 ## Install
 
-> **Until the first release under the Toly name,
-> [build from source](#build-from-source).** The script below, taken from the
-> `main` branch, still installs tayassu 0.6.1.
-
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Lucas-BRT/toly/main/install.sh | bash
 ```
 
-From that release on, the script:
+The script:
 
 - downloads the release archive for your architecture, verifies its SHA-256
   checksum and installs the binary into `~/.local/bin`;
@@ -55,7 +51,7 @@ You need `cargo`; with `rustup`, the toolchain pinned in `rust-toolchain.toml` i
 selected automatically.
 
 ```bash
-git clone --branch develop https://github.com/Lucas-BRT/toly.git
+git clone https://github.com/Lucas-BRT/toly.git
 cd toly
 just install
 ```
@@ -80,8 +76,9 @@ Run `just` alone to list every recipe. The ones for an installation are:
 
 ## Coming from tayassu
 
-**Unreleased:** Toly is the new name of tayassu. `tayassu update` cannot upgrade
-to it, so install `toly` as described above. Then close every tayassu session and
+Toly is the new name of tayassu. `tayassu update` cannot upgrade
+to it: it stops because the release has no file under the old name, and changes
+nothing. Install `toly` as described above. Then close every tayassu session and
 run this from a normal shell, **outside any account session**:
 
 ```bash
@@ -124,7 +121,7 @@ toly import
 Each CLI found becomes an account named `<provider>-host`, so Claude Code becomes
 `claude-host`. Your original files stay where they are.
 
-**Unreleased:** if you removed such an account without `--purge`, its login is
+If you removed such an account without `--purge`, its login is
 still in the profile, and importing again would write over it. `import` then skips
 that CLI and says so. Pass `--replace-login` to write over the saved login. In the
 dashboard, such a CLI starts unmarked and says what marking it does. Version

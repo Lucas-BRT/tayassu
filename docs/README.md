@@ -15,11 +15,10 @@ Pick the page that matches what you need.
 
 ## Versions
 
-These pages describe the `develop` branch. Toly was called **tayassu** up to
-release **0.6.1**, and no release carries the new name yet, so
-[build from source](getting-started.md#build-from-source). Behaviour that
-tayassu 0.6.1 did not have is marked **Unreleased**. Coming from tayassu? See
+These pages describe release **0.7.0**, the first under the name Toly. Releases up
+to **0.6.1** were called **tayassu**; where it matters when moving over, the pages
+say how 0.6.1 behaved. Coming from tayassu? See
 [migrating](getting-started.md#coming-from-tayassu).
 
-A source build of `develop` still reports 0.6.1, because the version number has
-not been changed yet.
+On the `develop` branch, behaviour that is not in the latest release is marked
+**Unreleased**.
