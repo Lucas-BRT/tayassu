@@ -3,7 +3,6 @@ use crate::{ProbeCommand, ProbeOutput, QuotaSource, StructuredReading, UsageErro
 use std::collections::BTreeSet;
 
 use crate::rpc;
-use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -43,6 +42,9 @@ pub(crate) fn copilot_probe_mutex(account_id: &AccountId) -> Arc<Mutex<()>> {
     )
 }
 
+/// What an unreadable list of connections is reported as.
+const INVALID_CONNECTIONS: &str = "invalid OpenCode connection list";
+
 pub(crate) fn probe(
     account: &AccountConfig,
     executable: &Path,
@@ -50,19 +52,22 @@ pub(crate) fn probe(
     configured_accounts: &[AccountConfig],
     paths: &XdgPaths,
     caller: &dyn Caller,
-) -> Result<ProbeOutput> {
+) -> Result<ProbeOutput, UsageError> {
     let auth = opencode_output(
         executable,
         profile,
         &["auth", "list", "--format", "json"],
         caller,
     )?;
-    let auth: Value = serde_json::from_slice(&auth).context("invalid OpenCode connection list")?;
+    let auth: Value = serde_json::from_slice(&auth).map_err(|source| UsageError::InvalidJson {
+        what: INVALID_CONNECTIONS,
+        source,
+    })?;
     let integrations = auth
         .as_array()
-        .context("invalid OpenCode connection list")?;
+        .ok_or_else(|| UsageError::unusable(INVALID_CONNECTIONS))?;
     let models = opencode_output(executable, profile, &["models"], caller)?;
-    let models = String::from_utf8(models).context("invalid OpenCode catalog encoding")?;
+    let models = String::from_utf8(models).map_err(UsageError::CatalogEncoding)?;
     let mut result = ProbeOutput::default();
     for raw in models.lines().map(str::trim) {
         let Some((integration, model)) = raw.split_once('/') else {
@@ -125,14 +130,14 @@ fn linked_copilot(
     configured_accounts: &[AccountConfig],
     paths: &XdgPaths,
     caller: &dyn Caller,
-) -> Result<Vec<QuotaWindow>> {
+) -> Result<Vec<QuotaWindow>, UsageError> {
     let Some(link) = &account.opencode_copilot_account else {
         return Ok(Vec::new());
     };
     let linked = configured_accounts
         .iter()
         .find(|item| &item.id == link && item.provider == ProviderKind::Copilot)
-        .context("linked Copilot profile missing")?;
+        .ok_or_else(|| UsageError::unusable("linked Copilot profile missing"))?;
     let lock = copilot_probe_mutex(&linked.id);
     let _guard = lock
         .lock()
@@ -162,11 +167,13 @@ fn api_key_usage(
     profile: &ProfileEnvironment,
     result: &mut ProbeOutput,
     caller: &dyn Caller,
-) -> Result<()> {
+) -> Result<(), UsageError> {
     let export = opencode_output(executable, profile, &["auth", "export", id], caller)?;
+    // The causes of these errors are dropped: they could quote a credential.
     let export: Value = serde_json::from_slice(&export)
-        .map_err(|_| anyhow::anyhow!("invalid OpenCode credential export"))?;
-    let key = active_key(&export, id).context("OpenCode did not export an active API key")?;
+        .map_err(|_| UsageError::unusable("invalid OpenCode credential export"))?;
+    let key = active_key(&export, id)
+        .ok_or_else(|| UsageError::unusable("OpenCode did not export an active API key"))?;
     let endpoint = if id == GO {
         "https://opencode.ai/inference/go/v1/usage"
     } else {
@@ -181,12 +188,12 @@ fn api_key_usage(
         .get(endpoint)
         .header("Authorization", &format!("Bearer {key}"))
         .call()
-        .map_err(|_| anyhow::anyhow!("integration usage request failed"))?
+        .map_err(|_| UsageError::unusable("integration usage request failed"))?
         .body_mut()
         .with_config()
         .limit(RESPONSE_LIMIT)
         .read_json::<Value>()
-        .map_err(|_| anyhow::anyhow!("invalid integration usage response"))?;
+        .map_err(|_| UsageError::unusable("invalid integration usage response"))?;
     if id == GO {
         result.windows.extend(go_windows(&snapshot)?);
     } else {
@@ -206,10 +213,10 @@ fn active_key<'a>(export: &'a Value, integration: &str) -> Option<&'a str> {
         .find_map(|entry| entry["value"]["key"].as_str().filter(|key| !key.is_empty()))
 }
 
-fn go_windows(snapshot: &Value) -> Result<Vec<QuotaWindow>> {
+fn go_windows(snapshot: &Value) -> Result<Vec<QuotaWindow>, UsageError> {
     let usage = snapshot["usage"]
         .as_object()
-        .context("OpenCode Go usage missing")?;
+        .ok_or_else(|| UsageError::unusable("OpenCode Go usage missing"))?;
     let bucket: ModelBucket = GO.parse()?;
     ["rolling", "weekly", "monthly"]
         .into_iter()
@@ -219,10 +226,10 @@ fn go_windows(snapshot: &Value) -> Result<Vec<QuotaWindow>> {
                 .as_u64()
                 .and_then(|value| u8::try_from(value).ok())
                 .filter(|value| *value <= MAX_REMAINING_PERCENT)
-                .context("invalid Go quota percentage")?;
+                .ok_or_else(|| UsageError::unusable("invalid Go quota percentage"))?;
             let resets_at = meter["resetsAt"]
                 .as_str()
-                .context("Go quota reset missing")?
+                .ok_or_else(|| UsageError::unusable("Go quota reset missing"))?
                 .parse::<DateTime<Utc>>()?;
             let remaining = if meter["status"] == "rate-limited" {
                 0
@@ -239,7 +246,7 @@ fn go_windows(snapshot: &Value) -> Result<Vec<QuotaWindow>> {
         .collect()
 }
 
-fn read_openrouter(snapshot: &Value, result: &mut ProbeOutput) -> Result<()> {
+fn read_openrouter(snapshot: &Value, result: &mut ProbeOutput) -> Result<(), UsageError> {
     let data = &snapshot["data"];
     let key_budget = data["limit_remaining"]
         .as_f64()
@@ -290,13 +297,16 @@ fn opencode_output(
     profile: &ProfileEnvironment,
     args: &[&str],
     caller: &dyn Caller,
-) -> Result<Vec<u8>> {
+) -> Result<Vec<u8>, UsageError> {
     let mut cmd = Command::new(executable);
     cmd.args(args);
     profile.apply_to_command(&mut cmd);
     let output = run_bounded_output(&mut cmd, TIMEOUT, RESPONSE_LIMIT, "OpenCode", caller)?;
     if !output.status.success() {
-        bail!("OpenCode command failed with {}", output.status);
+        return Err(UsageError::unusable(format!(
+            "OpenCode command failed with {}",
+            output.status
+        )));
     }
     Ok(output.stdout)
 }

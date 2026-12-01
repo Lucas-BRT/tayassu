@@ -3,7 +3,6 @@
 use crate::opencode::{self, copilot_probe_mutex};
 use crate::{ProbeOutput, QuotaServer, StructuredReading, UsageError, quota_source};
 use crate::{claude, rpc};
-use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use std::path::Path;
 use std::process::Command as ProcessCommand;
@@ -32,7 +31,7 @@ pub fn read_account(
     paths: &XdgPaths,
     now: DateTime<Utc>,
     caller: &dyn Caller,
-) -> Result<ProbeOutput> {
+) -> Result<ProbeOutput, UsageError> {
     let source = quota_source(account.provider);
     let mutex = source
         .is_some_and(crate::QuotaSource::probes_one_at_a_time)
@@ -49,8 +48,7 @@ pub fn read_account(
     let Some(source) = source else {
         return Err(UsageError::ProbeNotImplemented {
             provider: account.provider,
-        }
-        .into());
+        });
     };
     match source.structured_reading() {
         Some(StructuredReading::ModelCatalog) => {
@@ -80,13 +78,11 @@ pub fn read_account(
     }
 
     if let Some(local_result) = source.probe_local(account, &env_profile, now) {
-        return local_result.map_err(Into::into);
+        return local_result;
     }
 
     let Some(spec) = source.probe_command() else {
-        return source
-            .parse_usage_output(account, "", now)
-            .map_err(Into::into);
+        return source.parse_usage_output(account, "", now);
     };
 
     let output = probe_process(account, &executable, &env_profile, &spec.args, caller)?;
@@ -100,11 +96,10 @@ pub fn read_account(
     let reported_auth_failure = source.failed_status_may_ask_for_login()
         && matches!(parsed, Err(UsageError::AuthenticationRequired { .. }));
     if !output.status.success() && !reported_auth_failure {
-        bail!(
-            "probe '{}' exited with {}",
-            executable.display(),
-            output.status
-        );
+        return Err(UsageError::ProbeFailed {
+            executable,
+            status: output.status,
+        });
     }
     let mut parsed = parsed?;
     if source.reads_usage_screen() {
@@ -128,7 +123,7 @@ fn server_reading(
     executable: &Path,
     env_profile: &ProfileEnvironment,
     server: QuotaServer,
-) -> Result<Option<ProbeOutput>> {
+) -> Result<Option<ProbeOutput>, UsageError> {
     let mut command = ProcessCommand::new(executable);
     env_profile.apply_to_command(&mut command);
     let snapshot = match rpc::read_quota(command, server) {
@@ -156,7 +151,7 @@ fn probe_process(
     env_profile: &ProfileEnvironment,
     args: &[String],
     caller: &dyn Caller,
-) -> Result<std::process::Output> {
+) -> Result<std::process::Output, UsageError> {
     let mut cmd = ProcessCommand::new(executable);
     cmd.args(args);
     env_profile.apply_to_command(&mut cmd);
@@ -168,11 +163,9 @@ fn probe_process(
         &format!("{} probe", account.provider),
         caller,
     )
-    .with_context(|| {
-        format!(
-            "failed to run probe '{}' for account '{}'",
-            executable.display(),
-            account.id
-        )
+    .map_err(|source| UsageError::ProbeNotRun {
+        executable: executable.to_path_buf(),
+        account_id: account.id.clone(),
+        source,
     })
 }

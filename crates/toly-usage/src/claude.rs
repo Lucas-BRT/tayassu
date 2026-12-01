@@ -4,8 +4,7 @@ mod control;
 pub(crate) mod status;
 pub(crate) mod statusline;
 
-use crate::ProbeOutput;
-use anyhow::{Context, Result, bail};
+use crate::{ProbeOutput, UsageError};
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use std::io::{Read, Write};
@@ -43,7 +42,7 @@ pub(crate) fn read(
     executable: &Path,
     profile: &toly_providers::ProfileEnvironment,
     now: DateTime<Utc>,
-) -> Result<ProbeOutput> {
+) -> Result<ProbeOutput, UsageError> {
     match requested(executable, profile, now) {
         Ok(output) => Ok(output),
         Err(error) => {
@@ -60,13 +59,15 @@ fn requested(
     executable: &Path,
     profile: &toly_providers::ProfileEnvironment,
     now: DateTime<Utc>,
-) -> Result<ProbeOutput> {
+) -> Result<ProbeOutput, UsageError> {
     let answer = control::request_usage(executable, profile)?;
     let output = crate::parse_quota_snapshot(toly_core::ProviderKind::Claude, &answer)?;
     // The CLI can hand out an old reading without saying so; a window that should
     // already have reset gives it away.
     if output.windows.iter().any(|window| window.has_reset_at(now)) {
-        bail!("Claude usage answer is older than one of its resets");
+        return Err(UsageError::unusable(
+            "Claude usage answer is older than one of its resets",
+        ));
     }
     Ok(output)
 }
@@ -82,18 +83,48 @@ enum Phase {
     Panel,
 }
 
+impl Phase {
+    /// What to type on `screen` in this phase, and the phase that follows. `None` while
+    /// the screen asks for nothing.
+    fn answer(self, screen: &str) -> Option<(&'static [u8], Self)> {
+        let has_line = |wanted: &str| screen.lines().any(|line| line.trim() == wanted);
+        match self {
+            // Only accept trust for the empty, private directory the probe runs in.
+            Self::Prompt
+                if screen.contains("Accessing workspace:")
+                    && has_line("❯ No, exit")
+                    && has_line("Yes, I trust this folder") =>
+            {
+                Some((b"\x1b[B", Self::ProbeTrust))
+            }
+            Self::ProbeTrust if has_line("❯ Yes, I trust this folder") => {
+                Some((b"\r", Self::Prompt))
+            }
+            Self::Prompt if has_line("❯") && !screen.contains("Do you trust") => {
+                Some((b"/usage", Self::Menu))
+            }
+            Self::Menu if confirms_usage_command(screen) => Some((b"\r", Self::Panel)),
+            _ => None,
+        }
+    }
+}
+
 fn read_screen(
     executable: &Path,
     profile: &toly_providers::ProfileEnvironment,
     now: DateTime<Utc>,
-) -> Result<Vec<QuotaWindow>> {
-    let pair = native_pty_system().openpty(PtySize {
-        rows: ROWS,
-        cols: COLS,
-        pixel_width: 0,
-        pixel_height: 0,
-    })?;
-    let cwd = tempfile::tempdir().context("failed to create isolated Claude probe directory")?;
+) -> Result<Vec<QuotaWindow>, UsageError> {
+    let pair = native_pty_system()
+        .openpty(PtySize {
+            rows: ROWS,
+            cols: COLS,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .map_err(UsageError::terminal)?;
+    let cwd = tempfile::tempdir().map_err(UsageError::step(
+        "failed to create isolated Claude probe directory",
+    ))?;
     let mut command = CommandBuilder::new(executable);
     command.cwd(cwd.path());
     command.args(ISOLATION_ARGS);
@@ -106,9 +137,15 @@ fn read_screen(
     command.env("TERM", "xterm-256color");
     command.env("LANG", "C.UTF-8");
     command.env("TZ", "UTC");
-    let mut reader = pair.master.try_clone_reader()?;
-    let mut writer = pair.master.take_writer()?;
-    let mut child = pair.slave.spawn_command(command)?;
+    let mut reader = pair
+        .master
+        .try_clone_reader()
+        .map_err(UsageError::terminal)?;
+    let mut writer = pair.master.take_writer().map_err(UsageError::terminal)?;
+    let mut child = pair
+        .slave
+        .spawn_command(command)
+        .map_err(UsageError::terminal)?;
     drop(pair.slave);
 
     let (sender, receiver) = sync_channel(16);
@@ -140,46 +177,15 @@ fn read_screen(
                 }
                 Err(_) => break,
             }
-            let screen = terminal.screen().contents();
-            match phase {
-                // Only accept trust for the empty, private directory created above.
-                Phase::Prompt
-                    if screen.contains("Accessing workspace:")
-                        && screen.lines().any(|line| line.trim() == "❯ No, exit")
-                        && screen
-                            .lines()
-                            .any(|line| line.trim() == "Yes, I trust this folder") =>
-                {
-                    writer.write_all(b"\x1b[B")?;
-                    writer.flush()?;
-                    phase = Phase::ProbeTrust;
-                }
-                Phase::ProbeTrust
-                    if screen
-                        .lines()
-                        .any(|line| line.trim() == "❯ Yes, I trust this folder") =>
-                {
-                    writer.write_all(b"\r")?;
-                    writer.flush()?;
-                    phase = Phase::Prompt;
-                }
-                Phase::Prompt
-                    if screen.lines().any(|line| line.trim() == "❯")
-                        && !screen.contains("Do you trust") =>
-                {
-                    writer.write_all(b"/usage")?;
-                    writer.flush()?;
-                    phase = Phase::Menu;
-                }
-                Phase::Menu if confirms_usage_command(&screen) => {
-                    writer.write_all(b"\r")?;
-                    writer.flush()?;
-                    phase = Phase::Panel;
-                }
-                _ => {}
+            if let Some((keys, next)) = phase.answer(&terminal.screen().contents()) {
+                writer.write_all(keys)?;
+                writer.flush()?;
+                phase = next;
             }
         }
-        bail!("Claude Code did not return an identifiable plan-usage screen")
+        Err(UsageError::unusable(
+            "Claude Code did not return an identifiable plan-usage screen",
+        ))
     })();
 
     drop(writer);
@@ -187,7 +193,7 @@ fn read_screen(
     let _ = child.kill();
     child
         .wait()
-        .context("failed to reap Claude Code usage probe")?;
+        .map_err(UsageError::step("failed to reap Claude Code usage probe"))?;
     let _ = reader_handle.join();
     result
 }
@@ -225,9 +231,11 @@ fn resolve_claude_bucket(label: &str) -> Option<ModelBucket> {
     }
 }
 
-fn parse_screen(screen: &str, now: DateTime<Utc>) -> Result<Option<Vec<QuotaWindow>>> {
+fn parse_screen(screen: &str, now: DateTime<Utc>) -> Result<Option<Vec<QuotaWindow>>, UsageError> {
     if screen.contains("Showing last-known usage") {
-        bail!("Claude Code reported a cached usage snapshot");
+        return Err(UsageError::unusable(
+            "Claude Code reported a cached usage snapshot",
+        ));
     }
 
     let mut windows = Vec::new();
@@ -251,8 +259,9 @@ fn parse_screen(screen: &str, now: DateTime<Utc>) -> Result<Option<Vec<QuotaWind
             });
         }
         if let (Some(remaining), Some(reset)) = (*reading, line.strip_prefix("Resets ")) {
-            let resets_at = parse_reset(reset, now)
-                .with_context(|| format!("unknown Claude Code reset format: {reset}"))?;
+            let resets_at = parse_reset(reset, now).ok_or_else(|| {
+                UsageError::unusable(format!("unknown Claude Code reset format: {reset}"))
+            })?;
             windows.push(QuotaWindow {
                 window_name: name.clone(),
                 bucket: bucket.clone(),
@@ -338,6 +347,28 @@ Resets Jan 2, 7:59am (UTC)";
             windows[2].resets_at,
             Some("2027-01-02T07:59:00Z".parse().expect("reset"))
         );
+    }
+
+    #[test]
+    fn each_screen_is_answered_only_in_its_own_phase() {
+        let trust = "Accessing workspace:\n❯ No, exit\n  Yes, I trust this folder";
+        let steps: [(Phase, &str, &[u8]); 4] = [
+            (Phase::Prompt, trust, b"\x1b[B"),
+            (Phase::ProbeTrust, "❯ Yes, I trust this folder", b"\r"),
+            (Phase::Prompt, "❯", b"/usage"),
+            (
+                Phase::Menu,
+                "❯ /usage    Show session cost, plan usage, and activity stats",
+                b"\r",
+            ),
+        ];
+
+        for (phase, screen, keys) in steps {
+            let (typed, _) = phase.answer(screen).expect(screen);
+            assert_eq!(typed, keys, "{screen}");
+            assert!(Phase::Panel.answer(screen).is_none(), "{screen}");
+        }
+        assert!(Phase::Prompt.answer("Do you trust this?\n❯").is_none());
     }
 
     #[test]

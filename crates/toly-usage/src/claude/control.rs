@@ -1,7 +1,7 @@
 //! Asks Claude Code for the plan usage over its stream-json protocol. Only control
 //! requests are written: no message is ever sent to a model.
 
-use anyhow::{Context, Result, bail};
+use crate::UsageError;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
@@ -33,8 +33,13 @@ const TURN_TYPES: [&str; 3] = ["assistant", "user", "result"];
 ///
 /// Fails if the CLI cannot be started, does not answer in time, refuses a request or
 /// starts a conversation.
-pub(super) fn request_usage(executable: &Path, profile: &ProfileEnvironment) -> Result<Value> {
-    let cwd = tempfile::tempdir().context("failed to create isolated Claude probe directory")?;
+pub(super) fn request_usage(
+    executable: &Path,
+    profile: &ProfileEnvironment,
+) -> Result<Value, UsageError> {
+    let cwd = tempfile::tempdir().map_err(UsageError::step(
+        "failed to create isolated Claude probe directory",
+    ))?;
     let mut command = Command::new(executable);
     command
         .current_dir(cwd.path())
@@ -46,23 +51,25 @@ pub(super) fn request_usage(executable: &Path, profile: &ProfileEnvironment) -> 
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .context("failed to start Claude Code")?;
+        .map_err(UsageError::step("failed to start Claude Code"))?;
     let result = exchange(&mut child);
     // A CLI that already exited cannot be killed.
     let _ = child.kill();
-    child.wait().context("failed to reap Claude Code")?;
+    child
+        .wait()
+        .map_err(UsageError::step("failed to reap Claude Code"))?;
     result
 }
 
-fn exchange(child: &mut std::process::Child) -> Result<Value> {
+fn exchange(child: &mut std::process::Child) -> Result<Value, UsageError> {
     let mut input = child
         .stdin
         .take()
-        .context("Claude Code stdin unavailable")?;
+        .ok_or_else(|| UsageError::unusable("Claude Code stdin unavailable"))?;
     let output = child
         .stdout
         .take()
-        .context("Claude Code stdout unavailable")?;
+        .ok_or_else(|| UsageError::unusable("Claude Code stdout unavailable"))?;
     let (sender, receiver) = channel();
     // The thread ends when the child is killed and its output closes.
     std::thread::spawn(move || {
@@ -86,7 +93,7 @@ fn exchange(child: &mut std::process::Child) -> Result<Value> {
     receive(&receiver, "2", start)
 }
 
-fn send(input: &mut impl Write, id: &str, request: &Value) -> Result<()> {
+fn send(input: &mut impl Write, id: &str, request: &Value) -> Result<(), UsageError> {
     let line = json!({"type": "control_request", "request_id": id, "request": request});
     writeln!(input, "{line}")?;
     input.flush()?;
@@ -94,26 +101,31 @@ fn send(input: &mut impl Write, id: &str, request: &Value) -> Result<()> {
 }
 
 /// Waits for the answer to request `id`, passing over unrelated lines.
-fn receive(lines: &Receiver<Vec<u8>>, id: &str, start: Instant) -> Result<Value> {
+fn receive(lines: &Receiver<Vec<u8>>, id: &str, start: Instant) -> Result<Value, UsageError> {
     loop {
-        let left = DEADLINE
-            .checked_sub(start.elapsed())
-            .context("Claude Code did not answer before the deadline")?;
+        let left = DEADLINE.checked_sub(start.elapsed()).ok_or_else(|| {
+            UsageError::unusable("Claude Code did not answer before the deadline")
+        })?;
         let line = lines
             .recv_timeout(left)
-            .context("Claude Code did not answer")?;
+            .map_err(|source| UsageError::NoAnswer {
+                waiting: "Claude Code did not answer",
+                source,
+            })?;
         let Ok(mut message) = serde_json::from_slice::<Value>(&line) else {
             continue;
         };
         let kind = message["type"].as_str().unwrap_or_default();
         if TURN_TYPES.contains(&kind) {
-            bail!("Claude Code started a conversation instead of answering");
+            return Err(UsageError::unusable(
+                "Claude Code started a conversation instead of answering",
+            ));
         }
         if kind != "control_response" || message["response"]["request_id"] != id {
             continue;
         }
         if message["response"]["subtype"] != "success" {
-            bail!("Claude Code refused a usage request");
+            return Err(UsageError::unusable("Claude Code refused a usage request"));
         }
         return Ok(message["response"]["response"].take());
     }
@@ -129,7 +141,7 @@ mod tests {
     use toly_providers::AdapterRegistry;
 
     /// Runs `request_usage` against a shell script standing for Claude Code.
-    fn ask(script: &str) -> Result<Value> {
+    fn ask(script: &str) -> Result<Value, UsageError> {
         let dir = TempDir::new().expect("temp dir");
         let fake = dir.path().join("claude");
         fs::write(&fake, format!("#!/bin/sh\n{script}\n")).expect("write fake");

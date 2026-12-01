@@ -1,5 +1,4 @@
-use crate::QuotaServer;
-use anyhow::{Context, Result, bail};
+use crate::{QuotaServer, UsageError};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Command, Stdio};
@@ -15,7 +14,7 @@ const MAX_HEADER_LINES: usize = 16;
 const INITIALIZE_ID: u64 = 1;
 const QUOTA_ID: u64 = 2;
 
-pub(crate) fn read_quota(mut command: Command, server: QuotaServer) -> Result<Value> {
+pub(crate) fn read_quota(mut command: Command, server: QuotaServer) -> Result<Value, UsageError> {
     let framed = server == QuotaServer::CopilotServer;
     if framed {
         command.args(["--server", "--stdio"]);
@@ -27,17 +26,17 @@ pub(crate) fn read_quota(mut command: Command, server: QuotaServer) -> Result<Va
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .context("failed to start quota server")?;
+        .map_err(UsageError::step("failed to start quota server"))?;
     let mut reader_handle = None;
     let result = (|| {
         let mut input = child
             .stdin
             .take()
-            .context("quota server stdin unavailable")?;
+            .ok_or_else(|| UsageError::unusable("quota server stdin unavailable"))?;
         let output = child
             .stdout
             .take()
-            .context("quota server stdout unavailable")?;
+            .ok_or_else(|| UsageError::unusable("quota server stdout unavailable"))?;
         let (sender, receiver) = channel();
         reader_handle = Some(std::thread::spawn(move || {
             let mut reader = BufReader::new(output);
@@ -83,14 +82,16 @@ pub(crate) fn read_quota(mut command: Command, server: QuotaServer) -> Result<Va
         receive(&receiver, QUOTA_ID, start)
     })();
     let _ = child.kill();
-    child.wait().context("failed to reap quota server")?;
+    child
+        .wait()
+        .map_err(UsageError::step("failed to reap quota server"))?;
     if let Some(handle) = reader_handle {
         let _ = handle.join();
     }
     result
 }
 
-fn send(input: &mut impl Write, value: &Value, framed: bool) -> Result<()> {
+fn send(input: &mut impl Write, value: &Value, framed: bool) -> Result<(), UsageError> {
     let body = serde_json::to_vec(value)?;
     if framed {
         write!(input, "Content-Length: {}\r\n\r\n", body.len())?;
@@ -103,27 +104,42 @@ fn send(input: &mut impl Write, value: &Value, framed: bool) -> Result<()> {
     Ok(())
 }
 
-fn receive(receiver: &Receiver<Result<Value>>, id: u64, start: Instant) -> Result<Value> {
+fn receive(
+    receiver: &Receiver<Result<Value, UsageError>>,
+    id: u64,
+    start: Instant,
+) -> Result<Value, UsageError> {
     loop {
         let remaining = DEADLINE
             .checked_sub(start.elapsed())
-            .context("quota server did not respond before deadline")?;
+            .ok_or_else(|| UsageError::unusable("quota server did not respond before deadline"))?;
         let reply = receiver
             .recv_timeout(remaining)
-            .context("quota server did not respond")??;
+            .map_err(|source| UsageError::NoAnswer {
+                waiting: "quota server did not respond",
+                source,
+            })??;
         if reply["id"] == id {
             if reply.get("error").is_some() {
-                bail!("quota RPC request failed");
+                return Err(UsageError::unusable("quota RPC request failed"));
             }
             return reply
                 .get("result")
                 .cloned()
-                .context("quota RPC result missing");
+                .ok_or_else(|| UsageError::unusable("quota RPC result missing"));
         }
     }
 }
 
-fn read_frame(reader: &mut impl BufRead, framed: bool) -> Result<Value> {
+/// The body of one frame, which has to be JSON.
+fn parse_frame(body: &[u8]) -> Result<Value, UsageError> {
+    serde_json::from_slice(body).map_err(|source| UsageError::InvalidJson {
+        what: "invalid quota JSON",
+        source,
+    })
+}
+
+fn read_frame(reader: &mut impl BufRead, framed: bool) -> Result<Value, UsageError> {
     if !framed {
         let mut line = Vec::new();
         if reader
@@ -132,9 +148,11 @@ fn read_frame(reader: &mut impl BufRead, framed: bool) -> Result<Value> {
             == 0
             || line.len() > MAX_FRAME
         {
-            bail!("quota server closed stdout or exceeded the frame limit");
+            return Err(UsageError::unusable(
+                "quota server closed stdout or exceeded the frame limit",
+            ));
         }
-        return serde_json::from_slice(&line).context("invalid quota JSON");
+        return parse_frame(&line);
     }
 
     let mut content_length: Option<usize> = None;
@@ -143,17 +161,23 @@ fn read_frame(reader: &mut impl BufRead, framed: bool) -> Result<Value> {
         header.clear();
         let read = reader.take(MAX_FRAME as u64).read_line(&mut header)?;
         if read == 0 {
-            bail!("quota server closed stdout before completing headers");
+            return Err(UsageError::unusable(
+                "quota server closed stdout before completing headers",
+            ));
         }
         let trimmed = header.trim_end_matches(['\r', '\n']);
         if trimmed.is_empty() {
-            let length = content_length.context("missing Content-Length in quota RPC header")?;
+            let length = content_length.ok_or_else(|| {
+                UsageError::unusable("missing Content-Length in quota RPC header")
+            })?;
             if length > MAX_FRAME {
-                bail!("quota RPC frame exceeds maximum allowed size");
+                return Err(UsageError::unusable(
+                    "quota RPC frame exceeds maximum allowed size",
+                ));
             }
             let mut body = vec![0; length];
             reader.read_exact(&mut body)?;
-            return serde_json::from_slice(&body).context("invalid quota JSON");
+            return parse_frame(&body);
         }
         if let Some((name, value)) = trimmed.split_once(':')
             && name.trim().eq_ignore_ascii_case("content-length")
@@ -162,11 +186,13 @@ fn read_frame(reader: &mut impl BufRead, framed: bool) -> Result<Value> {
                 value
                     .trim()
                     .parse::<usize>()
-                    .context("invalid Content-Length value")?,
+                    .map_err(UsageError::FrameLength)?,
             );
         }
     }
-    bail!("too many header lines in quota RPC frame")
+    Err(UsageError::unusable(
+        "too many header lines in quota RPC frame",
+    ))
 }
 
 #[cfg(test)]

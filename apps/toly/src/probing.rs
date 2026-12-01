@@ -272,13 +272,13 @@ struct HostBackend<'a> {
 
 impl ProbeBackend for HostBackend<'_> {
     fn probe(&self, account: &AccountConfig) -> Result<ProbeOutput> {
-        read_account(
+        Ok(read_account(
             account,
             self.configured_accounts,
             self.paths,
             Utc::now(),
             &Console,
-        )
+        )?)
     }
 
     fn interrupted(&self) -> bool {
