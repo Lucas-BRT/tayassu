@@ -42,6 +42,40 @@ fn passive_rate_limit_detection_records_cooldown() {
     );
 }
 
+/// The `agy` answer of the report: the quota of its third-party models is used up, with
+/// the reset some six days ahead.
+#[test]
+fn agy_third_party_quota_keeps_the_reported_reset_on_the_claude_bucket() {
+    const HOURS: i64 = 136;
+    const MINUTES: i64 = 12;
+    let account = AccountConfig::new(
+        "agy-pro".parse().expect("id"),
+        ProviderKind::Agy,
+        "Pro".parse().expect("label"),
+    );
+    let now = Utc::now();
+    let output = format!("Error: 429 Third-party quota reached. Resets in {HOURS}h{MINUTES}m.");
+    let detect = |bucket: &ModelBucket| {
+        AgyAdapter
+            .detect_rate_limit(&account, bucket, &output, now)
+            .expect("rate limit")
+    };
+
+    let on_default = detect(&ModelBucket::default_bucket());
+
+    assert_eq!(on_default.bucket.as_str(), "claude");
+    assert_eq!(
+        on_default
+            .resets_at
+            .signed_duration_since(now)
+            .num_minutes(),
+        HOURS * 60 + MINUTES
+    );
+    // A run that named its bucket keeps it.
+    let gemini: ModelBucket = "gemini".parse().expect("bucket");
+    assert_eq!(detect(&gemini).bucket, gemini);
+}
+
 #[test]
 fn rate_limit_detection_ignores_embedded_429_and_prefers_retry_hint() {
     const FIVE_HOURS_PLUS_RETRY_MINUTES: i64 = 20;
