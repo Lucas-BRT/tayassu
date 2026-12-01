@@ -3,7 +3,9 @@
 use crate::error::ProviderError;
 use crate::isolation::files::write_bytes_atomic;
 use crate::isolation::strategy::{JsonKeyMerge, SharedLink};
+use serde_json::{Map, Value};
 use std::fs;
+use std::io::ErrorKind;
 use std::path::Path;
 use toly_core::RelativeLink;
 
@@ -61,99 +63,107 @@ fn filter_toml_keys(bytes: &[u8], keys: &[&str]) -> Option<Vec<u8>> {
     toml::to_string_pretty(&table).ok().map(String::into_bytes)
 }
 
+/// The settings of a JSON file, by their top-level names.
+type Settings = Map<String, Value>;
+
+impl JsonKeyMerge {
+    /// What the file of the real home has to share: the listed keys that hold something.
+    /// A file that is missing or cannot be understood has nothing.
+    fn shared_settings(&self, real_home: &Path) -> Settings {
+        let path = real_home.join(RelativeLink::declared(self.source_rel));
+        let read = path.is_file().then(|| fs::read_to_string(path).ok());
+        let Some(Ok(Value::Object(mut all))) = read.flatten().map(|raw| serde_json::from_str(&raw))
+        else {
+            return Settings::new();
+        };
+        self.keys
+            .iter()
+            .filter_map(|&key| all.remove_entry(key))
+            .filter(|(_, value)| holds_something(value))
+            .collect()
+    }
+
+    /// The settings of the profile file at `path` that more may be added to. `None`
+    /// leaves it as it is: a link, a directory, a file that is not a JSON object, or
+    /// nothing where nothing is to be created.
+    fn own_settings(&self, path: &Path) -> Result<Option<Settings>, ProviderError> {
+        let io_error = |source| ProviderError::Io {
+            path: path.to_path_buf(),
+            source,
+        };
+        match path.symlink_metadata() {
+            // A link is not a file here, so it is never written through.
+            Ok(meta) if meta.is_file() => {
+                let raw = fs::read_to_string(path).map_err(io_error)?;
+                Ok(serde_json::from_str(&raw).ok())
+            }
+            Ok(_) => Ok(None),
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                Ok(self.create_if_missing.then(Settings::new))
+            }
+            Err(error) => Err(io_error(error)),
+        }
+    }
+}
+
+/// Whether `value` is worth carrying over: not null, and not an empty object or list.
+fn holds_something(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Object(map) => !map.is_empty(),
+        Value::Array(list) => !list.is_empty(),
+        _ => true,
+    }
+}
+
+/// Adds to `own` what it does not have of `shared`: a missing setting whole, and the
+/// missing entries of a setting that is an object on both sides. What `own` has always
+/// stays. Returns whether anything was added.
+fn add_missing(own: &mut Settings, shared: Settings) -> bool {
+    let mut added = false;
+    for (key, value) in shared {
+        match (own.get_mut(&key), value) {
+            (None, value) => {
+                own.insert(key, value);
+                added = true;
+            }
+            (Some(Value::Object(entries)), Value::Object(more)) => {
+                for (name, entry) in more {
+                    if !entries.contains_key(&name) {
+                        entries.insert(name, entry);
+                        added = true;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    added
+}
+
+/// Adds to a JSON file of the profile at `state_root` what the same file of the real
+/// home has to share, writing it only if that added something.
 pub(in crate::isolation) fn merge_json_keys(
     state_root: &Path,
     real_home: &Path,
     merge: &JsonKeyMerge,
 ) -> Result<(), ProviderError> {
-    let src_rel = RelativeLink::declared(merge.source_rel);
-    let dst_rel = RelativeLink::declared(merge.dest_rel);
-    let source_path = real_home.join(src_rel);
-    if !source_path.is_file() {
+    let shared = merge.shared_settings(real_home);
+    if shared.is_empty() {
         return Ok(());
     }
-    let Ok(raw_source) = fs::read_to_string(&source_path) else {
-        return Ok(());
-    };
-    let Ok(serde_json::Value::Object(source_map)) = serde_json::from_str(&raw_source) else {
+    let path = state_root.join(RelativeLink::declared(merge.dest_rel));
+    let Some(mut own) = merge.own_settings(&path)? else {
         return Ok(());
     };
-
-    let mut extracted = serde_json::Map::new();
-    for &key in merge.keys {
-        if let Some(val) = source_map.get(key) {
-            let non_trivial = match val {
-                serde_json::Value::Null => false,
-                serde_json::Value::Object(map) => !map.is_empty(),
-                serde_json::Value::Array(arr) => !arr.is_empty(),
-                _ => true,
-            };
-            if non_trivial {
-                extracted.insert(key.to_owned(), val.clone());
-            }
-        }
-    }
-    if extracted.is_empty() {
+    if !add_missing(&mut own, shared) {
         return Ok(());
     }
-
-    let dest_path = state_root.join(dst_rel);
-    let mut dest_map = match dest_path.symlink_metadata() {
-        Ok(meta) if meta.file_type().is_symlink() => return Ok(()),
-        Ok(meta) if meta.is_file() => {
-            let raw_dest = fs::read_to_string(&dest_path).map_err(|source| ProviderError::Io {
-                path: dest_path.clone(),
-                source,
-            })?;
-            let Ok(serde_json::Value::Object(existing)) = serde_json::from_str(&raw_dest) else {
-                // Preserve non-object or custom placeholder files without failing profile prep.
-                return Ok(());
-            };
-            existing
-        }
-        Ok(_) => return Ok(()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            if !merge.create_if_missing {
-                return Ok(());
-            }
-            serde_json::Map::new()
-        }
-        Err(source) => {
-            return Err(ProviderError::Io {
-                path: dest_path,
-                source,
-            });
-        }
-    };
-
-    let mut changed = false;
-    for (key, host_val) in extracted {
-        match (dest_map.get_mut(&key), host_val) {
-            (Some(serde_json::Value::Object(dst_sub)), serde_json::Value::Object(src_sub)) => {
-                for (sub_k, sub_v) in src_sub {
-                    if !dst_sub.contains_key(&sub_k) {
-                        dst_sub.insert(sub_k, sub_v);
-                        changed = true;
-                    }
-                }
-            }
-            (None, val) => {
-                dest_map.insert(key, val);
-                changed = true;
-            }
-            _ => {}
-        }
-    }
-
-    if changed {
-        let serialized = serde_json::to_vec_pretty(&dest_map).map_err(|err| ProviderError::Io {
-            path: dest_path.clone(),
-            source: err.into(),
-        })?;
-        write_bytes_atomic(&dest_path, &serialized)?;
-    }
-
-    Ok(())
+    let body = serde_json::to_vec_pretty(&own).map_err(|error| ProviderError::Io {
+        path: path.clone(),
+        source: error.into(),
+    })?;
+    write_bytes_atomic(&path, &body)
 }
 
 /// Writes `port` into the service config at `path`, keeping any existing port or other keys.
@@ -214,7 +224,7 @@ mod service_config_tests {
 #[cfg(test)]
 mod merge_tests {
     use super::*;
-    use serde_json::{Value, json};
+    use serde_json::json;
     use tempfile::TempDir;
 
     /// Where the fixtures keep the file of the real home and the one of the profile.
