@@ -81,13 +81,19 @@ impl Scroll {
         let Some(age) = self.running(now) else {
             return target;
         };
-        let left = 1.0 - age.as_secs_f64() / SCROLL.as_secs_f64();
-        let covered = 1.0 - left * left * left;
-        let distance = f64::from(target) - f64::from(self.from);
+        // What is still to cover shrinks with the cube of the time left. The column is
+        // computed times `whole` and then rounded, halves up.
+        let whole = SCROLL.as_nanos().pow(3);
+        let left = SCROLL.saturating_sub(age).as_nanos().pow(3);
+        let still = u128::from(self.from.abs_diff(target)) * left;
+        let end = u128::from(target) * whole;
+        let scaled = if self.from < target {
+            end - still
+        } else {
+            end + still
+        };
         // The result lies between two column numbers.
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let column = (f64::from(self.from) + distance * covered).round() as u16;
-        column
+        u16::try_from((2 * scaled + whole) / (2 * whole)).unwrap_or(target)
     }
 
     fn running(self, now: Duration) -> Option<Duration> {
