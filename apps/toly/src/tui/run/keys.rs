@@ -239,6 +239,78 @@ impl Interface {
         }
     }
 
+    /// Leaves the open screen for the home.
+    fn go_home(&mut self) -> Step {
+        self.screen = Screen::Home;
+        Step::Stay
+    }
+
+    fn on_home_key(
+        &mut self,
+        code: KeyCode,
+        modifiers: KeyModifiers,
+        shown: Shown<'_>,
+        elapsed: Duration,
+    ) -> Step {
+        let animate = self.mascot.motion.animates();
+        let effect = self
+            .home
+            .handle_key(code, modifiers, shown.model, elapsed, animate);
+        self.on_home_effect(effect, shown)
+    }
+
+    /// What the event loop is asked for by the routing screen.
+    fn on_routing_effect(&mut self, effect: RoutingEffect) -> Step {
+        match effect {
+            RoutingEffect::None => Step::Stay,
+            RoutingEffect::Back => self.go_home(),
+            RoutingEffect::Quit => Step::Quit,
+            RoutingEffect::Save(change) => Step::Manage(Manage::Route(change)),
+        }
+    }
+
+    /// What the event loop is asked for by the settings.
+    fn on_settings_effect(&mut self, effect: SettingsEffect) -> Step {
+        match effect {
+            SettingsEffect::None => Step::Stay,
+            SettingsEffect::Back => self.go_home(),
+            SettingsEffect::Quit => Step::Quit,
+            SettingsEffect::Save(change) => Step::Manage(Manage::Prefer(change)),
+        }
+    }
+
+    /// What the event loop is asked for by the doctor.
+    fn on_doctor_effect(&mut self, effect: DoctorEffect) -> Step {
+        match effect {
+            DoctorEffect::None => Step::Stay,
+            DoctorEffect::Back => self.go_home(),
+            DoctorEffect::Quit => Step::Quit,
+            DoctorEffect::Check => Step::Manage(Manage::Check),
+        }
+    }
+
+    /// What the event loop is asked for by the maintenance screen.
+    fn on_maintenance_effect(&mut self, effect: MaintenanceEffect) -> Step {
+        match effect {
+            MaintenanceEffect::None => Step::Stay,
+            MaintenanceEffect::Back => self.go_home(),
+            MaintenanceEffect::Quit => Step::Quit,
+            MaintenanceEffect::Check => Step::Manage(Manage::SearchRelease),
+            MaintenanceEffect::ReadPlan => Step::Manage(Manage::ReadUninstallPlan),
+            MaintenanceEffect::Update(tag) => Step::Update(tag),
+        }
+    }
+
+    /// What the event loop is asked for by the setup.
+    fn on_welcome_effect(effect: WelcomeEffect) -> Step {
+        match effect {
+            WelcomeEffect::None => Step::Stay,
+            WelcomeEffect::Quit => Step::Quit,
+            effect => Step::Manage(Manage::Welcome(effect)),
+        }
+    }
+
+    /// Gives one key to the open screen.
     pub(in crate::tui::run) fn on_key(
         &mut self,
         code: KeyCode,
@@ -247,61 +319,29 @@ impl Interface {
         elapsed: Duration,
     ) -> Step {
         match self.screen {
-            Screen::Home => {
-                let animate = self.mascot.motion.animates();
-                let effect = self
-                    .home
-                    .handle_key(code, modifiers, shown.model, elapsed, animate);
-                self.on_home_effect(effect, shown)
-            }
+            Screen::Home => self.on_home_key(code, modifiers, shown, elapsed),
             Screen::Accounts => {
                 let effect = self.accounts.handle_key(code, modifiers, shown.data);
                 self.on_accounts_effect(effect, shown.data.accounts)
             }
             Screen::Options | Screen::DryRun => self.on_options_key(code, modifiers, shown),
-            Screen::Routing => match self.routing.handle_key(code, modifiers) {
-                RoutingEffect::None => Step::Stay,
-                RoutingEffect::Back => {
-                    self.screen = Screen::Home;
-                    Step::Stay
-                }
-                RoutingEffect::Quit => Step::Quit,
-                RoutingEffect::Save(change) => Step::Manage(Manage::Route(change)),
-            },
-            Screen::Settings => match self.settings.handle_key(code, modifiers) {
-                SettingsEffect::None => Step::Stay,
-                SettingsEffect::Back => {
-                    self.screen = Screen::Home;
-                    Step::Stay
-                }
-                SettingsEffect::Quit => Step::Quit,
-                SettingsEffect::Save(change) => Step::Manage(Manage::Prefer(change)),
-            },
-            Screen::Doctor => match self.doctor.handle_key(code, modifiers) {
-                DoctorEffect::None => Step::Stay,
-                DoctorEffect::Back => {
-                    self.screen = Screen::Home;
-                    Step::Stay
-                }
-                DoctorEffect::Quit => Step::Quit,
-                DoctorEffect::Check => Step::Manage(Manage::Check),
-            },
-            Screen::Maintenance => match self.maintenance.handle_key(code, modifiers) {
-                MaintenanceEffect::None => Step::Stay,
-                MaintenanceEffect::Back => {
-                    self.screen = Screen::Home;
-                    Step::Stay
-                }
-                MaintenanceEffect::Quit => Step::Quit,
-                MaintenanceEffect::Check => Step::Manage(Manage::SearchRelease),
-                MaintenanceEffect::ReadPlan => Step::Manage(Manage::ReadUninstallPlan),
-                MaintenanceEffect::Update(tag) => Step::Update(tag),
-            },
-            Screen::Welcome => match self.welcome.handle_key(code, modifiers) {
-                WelcomeEffect::None => Step::Stay,
-                WelcomeEffect::Quit => Step::Quit,
-                effect => Step::Manage(Manage::Welcome(effect)),
-            },
+            Screen::Routing => {
+                let effect = self.routing.handle_key(code, modifiers);
+                self.on_routing_effect(effect)
+            }
+            Screen::Settings => {
+                let effect = self.settings.handle_key(code, modifiers);
+                self.on_settings_effect(effect)
+            }
+            Screen::Doctor => {
+                let effect = self.doctor.handle_key(code, modifiers);
+                self.on_doctor_effect(effect)
+            }
+            Screen::Maintenance => {
+                let effect = self.maintenance.handle_key(code, modifiers);
+                self.on_maintenance_effect(effect)
+            }
+            Screen::Welcome => Self::on_welcome_effect(self.welcome.handle_key(code, modifiers)),
             Screen::Summary => self.on_summary_key(code, modifiers),
         }
     }
