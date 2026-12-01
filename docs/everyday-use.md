@@ -30,6 +30,25 @@ preferred (default 50).
 
 Add `--no-login` to register now and run `toly login claude-work` later.
 
+**Unreleased:** in the dashboard, press `a` on the accounts screens, or choose
+"Add an account" (`/add`) on the home. Everything has a default: choose the
+provider with the arrows and press `enter`. `tab` or the up and down arrows change
+line, and `esc` cancels. A `custom` account also asks for its login paths and
+binary; label, priority, binary and extra paths are under "advanced". The account
+is signed in right after, unless you set "log in" to "later". It does what
+`toly add` does: when the name has a login left from a removed account, nothing is
+added until you pick another name or change the "old login" line to delete it.
+
+To reuse a login that a CLI already has, [import it](getting-started.md#bring-in-your-existing-logins)
+instead.
+
+**Unreleased:** to import in the dashboard, press `i` on the accounts screens, or
+choose `/import` on the home. It lists the installed CLIs: mark them with `space`
+and press `enter`. Those that bring a login start marked. One that would write over
+a login left in a kept profile says so and starts unmarked; marking it writes over
+that login. Otherwise it imports as `toly import` does, keeping the original
+logins; `--refresh` and `--move-auth` are only on the command line.
+
 > **Warning:** if you removed an account without `--purge`, its login stays in the
 > profile. **Unreleased:** adding the same id again for the same provider is
 > refused unless you pass `--replace-login`, which deletes that login so that the
@@ -75,7 +94,7 @@ toly ls --json
 | `STATE` | Meaning |
 | --- | --- |
 | `READY` | Nothing recorded blocks the default quota bucket. It also appears for accounts never probed, or when only a sub-model is blocked. |
-| `COOLDOWN (…)` | Blocked until the countdown ends. |
+| `COOLDOWN (<time left>)` | Blocked until the countdown ends. |
 | `EXHAUSTED` | A recorded quota window has nothing left. |
 | `AUTH` | The last probe said a login is needed. |
 | `ERROR` | The last probe failed for another reason. |
@@ -171,8 +190,8 @@ otherwise offers the fix.
 | `?` | Show or close the list of keys. |
 | `Ctrl-C` | Quit. `/quit` does too. |
 
-Commands the dashboard does not have yet, such as `/add` or `/doctor`, show the
-command line that does the same.
+`/setup`, which the dashboard does not have, shows the command line that does the
+same.
 
 ### Accounts
 
@@ -197,7 +216,8 @@ cooldown and OpenRouter budget.
 | `s` | Cycle the sort order: state, configuration, priority, provider. |
 | `f` | Cycle the filter: all, problems, ready. |
 | `p` | Cycle the provider filter. |
-| `a` | Show the command that adds an account. |
+| `a` | [Add an account](#add-an-account). |
+| `i` | [Import installed CLIs](#add-an-account). |
 | `?` | Show or close the list of keys. |
 | `q`, `Esc` | Go back to the home. |
 | `Ctrl-C` | Quit. |
@@ -205,12 +225,14 @@ cooldown and OpenRouter budget.
 The detail shows the profile directory, what the account
 [shares](safety.md), its quota windows, active cooldowns and the last probe
 error. Its menu runs the agent on that account, as `toly run --account <id>`
-does, logs in again and enables or disables it; for editing and removing it shows
-the command line.
+does, logs in again, enables or disables it,
+[edits](#pause-edit-or-remove-an-account) its label and priority, and
+[removes](#removing-an-account) it.
 
 | Key in the detail | Action |
 | --- | --- |
 | `j` / `k` and `Enter` | Choose from the menu. |
+| `e` | Edit the label and priority. |
 | `m` | Switch between quota windows and OpenCode models. |
 | `g` | Cycle the model scope. |
 | `PgUp` / `PgDn` | Page through the quota or model lines. |
@@ -237,7 +259,6 @@ what `--dry-run` prints: the account and why, the skipped accounts, the
 executable, environment and arguments. It fetches, writes and launches nothing,
 so with required quota it uses the last recorded measurement.
 
-
 A short handoff screen names the agent and the account, unless animations are off.
 The agent then has the terminal exactly as with `toly run`, and `Ctrl-C` goes to
 it without closing the dashboard.
@@ -256,7 +277,7 @@ accounts. Output printed by the agent stays on the shell screen, which you see
 after quitting.
 
 The dashboard does not clear cooldowns; see
-[manual cooldowns](advanced.md) for the command.
+[manual cooldowns](advanced.md#manual-cooldowns) for the command.
 
 **Unreleased:** the dashboard needs a terminal of at least 80x24 and shows a notice
 below that. It uses the Mata theme, dark or light according to the
@@ -388,22 +409,6 @@ toly decides from the last probe. It does not ask when it has no such reading, f
 example after the usage screen fallback, or when a session reaches its limit while
 it runs. It cannot cap what a session spends: set a spend limit with the
 provider.
-
-**Unreleased:** to import in the dashboard, press `i` on the accounts screens, or
-choose `/import` on the home. It lists the installed CLIs: mark them with `space`
-and press `enter`. Those that bring a login start marked. One that would write over
-a login left in a kept profile says so and starts unmarked. It imports as `toly
-import` does, keeping the original logins; `--refresh` and `--move-auth` are only
-on the command line.
-
-**Unreleased:** in the dashboard, press `a` on the accounts screens, or choose
-"Add an account" (`/add`) on the home. Everything has a default: choose the
-provider with the arrows and press `enter`. `tab` or the up and down arrows change
-line, and `esc` cancels. A `custom` account also asks for its login paths and
-binary; label, priority, binary and extra paths are under "advanced". The account
-is signed in right after, unless you set "log in" to "later". It does what
-`toly add` does: when the name has a login left from a removed account, nothing is
-added until you pick another name or change the "old login" line to delete it.
 
 ## First run of the dashboard
 

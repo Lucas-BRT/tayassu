@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Render docs/assets/armadillos.gif: armadillos walking through a forest.
 
-The title, "Toly", is the planned new name of the project. The picture is a preview of the mascot planned for the future terminal interface. It is drawn
-as terminal quadrant cells: each cell holds 2 x 2 sub-pixels and at most two
+The picture shows the mascot of Toly under its name. It is drawn as terminal
+quadrant cells: each cell holds 2 x 2 sub-pixels and at most two
 colours, and keeps a width/height ratio close to a terminal cell (about 0.42).
 
 Requires Python 3 (standard library only) and ffmpeg on PATH.

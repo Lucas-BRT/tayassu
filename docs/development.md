@@ -25,7 +25,7 @@ CI also runs `shellcheck` on the installer and packaging scripts, and
 | `apps/toly` | Command-line application. |
 | `crates/toly-core` | Domain model, cooldown tracking and account selection. |
 | `crates/toly-macros` | Derive macro used by the domain types. |
-| `crates/toly-mascot` | Armadillo mascot for the planned terminal interface. The application only reads its number of shades per provider; it does not draw it yet. |
+| `crates/toly-mascot` | The armadillo mascot: sprites, colours, animation and the widget the dashboard draws. |
 | `crates/toly-providers` | Provider adapters, their optional capabilities, and Linux profile isolation. |
 | `crates/toly-store` | Configuration, state and XDG paths. |
 | `crates/toly-usage` | Reading how much of each account's plan is left. |
@@ -46,8 +46,12 @@ UPDATE_SNAPSHOTS=1 cargo nextest run --locked -p toly snapshots
 
 User documentation lives in [docs](README.md). Check flags against the `--help`
 output of a binary built from your branch, and mark behaviour that is not in the
-latest release as **Unreleased**. At release time, remove those marks and update
-the version in the [documentation index](README.md#versions).
+latest release as **Unreleased**. At release time, remove those marks, update
+the version in the [documentation index](README.md#versions), and, for the first
+release under the Toly name, drop the notes in the
+[README](../README.md#install), [getting started](getting-started.md#install) and
+[troubleshooting](troubleshooting.md#updates) that say the install script and the
+default branch are still tayassu.
 
 The README animation is generated, not edited by hand. It needs Python 3 and
 `ffmpeg`:

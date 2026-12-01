@@ -16,11 +16,15 @@ replace `claude` with another provider if you use a different one.
 
 ## Install
 
+> **Until the first release under the Toly name,
+> [build from source](#build-from-source).** The script below, taken from the
+> `main` branch, still installs tayassu 0.6.1.
+
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Lucas-BRT/toly/main/install.sh | bash
 ```
 
-The script:
+From that release on, the script:
 
 - downloads the release archive for your architecture, verifies its SHA-256
   checksum and installs the binary into `~/.local/bin`;
@@ -51,7 +55,7 @@ You need `cargo`; with `rustup`, the toolchain pinned in `rust-toolchain.toml` i
 selected automatically.
 
 ```bash
-git clone https://github.com/Lucas-BRT/toly.git
+git clone --branch develop https://github.com/Lucas-BRT/toly.git
 cd toly
 just install
 ```

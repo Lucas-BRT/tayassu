@@ -94,7 +94,13 @@ exist are skipped.
 | `--dry-run` | off | Show the plan and change nothing. |
 | `--refresh` | off | Copy files again for accounts already registered, overwriting the copies in the profile. |
 | `--move-auth` | off | Delete certain host files after copying. **Read the [warning](safety.md#import---move-auth) first.** |
+| `--replace-login` | off | **Unreleased.** Write over a login saved in a profile folder left from an earlier account. |
 | `--priority <0-255>` | `50` | Priority for newly created accounts. |
+
+**Unreleased:** a CLI whose account was removed without `--purge`, so that its
+profile still holds a login, is skipped unless `--replace-login` is given.
+`--dry-run` says so too. Version 0.6.1 and earlier write over that login without
+asking.
 
 ## login
 

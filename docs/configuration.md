@@ -96,7 +96,7 @@ intervals use more CPU, battery and network.
 | `login_paths` | `[]` | **Unreleased.** For `custom`: where the CLI keeps its login, relative to your home. These paths stay private to the account. |
 | `opencode_copilot_account` | none | [Link an OpenCode account to a Copilot account](advanced.md#opencode-specifics). |
 | `connected_at` | set by `add` and `import` | **Unreleased:** when the account was registered. Accounts are ordered by it and the first one is the main one. Accounts without it come first, in file order. |
-| `shade` | assigned by toly | **Unreleased:** colour shade for the planned account mascot; no visible effect yet. |
+| `shade` | assigned by toly | **Unreleased:** which colour shade of its provider the account's armadillo wears in the dashboard. The first connected account keeps the natural colour. |
 
 ### Model names on other providers
 
