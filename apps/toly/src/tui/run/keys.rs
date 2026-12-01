@@ -1,5 +1,8 @@
 //! What each key and each effect of a screen leads to.
 
+#[cfg(test)]
+mod tests;
+
 use crate::run::agents::AgentTarget;
 use crate::tui::accounts::AccountsEffect;
 use crate::tui::doctor::DoctorEffect;
