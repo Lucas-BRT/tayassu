@@ -345,3 +345,26 @@ fn each_cli_says_in_its_own_words_that_it_resumes() {
         assert!(!resumes(provider, &args), "{provider} {args:?}");
     }
 }
+
+#[test]
+fn is_headless_detects_headless_invocations_per_dialect() {
+    let headless = |provider, args: &[&str]| super::is_headless(provider, &words(args));
+    for (provider, args) in [
+        (ProviderKind::Codex, vec!["exec", "summarize"]),
+        (ProviderKind::Codex, vec!["e", "summarize"]),
+        (ProviderKind::Claude, vec!["-p", "summarize"]),
+        (ProviderKind::Copilot, vec!["-p", "summarize"]),
+        (ProviderKind::Opencode, vec!["run", "summarize"]),
+    ] {
+        assert!(headless(provider, &args), "{provider} {args:?}");
+    }
+    for (provider, args) in [
+        (ProviderKind::Codex, vec![]),
+        (ProviderKind::Codex, vec!["summarize"]),
+        (ProviderKind::Claude, vec![]),
+        (ProviderKind::Opencode, vec![]),
+        (ProviderKind::Custom, vec!["--headless"]),
+    ] {
+        assert!(!headless(provider, &args), "{provider} {args:?}");
+    }
+}

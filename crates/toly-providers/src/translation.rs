@@ -119,6 +119,16 @@ pub fn resumes_conversation(provider: ProviderKind, args: &[String]) -> bool {
     })
 }
 
+/// Whether `args`, written for `provider`, ask its CLI to answer headless without an
+/// interactive interface. `false` for a provider without a known argument dialect.
+#[must_use]
+pub fn is_headless(provider: ProviderKind, args: &[String]) -> bool {
+    AdapterRegistry
+        .adapter_for(provider)
+        .arg_dialect()
+        .is_some_and(|dialect| dialect.parse(args).0.headless)
+}
+
 /// The model `args`, written for `provider`, ask its CLI to run, without any variant
 /// after `#`. `None` if they name none, or for a CLI toly does not know.
 #[must_use]
