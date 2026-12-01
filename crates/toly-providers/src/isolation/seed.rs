@@ -210,3 +210,165 @@ mod service_config_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod merge_tests {
+    use super::*;
+    use serde_json::{Value, json};
+    use tempfile::TempDir;
+
+    /// Where the fixtures keep the file of the real home and the one of the profile.
+    const SOURCE: &str = "host.json";
+    const DESTINATION: &str = "nested/profile.json";
+
+    /// The keys the fixtures merge.
+    const KEYS: &[&str] = &["mcpServers", "theme", "list"];
+
+    struct Fixture {
+        home: TempDir,
+        profile: TempDir,
+    }
+
+    impl Fixture {
+        fn new(source: Option<&str>) -> Self {
+            let fixture = Self {
+                home: TempDir::new().expect("home"),
+                profile: TempDir::new().expect("profile"),
+            };
+            if let Some(source) = source {
+                fs::write(fixture.home.path().join(SOURCE), source).expect("source");
+            }
+            fixture
+        }
+
+        fn destination(&self) -> std::path::PathBuf {
+            self.profile.path().join(DESTINATION)
+        }
+
+        fn existing(self, destination: &str) -> Self {
+            let path = self.destination();
+            fs::create_dir_all(path.parent().expect("parent")).expect("directory");
+            fs::write(path, destination).expect("destination");
+            self
+        }
+
+        fn merge(&self, create_if_missing: bool) -> Result<(), ProviderError> {
+            merge_json_keys(
+                self.profile.path(),
+                self.home.path(),
+                &JsonKeyMerge {
+                    source_rel: SOURCE,
+                    dest_rel: DESTINATION,
+                    keys: KEYS,
+                    create_if_missing,
+                },
+            )
+        }
+
+        fn text(&self) -> String {
+            fs::read_to_string(self.destination()).expect("destination")
+        }
+
+        fn json(&self) -> Value {
+            serde_json::from_str(&self.text()).expect("json")
+        }
+    }
+
+    #[test]
+    fn a_missing_destination_gets_only_the_listed_keys_that_hold_something() {
+        let fixture = Fixture::new(Some(
+            r#"{"mcpServers":{"a":1},"theme":"dark","list":[],"token":"secret"}"#,
+        ));
+
+        fixture.merge(true).expect("merge");
+
+        assert_eq!(fixture.json(), json!({"mcpServers":{"a":1},"theme":"dark"}));
+    }
+
+    #[test]
+    fn nothing_is_created_without_something_to_merge_or_leave_to_create() {
+        for source in [
+            None,
+            Some("{"),
+            Some("[1]"),
+            Some(r#"{"token":"secret"}"#),
+            Some(r#"{"mcpServers":{},"theme":null,"list":[]}"#),
+        ] {
+            let fixture = Fixture::new(source);
+            fixture.merge(true).expect("merge");
+            assert!(!fixture.destination().exists(), "{source:?}");
+        }
+        let fixture = Fixture::new(Some(r#"{"theme":"dark"}"#));
+        fixture.merge(false).expect("merge");
+        assert!(!fixture.destination().exists());
+    }
+
+    #[test]
+    fn what_the_profile_has_wins_and_objects_only_gain_new_entries() {
+        let fixture = Fixture::new(Some(
+            r#"{"mcpServers":{"a":"host","b":"host"},"theme":"host","list":["host"]}"#,
+        ))
+        .existing(r#"{"mcpServers":{"a":"mine"},"theme":{"mine":1},"other":true}"#);
+
+        fixture.merge(false).expect("merge");
+
+        assert_eq!(
+            fixture.json(),
+            json!({
+                "mcpServers": {"a": "mine", "b": "host"},
+                "theme": {"mine": 1},
+                "list": ["host"],
+                "other": true
+            })
+        );
+    }
+
+    #[test]
+    fn a_destination_that_gains_nothing_is_not_rewritten() {
+        // Compact text that a rewrite would indent.
+        let mine = r#"{"mcpServers":{"a":"mine"},"theme":"mine"}"#;
+        let fixture =
+            Fixture::new(Some(r#"{"mcpServers":{"a":"host"},"theme":"host"}"#)).existing(mine);
+
+        fixture.merge(true).expect("merge");
+
+        assert_eq!(fixture.text(), mine);
+    }
+
+    #[test]
+    fn a_destination_that_is_not_an_object_is_left_as_it_is() {
+        for mine in ["{", "[1]", "null", ""] {
+            let fixture = Fixture::new(Some(r#"{"theme":"dark"}"#)).existing(mine);
+            fixture.merge(true).expect("merge");
+            assert_eq!(fixture.text(), mine);
+        }
+        let fixture = Fixture::new(Some(r#"{"theme":"dark"}"#));
+        fs::create_dir_all(fixture.destination()).expect("directory");
+        fixture.merge(true).expect("merge");
+        assert!(fixture.destination().is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_destination_is_never_written_through() {
+        let fixture = Fixture::new(Some(r#"{"theme":"dark"}"#));
+        let target = fixture.home.path().join("shared.json");
+        fs::write(&target, "{}").expect("target");
+        let link = fixture.destination();
+        fs::create_dir_all(link.parent().expect("parent")).expect("directory");
+        std::os::unix::fs::symlink(&target, &link).expect("link");
+
+        fixture.merge(true).expect("merge");
+
+        assert_eq!(fs::read_to_string(&target).expect("target"), "{}");
+        assert!(link.symlink_metadata().expect("link").is_symlink());
+    }
+
+    #[test]
+    fn a_destination_that_cannot_be_read_as_text_is_an_error() {
+        let fixture = Fixture::new(Some(r#"{"theme":"dark"}"#)).existing("{}");
+        fs::write(fixture.destination(), [0xff, 0xfe]).expect("bytes");
+
+        assert!(matches!(fixture.merge(true), Err(ProviderError::Io { .. })));
+    }
+}
