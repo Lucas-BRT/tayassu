@@ -592,7 +592,7 @@ mod tests {
                     let (sender, receiver) = mpsc::channel();
                     gates.insert(name, sender);
                     backend.gates.insert(id(name), Mutex::new(receiver));
-                    AccountConfig::new(id(name), ProviderKind::Agy, name)
+                    AccountConfig::new(id(name), ProviderKind::Agy, name.parse().expect("label"))
                 })
                 .collect();
             Self {

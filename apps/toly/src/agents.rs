@@ -152,7 +152,7 @@ codex = "codex-b"
         .into_iter()
         .enumerate()
         {
-            let mut account = AccountConfig::new(id(name), provider, name);
+            let mut account = AccountConfig::new(id(name), provider, name.parse().expect("label"));
             let order = i64::try_from(position).expect("position");
             account.connected_at = Some(connected + TimeDelta::seconds(order));
             config.upsert_account(account);

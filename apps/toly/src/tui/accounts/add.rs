@@ -3,7 +3,10 @@
 
 use crate::commands::add::NewAccount;
 use crossterm::event::KeyCode;
-use toly_core::{AccountId, CoreError, DEFAULT_ACCOUNT_PRIORITY, ProviderKind, RelativeLink};
+use toly_core::{
+    AccountId, AccountLabel, CoreError, DEFAULT_ACCOUNT_PRIORITY, Priority, ProviderKind,
+    RelativeLink,
+};
 use toly_providers::AdapterRegistry;
 
 /// Providers in the order the form offers them, the first one at the start.
@@ -297,7 +300,7 @@ impl AddForm {
             Ok(id) => id,
             Err(why) => return Filled::Refused(why),
         };
-        let Ok(priority) = self.priority.parse::<u8>() else {
+        let Ok(priority) = self.priority.parse::<Priority>() else {
             return Filled::Refused("The priority is a number from 0 to 255.".to_owned());
         };
         if self.saved_login() && self.old_login == OldLogin::Keep {
@@ -306,6 +309,9 @@ impl AddForm {
                     .to_owned(),
             );
         }
+        let Ok(label) = self.label.parse::<AccountLabel>() else {
+            return Filled::Refused("A label cannot have control characters.".to_owned());
+        };
         let custom = self.provider == ProviderKind::Custom;
         let binary = self.binary.trim();
         // What was typed for another provider is left behind.
@@ -327,7 +333,7 @@ impl AddForm {
             account: NewAccount {
                 provider: self.provider,
                 id,
-                label: self.label.clone(),
+                label,
                 priority,
                 binary: (!binary.is_empty()).then(|| binary.to_owned()),
                 share,

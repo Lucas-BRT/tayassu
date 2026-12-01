@@ -1,3 +1,4 @@
+use crate::account_values::{AccountLabel, DEFAULT_ACCOUNT_PRIORITY, Priority, Shade};
 use crate::error::CoreError;
 use crate::relative_link::RelativeLink;
 use chrono::{DateTime, Utc};
@@ -14,9 +15,6 @@ pub const MAX_MODEL_BUCKET_LEN: usize = 64;
 
 /// Default model bucket used when no specific sub-model is requested.
 pub const DEFAULT_MODEL_BUCKET: &str = "default";
-
-/// Default account selection priority (lower value = higher preference).
-pub const DEFAULT_ACCOUNT_PRIORITY: u8 = 50;
 
 /// Suffix marking free-tier model variants (e.g. `openrouter/meta:free`).
 const FREE_MODEL_SUFFIX: &str = ":free";
@@ -245,10 +243,10 @@ pub struct AccountConfig {
     /// CLI provider this account belongs to.
     pub provider: ProviderKind,
     /// Human-friendly description shown in status output.
-    pub label: String,
+    pub label: AccountLabel,
     /// Selection preference (lower number is preferred first).
-    #[serde(default = "default_priority")]
-    pub priority: u8,
+    #[serde(default)]
+    pub priority: Priority,
     /// Copilot profile that the user confirms matches this `OpenCode` profile's Copilot connection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opencode_copilot_account: Option<AccountId>,
@@ -281,11 +279,7 @@ pub struct AccountConfig {
     pub connected_at: Option<DateTime<Utc>>,
     /// Which shade of its provider's color family the account's armadillo wears.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub shade: Option<u8>,
-}
-
-const fn default_priority() -> u8 {
-    DEFAULT_ACCOUNT_PRIORITY
+    pub shade: Option<Shade>,
 }
 
 const fn default_enabled() -> bool {
@@ -295,11 +289,11 @@ const fn default_enabled() -> bool {
 impl AccountConfig {
     /// Creates a new enabled account with default priority and no overrides.
     #[must_use]
-    pub fn new(id: AccountId, provider: ProviderKind, label: impl Into<String>) -> Self {
+    pub fn new(id: AccountId, provider: ProviderKind, label: AccountLabel) -> Self {
         Self {
             id,
             provider,
-            label: label.into(),
+            label,
             priority: DEFAULT_ACCOUNT_PRIORITY,
             opencode_copilot_account: None,
             binary_override: None,

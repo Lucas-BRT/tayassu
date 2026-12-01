@@ -210,7 +210,7 @@ fn account_candidate(account: &AccountConfig) -> CompletionCandidate {
     let help = if account.label.is_empty() {
         account.provider.to_string()
     } else {
-        account.label.clone()
+        account.label.to_string()
     };
     CompletionCandidate::new(account.id.to_string()).help(Some(help.into()))
 }

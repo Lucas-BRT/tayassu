@@ -132,11 +132,15 @@ pub(crate) fn chain_names(config: &AppConfig) -> Vec<ChainName> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use toly_core::{QuotaWindow, SelectionPolicy};
+    use toly_core::{Priority, QuotaWindow, SelectionPolicy};
 
     fn account(id: &str, provider: ProviderKind, priority: u8) -> AccountConfig {
-        let mut account = AccountConfig::new(id.parse().expect("id"), provider, id);
-        account.priority = priority;
+        let mut account = AccountConfig::new(
+            id.parse().expect("id"),
+            provider,
+            id.parse().expect("label"),
+        );
+        account.priority = Priority::new(priority);
         account
     }
 

@@ -45,7 +45,11 @@ struct World {
 impl World {
     /// Adds an account connected a day ago, after those already added.
     fn account(mut self, id: &str, provider: ProviderKind) -> Self {
-        let mut account = AccountConfig::new(id.parse().expect("id"), provider, id);
+        let mut account = AccountConfig::new(
+            id.parse().expect("id"),
+            provider,
+            id.parse().expect("label"),
+        );
         let order = i64::try_from(self.accounts.len()).expect("count");
         account.connected_at = Some(now() - TimeDelta::days(1) + TimeDelta::seconds(order));
         self.statuses.push(AccountStatus::empty(account.id.clone()));

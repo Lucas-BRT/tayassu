@@ -45,7 +45,10 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant, SystemTime};
-use toly_core::{AccountConfig, AccountId, AccountStatus, ChainName, ProviderKind, StatusLookup};
+use toly_core::{
+    AccountConfig, AccountId, AccountLabel, AccountStatus, ChainName, Priority, ProviderKind,
+    StatusLookup,
+};
 use toly_mascot::{Appearance, Mascot, Motion};
 use toly_store::RuntimeState;
 use toly_store::{AnimationSetting, AppConfig, MascotSetting, RefreshSettings, SetupProgress};
@@ -120,8 +123,8 @@ pub(crate) trait Host {
     fn edit_account(
         &mut self,
         account: &AccountId,
-        label: Option<String>,
-        priority: Option<u8>,
+        label: Option<AccountLabel>,
+        priority: Option<Priority>,
     ) -> Result<()>;
 
     /// What the profile folder of `account` holds; `None` for an unknown account.
@@ -1474,7 +1477,12 @@ mod tests {
         fn set_enabled(&mut self, _: &AccountId, _: bool) -> Result<()> {
             unimplemented!()
         }
-        fn edit_account(&mut self, _: &AccountId, _: Option<String>, _: Option<u8>) -> Result<()> {
+        fn edit_account(
+            &mut self,
+            _: &AccountId,
+            _: Option<AccountLabel>,
+            _: Option<Priority>,
+        ) -> Result<()> {
             unimplemented!()
         }
         fn profile_size(&self, _: &AccountId) -> Option<FolderSize> {
@@ -1543,8 +1551,13 @@ mod tests {
     fn automatic_refreshes_take_in_readings_without_a_status_and_back_off_failures() {
         let dir = tempfile::tempdir().expect("temp dir");
         let state_file = dir.path().join("state.json");
-        let account =
-            |id: &str| AccountConfig::new(id.parse().expect("id"), ProviderKind::Codex, id);
+        let account = |id: &str| {
+            AccountConfig::new(
+                id.parse().expect("id"),
+                ProviderKind::Codex,
+                id.parse().expect("label"),
+            )
+        };
         let host = Probing {
             accounts: vec![account("up"), account("down")],
             state_file: state_file.clone(),
@@ -1575,7 +1588,7 @@ mod tests {
             accounts: vec![AccountConfig::new(
                 "up".parse().expect("id"),
                 ProviderKind::Codex,
-                "up",
+                "up".parse().expect("label"),
             )],
             state_file: state_file.clone(),
             asked: Arc::default(),

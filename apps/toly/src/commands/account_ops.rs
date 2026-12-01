@@ -4,7 +4,7 @@ use anyhow::{Context, Result};
 use clap::Args;
 use clap_complete::ArgValueCandidates;
 use std::io::Write;
-use toly_core::AccountId;
+use toly_core::{AccountId, AccountLabel, Priority};
 
 /// Edit an account's label or selection priority.
 #[derive(Debug, Args)]
@@ -14,10 +14,10 @@ pub struct Edit {
     id: AccountId,
     /// New display label.
     #[arg(long, required_unless_present = "priority")]
-    label: Option<String>,
+    label: Option<AccountLabel>,
     /// New selection priority (lower values are preferred).
     #[arg(long)]
-    priority: Option<u8>,
+    priority: Option<Priority>,
 }
 
 impl Execute for Edit {
@@ -30,8 +30,8 @@ impl Execute for Edit {
 pub(crate) fn edit(
     app: &mut App,
     id: &AccountId,
-    label: Option<String>,
-    priority: Option<u8>,
+    label: Option<AccountLabel>,
+    priority: Option<Priority>,
     out: &mut dyn Write,
 ) -> Result<()> {
     app.with_current_config(|locked| {

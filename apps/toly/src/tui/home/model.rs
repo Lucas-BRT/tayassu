@@ -173,7 +173,7 @@ impl<'a> HomeData<'a> {
                 // A recorded shade keeps its armadillo when other accounts come and go.
                 let coat = match account.shade {
                     Some(shade) if position > 0 => {
-                        Coat::companion(account.provider, usize::from(shade))
+                        Coat::companion(account.provider, usize::from(shade.index()))
                     }
                     _ => by_position,
                 };

@@ -98,7 +98,7 @@ mod tests {
         cfg.upsert_account(AccountConfig::new(
             "agy-student".parse().expect("id"),
             ProviderKind::Agy,
-            "Antigravity Student",
+            "Antigravity Student".parse().expect("label"),
         ));
         cfg.save_atomic(&paths.config_file).expect("save config");
 
@@ -114,7 +114,11 @@ mod tests {
     }
 
     fn account(id: &str, provider: ProviderKind) -> AccountConfig {
-        AccountConfig::new(id.parse().expect("id"), provider, id)
+        AccountConfig::new(
+            id.parse().expect("id"),
+            provider,
+            id.parse().expect("label"),
+        )
     }
 
     fn connect(config: &mut AppConfig, id: &str, provider: ProviderKind) {
@@ -126,7 +130,7 @@ mod tests {
         config
             .accounts_by_connection()
             .into_iter()
-            .map(|account| (account.id.as_str(), account.shade.expect("shade")))
+            .map(|account| (account.id.as_str(), account.shade.expect("shade").index()))
             .collect()
     }
 
@@ -138,11 +142,11 @@ mod tests {
         let before = config.clone();
 
         let mut replacement = account("first", ProviderKind::Claude);
-        replacement.label = "Renamed".to_owned();
+        replacement.label = "Renamed".to_owned().parse().expect("label");
         config.upsert_account(replacement.clone());
         config.connect_account(replacement, Utc::now() + TimeDelta::days(1), test_shades);
 
-        assert_eq!(config.accounts[0].label, "Renamed");
+        assert_eq!(config.accounts[0].label, "Renamed".parse().expect("label"));
         assert_eq!(
             config.accounts[0].connected_at,
             before.accounts[0].connected_at

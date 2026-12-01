@@ -24,8 +24,8 @@ use std::io::{self, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use toly_core::{
-    AccountConfig, AccountId, AccountRouter, ChainName, FallbackTarget, ModelBucket, ProviderKind,
-    StatusLookup,
+    AccountConfig, AccountId, AccountLabel, AccountRouter, ChainName, FallbackTarget, ModelBucket,
+    Priority, ProviderKind, StatusLookup,
 };
 use toly_providers::AdapterRegistry;
 use toly_store::{AppConfig, PROJECT_CONFIG_FILE_NAME, ProjectConfig, RuntimeState, SetupProgress};
@@ -91,8 +91,8 @@ impl tui::Host for DashHost<'_> {
     fn edit_account(
         &mut self,
         account: &AccountId,
-        label: Option<String>,
-        priority: Option<u8>,
+        label: Option<AccountLabel>,
+        priority: Option<Priority>,
     ) -> Result<()> {
         account_ops::edit(self.app, account, label, priority, &mut io::sink())
     }
@@ -113,7 +113,7 @@ impl tui::Host for DashHost<'_> {
         // An existing name is refused when added, so nothing of it is at stake.
         let saved_login = self.app.config.find_account(&id).is_none() && {
             let adapter = AdapterRegistry.adapter_for(provider);
-            let account = AccountConfig::new(id, provider, "");
+            let account = AccountConfig::new(id, provider, AccountLabel::default());
             let profile = adapter.build_environment(&account, &self.app.paths.profiles_dir);
             // A profile that cannot be inspected is refused when added.
             adapter.holds_login(&profile).unwrap_or(false)

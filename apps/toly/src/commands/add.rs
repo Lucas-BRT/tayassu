@@ -6,7 +6,10 @@ use chrono::Utc;
 use clap::Args;
 use clap_complete::ArgValueCandidates;
 use std::io::Write;
-use toly_core::{AccountConfig, AccountId, DEFAULT_ACCOUNT_PRIORITY, ProviderKind, RelativeLink};
+use toly_core::{
+    AccountConfig, AccountId, AccountLabel, DEFAULT_ACCOUNT_PRIORITY, Priority, ProviderKind,
+    RelativeLink,
+};
 use toly_mascot::Coat;
 use toly_providers::AdapterRegistry;
 
@@ -20,10 +23,10 @@ pub struct Add {
     id: Option<AccountId>,
     /// Human-readable label shown in status output.
     #[arg(long, default_value = "")]
-    label: String,
+    label: AccountLabel,
     /// Selection priority (lower value is preferred first).
     #[arg(long, default_value_t = DEFAULT_ACCOUNT_PRIORITY)]
-    priority: u8,
+    priority: Priority,
     /// Optional custom binary path or executable name.
     #[arg(long)]
     binary: Option<String>,
@@ -79,8 +82,8 @@ pub(crate) struct NewAccount {
     /// `None` takes the next free name of the provider.
     pub(crate) id: Option<AccountId>,
     /// Empty takes the provider and the name.
-    pub(crate) label: String,
-    pub(crate) priority: u8,
+    pub(crate) label: AccountLabel,
+    pub(crate) priority: Priority,
     pub(crate) binary: Option<String>,
     pub(crate) share: Vec<RelativeLink>,
     pub(crate) isolate_tools: bool,
@@ -105,7 +108,7 @@ pub(crate) fn register(
             bail!("account '{id}' already exists; run `toly rm {id}` first to re-register");
         }
         let label = if new.label.is_empty() {
-            format!("{provider} ({id})")
+            format!("{provider} ({id})").parse()?
         } else {
             new.label
         };

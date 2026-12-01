@@ -46,7 +46,9 @@ impl Fixture {
             ("codex-main", ProviderKind::Codex),
         ]
         .into_iter()
-        .map(|(name, provider)| AccountConfig::new(id(name), provider, name))
+        .map(|(name, provider)| {
+            AccountConfig::new(id(name), provider, name.parse().expect("label"))
+        })
         .collect();
         let mut measured = AccountStatus::empty(id("claude-work"));
         for bucket in ["default", MODEL] {

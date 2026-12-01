@@ -982,7 +982,7 @@ mod tests {
     use std::time::{Duration, Instant};
     use tempfile::TempDir;
     use toly_core::{
-        Metric, MetricPeriod, MetricReading, MetricRole, MetricScope, Money, QuotaWindow,
+        Metric, MetricPeriod, MetricReading, MetricRole, MetricScope, Money, Priority, QuotaWindow,
         RemainingPercent,
     };
     use toly_store::XdgPaths;
@@ -1016,10 +1016,13 @@ mod tests {
                 .expect("make executable");
             let mut config = AppConfig::default();
             for (priority, id) in (1..).zip(ids) {
-                let mut account =
-                    AccountConfig::new(account_id(id), ProviderKind::Codex, (*id).to_owned());
+                let mut account = AccountConfig::new(
+                    account_id(id),
+                    ProviderKind::Codex,
+                    (*id).to_owned().parse().expect("label"),
+                );
                 account.binary_override = Some(script.display().to_string());
-                account.priority = priority;
+                account.priority = Priority::new(priority);
                 config.upsert_account(account);
             }
             config.save_atomic(&paths.config_file).expect("save config");

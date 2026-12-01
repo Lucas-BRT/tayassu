@@ -8,6 +8,7 @@ use std::path::Path;
 use std::time::Duration;
 use toly_core::{
     AccountConfig, AccountId, ChainName, FallbackTarget, ModelName, ProviderKind, SelectionPolicy,
+    Shade,
 };
 
 /// Sibling lock filename for configuration read-modify-write operations.
@@ -368,7 +369,7 @@ impl AppConfig {
         &self,
         provider: ProviderKind,
         shades_in: impl Fn(ProviderKind) -> usize,
-    ) -> u8 {
+    ) -> Shade {
         let main = self.accounts_by_connection().first().map(|main| &main.id);
         let wearers = |shade: u8| {
             self.accounts
@@ -376,14 +377,16 @@ impl AppConfig {
                 .filter(|account| {
                     Some(&account.id) != main
                         && account.provider == provider
-                        && account.shade == Some(shade)
+                        && account.shade == Some(Shade::new(shade))
                 })
                 .count()
         };
         let shades = u8::try_from(shades_in(provider)).unwrap_or(u8::MAX);
-        (0..shades)
-            .min_by_key(|&shade| wearers(shade))
-            .unwrap_or_default()
+        Shade::new(
+            (0..shades)
+                .min_by_key(|&shade| wearers(shade))
+                .unwrap_or_default(),
+        )
     }
 
     /// Removes an account configuration by `id`. Returns `true` if removed.

@@ -225,7 +225,7 @@ mod tests {
         let account = AccountConfig::new(
             "claude-work".parse().expect("id"),
             ProviderKind::Claude,
-            "Work",
+            "Work".parse().expect("label"),
         );
         let mut status = AccountStatus::empty(account.id.clone());
         status.last_probed_at = Some(now);
@@ -248,12 +248,12 @@ mod tests {
         let ready = AccountConfig::new(
             "agy-pro".parse().expect("id"),
             ProviderKind::Agy,
-            "Personal Pro",
+            "Personal Pro".parse().expect("label"),
         );
         let cooling = AccountConfig::new(
             "agy-student".parse().expect("id"),
             ProviderKind::Agy,
-            "Student",
+            "Student".parse().expect("label"),
         );
 
         let mut cooling_status = AccountStatus::empty(cooling.id.clone());

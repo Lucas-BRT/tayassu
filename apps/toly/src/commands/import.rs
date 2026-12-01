@@ -8,7 +8,9 @@ use clap::Args;
 use clap_complete::ArgValueCandidates;
 use std::env;
 use std::io::Write;
-use toly_core::{AccountConfig, AccountId, DEFAULT_ACCOUNT_PRIORITY, ProviderKind};
+use toly_core::{
+    AccountConfig, AccountId, AccountLabel, DEFAULT_ACCOUNT_PRIORITY, Priority, ProviderKind,
+};
 use toly_mascot::Coat;
 use toly_providers::{
     AdapterRegistry, AuthFlow, DiscoveredAgent, FAKE_HOME_SUBDIR, HostDiscovery, IsolationStrategy,
@@ -36,7 +38,7 @@ pub struct Import {
     move_auth: bool,
     /// Selection priority assigned to imported accounts.
     #[arg(long, default_value_t = DEFAULT_ACCOUNT_PRIORITY)]
-    priority: u8,
+    priority: Priority,
 }
 
 impl Execute for Import {
@@ -99,7 +101,11 @@ pub(crate) fn candidates(app: &App) -> Vec<ImportCandidate> {
         .into_iter()
         .map(|agent| {
             let adapter = AdapterRegistry.adapter_for(agent.provider);
-            let account = AccountConfig::new(agent.default_account_id.clone(), agent.provider, "");
+            let account = AccountConfig::new(
+                agent.default_account_id.clone(),
+                agent.provider,
+                AccountLabel::default(),
+            );
             let source = match app.config.find_account(&account.id) {
                 Some(owner) if owner.provider == agent.provider => ImportSource::Registered,
                 Some(owner) => ImportSource::NameTaken(owner.provider),
@@ -202,7 +208,9 @@ impl Import {
                 let mut account = AccountConfig::new(
                     agent.default_account_id.clone(),
                     agent.provider,
-                    format!("{} (imported)", agent.provider),
+                    format!("{} (imported)", agent.provider)
+                        .parse()
+                        .expect("a provider name has no control characters"),
                 );
                 account.priority = self.priority;
                 account

@@ -209,7 +209,11 @@ fn owned(paths: &[&'static str]) -> Vec<RelativeLink> {
 }
 
 fn account(id: &str, provider: ProviderKind) -> AccountConfig {
-    AccountConfig::new(id.parse().expect("id"), provider, id)
+    AccountConfig::new(
+        id.parse().expect("id"),
+        provider,
+        id.parse().expect("label"),
+    )
 }
 
 fn legacy(id: &str, provider: ProviderKind) -> AccountConfig {

@@ -28,7 +28,11 @@ const COOLDOWN_MINUTES: i64 = 90;
 
 fn fixture(now: DateTime<Utc>) -> (Vec<AccountConfig>, Vec<AccountStatus>) {
     let account = |id: &str, provider, label: &str| {
-        AccountConfig::new(id.parse().expect("id"), provider, label)
+        AccountConfig::new(
+            id.parse().expect("id"),
+            provider,
+            label.parse().expect("label"),
+        )
     };
     let accounts = vec![
         account("claude-work", ProviderKind::Claude, "Work"),

@@ -51,7 +51,11 @@ const AGY_JSON_FIXTURE: &str = r#"{"status":"SUCCESS",
              "remaining_fraction":1,"disabled":true}]}]}}}"#;
 
 fn parse_agy(output: &str) -> Result<ProbeOutput, UsageError> {
-    let account = AccountConfig::new("g".parse().expect("id"), ProviderKind::Agy, "g");
+    let account = AccountConfig::new(
+        "g".parse().expect("id"),
+        ProviderKind::Agy,
+        "g".parse().expect("label"),
+    );
     let now = Utc
         .with_ymd_and_hms(2026, 12, 1, 0, 0, 0)
         .single()
@@ -113,7 +117,7 @@ fn agy_parses_real_usage_output_and_extracts_claude_cooldown() {
     let account = AccountConfig::new(
         "agy-student".parse().expect("id"),
         ProviderKind::Agy,
-        "Student",
+        "Student".parse().expect("label"),
     );
     let now = Utc
         .with_ymd_and_hms(2026, 11, 26, 22, 30, 0)
@@ -140,7 +144,11 @@ fn agy_parses_real_usage_output_and_extracts_claude_cooldown() {
 
 #[test]
 fn agy_parses_tab_separated_usage_output() {
-    let account = AccountConfig::new("agy-host".parse().expect("id"), ProviderKind::Agy, "Host");
+    let account = AccountConfig::new(
+        "agy-host".parse().expect("id"),
+        ProviderKind::Agy,
+        "Host".parse().expect("label"),
+    );
     let now = Utc
         .with_ymd_and_hms(2026, 11, 27, 0, 10, 0)
         .single()
@@ -161,7 +169,11 @@ fn agy_parses_tab_separated_usage_output() {
 
 #[test]
 fn agy_accepts_disabled_windows_without_hiding_malformed_percentages() {
-    let account = AccountConfig::new("agy-host".parse().expect("id"), ProviderKind::Agy, "Host");
+    let account = AccountConfig::new(
+        "agy-host".parse().expect("id"),
+        ProviderKind::Agy,
+        "Host".parse().expect("label"),
+    );
     let now = Utc::now();
     let disabled = "Claude and GPT models\tFHour Limit Remaining\tdisabled";
     let measured = "Claude and GPT models\tWeekly Limit Remaining\t35%";
@@ -191,7 +203,7 @@ fn agy_detects_unauthenticated_profile() {
     let account = AccountConfig::new(
         "agy-new".parse().expect("id"),
         ProviderKind::Agy,
-        "New Account",
+        "New Account".parse().expect("label"),
     );
     let err = AgyUsage
         .parse_usage_output(
@@ -212,7 +224,11 @@ fn agy_detects_unauthenticated_profile() {
 
 #[test]
 fn agy_parser_rejects_empty_or_malformed_usage_output() {
-    let account = AccountConfig::new("agy-bad".parse().expect("id"), ProviderKind::Agy, "Bad");
+    let account = AccountConfig::new(
+        "agy-bad".parse().expect("id"),
+        ProviderKind::Agy,
+        "Bad".parse().expect("label"),
+    );
     let empty_err = AgyUsage
         .parse_usage_output(&account, "Quota:\n", Utc::now())
         .expect_err("empty table must fail");
@@ -233,7 +249,7 @@ fn claude_parses_auth_status_json_and_detects_logged_out() {
     let account = AccountConfig::new(
         "claude-pro".parse().expect("id"),
         ProviderKind::Claude,
-        "Claude Pro",
+        "Claude Pro".parse().expect("label"),
     );
     let now = Utc
         .with_ymd_and_hms(2026, 11, 26, 22, 0, 0)
@@ -274,7 +290,7 @@ fn codex_parses_login_status_logged_in_and_out() {
     let account = AccountConfig::new(
         "codex-main".parse().expect("id"),
         ProviderKind::Codex,
-        "Codex",
+        "Codex".parse().expect("label"),
     );
     let now = Utc::now();
 
@@ -305,7 +321,7 @@ fn opencode_parses_stored_providers_and_rejects_empty() {
     let account = AccountConfig::new(
         "opencode-main".parse().expect("id"),
         ProviderKind::Opencode,
-        "OpenCode",
+        "OpenCode".parse().expect("label"),
     );
     let fixture = "\
 GitHub Copilot  GitHub Copilot              stored
@@ -342,7 +358,7 @@ fn copilot_local_probe_checks_profile_credentials() {
     let account = AccountConfig::new(
         "copilot-work".parse().expect("id"),
         ProviderKind::Copilot,
-        "Copilot",
+        "Copilot".parse().expect("label"),
     );
     let env = CopilotAdapter.build_environment(&account, profiles_root.path());
     env.prepare(real_home.path()).expect("prepare");

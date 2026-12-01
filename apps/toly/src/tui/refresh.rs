@@ -106,7 +106,11 @@ mod tests {
     use toly_store::RefreshInterval;
 
     fn account(id: &str, provider: ProviderKind) -> AccountConfig {
-        AccountConfig::new(id.parse().expect("id"), provider, id)
+        AccountConfig::new(
+            id.parse().expect("id"),
+            provider,
+            id.parse().expect("label"),
+        )
     }
 
     fn read_at(account: &AccountConfig, at: DateTime<Utc>) -> AccountStatus {

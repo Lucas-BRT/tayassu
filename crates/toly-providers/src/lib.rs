@@ -46,7 +46,7 @@ mod tests {
         let claude = AccountConfig::new(
             "claude-pro".parse().expect("id"),
             ProviderKind::Claude,
-            "Claude Pro",
+            "Claude Pro".parse().expect("label"),
         );
         let claude_env = registry
             .adapter_for(ProviderKind::Claude)
@@ -56,7 +56,7 @@ mod tests {
         let codex = AccountConfig::new(
             "codex-work".parse().expect("id"),
             ProviderKind::Codex,
-            "Codex Work",
+            "Codex Work".parse().expect("label"),
         );
         let codex_env = registry
             .adapter_for(ProviderKind::Codex)
@@ -77,7 +77,7 @@ mod tests {
         let account = AccountConfig::new(
             "agy-student".parse().expect("id"),
             ProviderKind::Agy,
-            "Student",
+            "Student".parse().expect("label"),
         );
         let env = AdapterRegistry
             .adapter_for(ProviderKind::Agy)
@@ -99,7 +99,11 @@ mod tests {
 
     #[test]
     fn passive_rate_limit_detection_records_cooldown() {
-        let account = AccountConfig::new("agy-pro".parse().expect("id"), ProviderKind::Agy, "Pro");
+        let account = AccountConfig::new(
+            "agy-pro".parse().expect("id"),
+            ProviderKind::Agy,
+            "Pro".parse().expect("label"),
+        );
         let now = Utc::now();
         let entry = AgyAdapter
             .detect_rate_limit(
@@ -137,7 +141,11 @@ mod tests {
     fn rate_limit_detection_ignores_embedded_429_and_prefers_retry_hint() {
         const FIVE_HOURS_PLUS_RETRY_MINUTES: i64 = 20;
         const RETRY_AFTER_SECS: i64 = 120;
-        let account = AccountConfig::new("c".parse().expect("id"), ProviderKind::Claude, "C");
+        let account = AccountConfig::new(
+            "c".parse().expect("id"),
+            ProviderKind::Claude,
+            "C".parse().expect("label"),
+        );
         let now = Utc::now();
         let bucket = ModelBucket::default_bucket();
         let detect = |text: &str| ClaudeAdapter.detect_rate_limit(&account, &bucket, text, now);
@@ -184,7 +192,7 @@ mod tests {
         let account = AccountConfig::new(
             "opencode-a".parse().expect("id"),
             ProviderKind::Opencode,
-            "A",
+            "A".parse().expect("label"),
         );
         let adapter = AdapterRegistry.adapter_for(ProviderKind::Opencode);
         let env = adapter.build_environment(&account, profiles_root.path());
@@ -221,7 +229,7 @@ mod tests {
         let copilot = AccountConfig::new(
             "copilot-work".parse().expect("id"),
             ProviderKind::Copilot,
-            "Copilot Work",
+            "Copilot Work".parse().expect("label"),
         );
         let copilot_adapter = registry.adapter_for(ProviderKind::Copilot);
         let copilot_env = copilot_adapter.build_environment(&copilot, profiles_root.path());
@@ -236,7 +244,7 @@ mod tests {
         let opencode = AccountConfig::new(
             "opencode-main".parse().expect("id"),
             ProviderKind::Opencode,
-            "OpenCode",
+            "OpenCode".parse().expect("label"),
         );
         let opencode_adapter = registry.adapter_for(ProviderKind::Opencode);
         let opencode_env = opencode_adapter.build_environment(&opencode, profiles_root.path());
@@ -288,7 +296,7 @@ mod tests {
         let account = AccountConfig::new(
             agent.default_account_id.clone(),
             agent.provider,
-            "Codex Imported",
+            "Codex Imported".parse().expect("label"),
         );
         let env = CodexAdapter.build_environment(&account, profiles_root.path());
         let summary = agent
@@ -320,7 +328,7 @@ mod tests {
             let account = AccountConfig::new(
                 format!("{provider}-test").parse().expect("id"),
                 provider,
-                "Test",
+                "Test".parse().expect("label"),
             );
             let adapter = registry.adapter_for(provider);
             let env = adapter.build_environment(&account, profiles_root.path());
@@ -354,7 +362,7 @@ mod tests {
         let account = AccountConfig::new(
             "claude-clone".parse().expect("id"),
             ProviderKind::Claude,
-            "Clone",
+            "Clone".parse().expect("label"),
         );
         let env = ClaudeAdapter.build_environment(&account, profiles_root.path());
         env.prepare(real_home.path()).expect("prepare claude");
@@ -383,8 +391,11 @@ mod tests {
         fs::write(real_home.path().join(".gemini/config/hooks.json"), "{}")
             .expect("write hooks.json");
 
-        let account =
-            AccountConfig::new("agy-main".parse().expect("id"), ProviderKind::Agy, "Main");
+        let account = AccountConfig::new(
+            "agy-main".parse().expect("id"),
+            ProviderKind::Agy,
+            "Main".parse().expect("label"),
+        );
         let env = AgyAdapter.build_environment(&account, profiles_root.path());
         env.prepare(real_home.path()).expect("prepare agy");
 
@@ -405,7 +416,7 @@ mod tests {
         let mut account = AccountConfig::new(
             "agy-custom".parse().expect("id"),
             ProviderKind::Agy,
-            "Custom",
+            "Custom".parse().expect("label"),
         );
         account.shared_home_links = vec![RelativeLink::declared(".custom-tool")];
         // Without the rest of the home, a declared path is the only way to reach it.
@@ -448,7 +459,11 @@ mod tests {
 
     #[test]
     fn rate_limit_detector_handles_multibyte_utf8_and_later_retry_anchors() {
-        let account = AccountConfig::new("c".parse().expect("id"), ProviderKind::Claude, "C");
+        let account = AccountConfig::new(
+            "c".parse().expect("id"),
+            ProviderKind::Claude,
+            "C".parse().expect("label"),
+        );
         let now = Utc::now();
         let bucket = ModelBucket::default_bucket();
         let text = "─── ❯ Atenção: operação falhou ─── Error: rate limit — please wait for output, try again in 5m";

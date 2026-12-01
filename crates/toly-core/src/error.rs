@@ -58,6 +58,13 @@ pub enum CoreError {
         reason: String,
     },
 
+    /// A label with characters that would act on the terminal.
+    #[error("invalid account label '{}': it cannot have control characters", value.escape_debug())]
+    InvalidAccountLabel {
+        /// Raw rejected input.
+        value: String,
+    },
+
     /// Remaining quota percentage is outside the valid `0..=100` range.
     #[error("invalid remaining percentage {value}: must be between {min} and {max}")]
     InvalidRemainingPercent {

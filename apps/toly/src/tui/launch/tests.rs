@@ -232,7 +232,11 @@ fn the_handoff_names_the_agent_and_the_account() {
 #[test]
 fn the_failover_counts_down_and_says_it_is_a_new_run() {
     let from = limit("claude-work");
-    let to = AccountConfig::new(id("claude-home"), ProviderKind::Claude, "Home");
+    let to = AccountConfig::new(
+        id("claude-home"),
+        ProviderKind::Claude,
+        "Home".parse().expect("label"),
+    );
     assert_snapshot(
         "run-failover",
         &draw(|frame, theme, mascot| {
@@ -364,7 +368,11 @@ fn the_screens_of_a_run_stay_in_the_middle_of_a_large_terminal() {
         .render(frame);
     });
     let from = limit("claude-work");
-    let to = AccountConfig::new(id("claude-home"), ProviderKind::Claude, "Home");
+    let to = AccountConfig::new(
+        id("claude-home"),
+        ProviderKind::Claude,
+        "Home".parse().expect("label"),
+    );
     assert_centred(RUN_ROWS, |frame, theme| {
         FailoverFrame {
             theme,

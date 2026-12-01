@@ -134,7 +134,11 @@ mod tests {
         let fake = dir.path().join("claude");
         fs::write(&fake, format!("#!/bin/sh\n{script}\n")).expect("write fake");
         fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).expect("chmod");
-        let account = AccountConfig::new("work".parse().expect("id"), ProviderKind::Claude, "Work");
+        let account = AccountConfig::new(
+            "work".parse().expect("id"),
+            ProviderKind::Claude,
+            "Work".parse().expect("label"),
+        );
         let profile = AdapterRegistry
             .adapter_for(ProviderKind::Claude)
             .build_environment(&account, dir.path());

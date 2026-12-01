@@ -1,6 +1,7 @@
 //! Core domain model, quota/cooldown state, and account routing for `toly`.
 
 pub mod account;
+mod account_values;
 mod chain_name;
 pub mod error;
 mod model_name;
@@ -10,9 +11,10 @@ pub mod router;
 pub mod usage;
 
 pub use account::{
-    AccountConfig, AccountId, DEFAULT_ACCOUNT_PRIORITY, DEFAULT_MODEL_BUCKET, MAX_ACCOUNT_ID_LEN,
-    MAX_MODEL_BUCKET_LEN, ModelBucket, ProviderKind, Sharing,
+    AccountConfig, AccountId, DEFAULT_MODEL_BUCKET, MAX_ACCOUNT_ID_LEN, MAX_MODEL_BUCKET_LEN,
+    ModelBucket, ProviderKind, Sharing,
 };
+pub use account_values::{AccountLabel, DEFAULT_ACCOUNT_PRIORITY, Priority, Shade};
 pub use chain_name::ChainName;
 pub use error::CoreError;
 pub use model_name::ModelName;
@@ -63,16 +65,16 @@ mod tests {
         let mut student = AccountConfig::new(
             "agy-student".parse().expect("id"),
             ProviderKind::Agy,
-            "Student plan",
+            "Student plan".parse().expect("label"),
         );
-        student.priority = STUDENT_PRIORITY;
+        student.priority = Priority::new(STUDENT_PRIORITY);
 
         let mut pro = AccountConfig::new(
             "agy-pro".parse().expect("id"),
             ProviderKind::Agy,
-            "Personal Pro",
+            "Personal Pro".parse().expect("label"),
         );
-        pro.priority = PRO_PRIORITY;
+        pro.priority = Priority::new(PRO_PRIORITY);
 
         let mut student_status = AccountStatus::empty(student.id.clone());
         student_status.set_cooldown(CooldownEntry {
@@ -102,16 +104,16 @@ mod tests {
         let mut first = AccountConfig::new(
             "claude-work".parse().expect("id"),
             ProviderKind::Claude,
-            "Work",
+            "Work".parse().expect("label"),
         );
-        first.priority = STUDENT_PRIORITY;
+        first.priority = Priority::new(STUDENT_PRIORITY);
 
         let mut second = AccountConfig::new(
             "claude-personal".parse().expect("id"),
             ProviderKind::Claude,
-            "Personal",
+            "Personal".parse().expect("label"),
         );
-        second.priority = PRO_PRIORITY;
+        second.priority = Priority::new(PRO_PRIORITY);
 
         let mut first_status = AccountStatus::empty(first.id.clone());
         first_status.windows.push(QuotaWindow {
@@ -150,16 +152,16 @@ mod tests {
         let mut soon = AccountConfig::new(
             "copilot-a".parse().expect("id"),
             ProviderKind::Copilot,
-            "Copilot A",
+            "Copilot A".parse().expect("label"),
         );
-        soon.priority = PRO_PRIORITY;
+        soon.priority = Priority::new(PRO_PRIORITY);
 
         let mut later = AccountConfig::new(
             "copilot-b".parse().expect("id"),
             ProviderKind::Copilot,
-            "Copilot B",
+            "Copilot B".parse().expect("label"),
         );
-        later.priority = STUDENT_PRIORITY;
+        later.priority = Priority::new(STUDENT_PRIORITY);
 
         let mut soon_status = AccountStatus::empty(soon.id.clone());
         soon_status.windows.push(QuotaWindow {
@@ -221,7 +223,11 @@ mod tests {
     #[test]
     fn unavailability_is_unconfirmed_only_when_quota_is_required() {
         let now = Utc::now();
-        let account = AccountConfig::new("work".parse().expect("id"), ProviderKind::Codex, "Codex");
+        let account = AccountConfig::new(
+            "work".parse().expect("id"),
+            ProviderKind::Codex,
+            "Codex".parse().expect("label"),
+        );
         let unmeasured = AccountStatus::empty(account.id.clone());
         let bucket = ModelBucket::default_bucket();
         let relaxed = AccountRouter::new(SelectionPolicy::Priority);
@@ -239,20 +245,24 @@ mod tests {
     #[test]
     fn router_selects_idle_account_on_priority_tie_and_supports_fallback_chain() {
         let now = Utc::now();
-        let mut agy = AccountConfig::new("agy-a".parse().expect("id"), ProviderKind::Agy, "Agy");
-        agy.priority = STUDENT_PRIORITY;
+        let mut agy = AccountConfig::new(
+            "agy-a".parse().expect("id"),
+            ProviderKind::Agy,
+            "Agy".parse().expect("label"),
+        );
+        agy.priority = Priority::new(STUDENT_PRIORITY);
         let mut claude_busy = AccountConfig::new(
             "claude-a".parse().expect("id"),
             ProviderKind::Claude,
-            "Claude A",
+            "Claude A".parse().expect("label"),
         );
-        claude_busy.priority = STUDENT_PRIORITY;
+        claude_busy.priority = Priority::new(STUDENT_PRIORITY);
         let mut claude_idle = AccountConfig::new(
             "claude-b".parse().expect("id"),
             ProviderKind::Claude,
-            "Claude B",
+            "Claude B".parse().expect("label"),
         );
-        claude_idle.priority = STUDENT_PRIORITY;
+        claude_idle.priority = Priority::new(STUDENT_PRIORITY);
 
         let mut agy_st = AccountStatus::empty(agy.id.clone());
         agy_st.set_cooldown(CooldownEntry {
@@ -321,7 +331,11 @@ mod tests {
     #[test]
     fn claude_require_quota_routes_default_or_measured_family() {
         let now = Utc::now();
-        let claude = AccountConfig::new("claude-a".parse().expect("id"), ProviderKind::Claude, "C");
+        let claude = AccountConfig::new(
+            "claude-a".parse().expect("id"),
+            ProviderKind::Claude,
+            "C".parse().expect("label"),
+        );
         let mut st = AccountStatus::empty(claude.id.clone());
         st.last_probed_at = Some(now);
         st.windows.push(QuotaWindow {
