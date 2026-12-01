@@ -1,0 +1,23 @@
+[package]
+name = "toly-mascot-preview"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+# Developer tool: never published, installed, or packaged with releases.
+publish = false
+
+[[bin]]
+name = "toly-mascot-preview"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+crossterm.workspace = true
+ratatui.workspace = true
+toly-core.workspace = true
+toly-mascot.workspace = true
+
+[lints]
+workspace = true

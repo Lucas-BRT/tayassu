@@ -1,0 +1,28 @@
+[package]
+name = "toly-usage"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+chrono.workspace = true
+portable-pty.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+ureq.workspace = true
+vt100.workspace = true
+toly-core.workspace = true
+toly-providers.workspace = true
+toly-store.workspace = true
+
+[dev-dependencies]
+# The tests read an error and its causes the way the application records them.
+anyhow.workspace = true
+
+[lints]
+workspace = true

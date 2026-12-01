@@ -1,0 +1,34 @@
+//! Core domain model, quota/cooldown state, and account routing for `toly`.
+
+pub mod account;
+mod account_values;
+mod chain_name;
+pub mod error;
+mod model_name;
+pub mod quota;
+mod relative_link;
+pub mod router;
+pub mod usage;
+
+pub use account::{
+    AccountConfig, AccountId, DEFAULT_MODEL_BUCKET, MAX_ACCOUNT_ID_LEN, MAX_MODEL_BUCKET_LEN,
+    ModelBucket, ProviderKind, Sharing,
+};
+pub use account_values::{AccountLabel, DEFAULT_ACCOUNT_PRIORITY, Priority, Shade};
+pub use chain_name::ChainName;
+pub use error::CoreError;
+pub use model_name::ModelName;
+pub use quota::{
+    AGY_PROBE_COOLDOWN_REASON_PREFIX, AccountHealth, AccountStatus, CooldownEntry,
+    DEFAULT_FALLBACK_COOLDOWN_SECS, FRESH_WINDOW_MINUTES, KeyBudget, MAX_REMAINING_PERCENT,
+    MIN_REMAINING_PERCENT, ProbeFailure, ProbeFailureKind, QuotaWindow, RESET_LABEL,
+    RemainingPercent, Sessions, StatusLookup, WindowPeriod, WindowState, format_countdown,
+};
+pub use relative_link::RelativeLink;
+pub use router::{AccountRouter, FallbackTarget, SelectionPolicy, Unavailability};
+pub use usage::{
+    Metric, MetricPeriod, MetricReading, MetricRole, MetricScope, Money, PaidUsageOffer,
+};
+
+#[cfg(test)]
+mod testing;

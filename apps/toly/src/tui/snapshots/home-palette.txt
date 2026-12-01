@@ -1,0 +1,24 @@
+╭ toly ─────────────────────────────────────────────────────────────── 2 ready ╮
+│                                                                              │
+│        ╭────────────────────────────────────────────────────────────╮        │
+│        │> /_                                                        │        │
+│        ╰────────────────────────────────────────────────────────────╯        │
+│ > /run                          Route to the best account and run its CLI    │
+│   /accounts                     Quotas, cooldowns and sessions               │
+│   /add                          Register an account and log in               │
+│   /import                       Copy credentials from installed CLIs         │
+│   /login                        Authenticate an existing account             │
+│   /probe                        Refresh quota windows                        │
+│   /routing                      Project pins and policy                      │
+│   /doctor                       Check binaries, profiles and permissions     │
+│   /settings                     Preferences                                  │
+│   /setup                        Background probe and shell integration       │
+│   /update                       Update toly or provider CLIs                 │
+│   /help                         Keys of this screen                          │
+│   /quit                         Leave toly                                   │
+│   /uninstall                    Remove toly                                  │
+│                                                                              │
+│ ~/Projects/demo, main, policy most-quota (project)                           │
+│──────────────────────────────────────────────────────────────────────────────│
+│ up/down choose  enter open  tab complete  esc close                          │
+╰──────────────────────────────────────────────────────────────────────────────╯

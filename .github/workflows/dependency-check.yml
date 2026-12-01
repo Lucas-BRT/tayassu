@@ -5,6 +5,8 @@ on:
     - cron: "0 9 * * 1"
   pull_request:
     branches: [develop, main]
+    # A draft runs nothing; marking it ready starts the run.
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - Cargo.lock
       - "**/Cargo.toml"
@@ -26,6 +28,9 @@ env:
 jobs:
   audit:
     name: Cargo audit
+    # Only pull requests can be drafts. A job skipped here still satisfies a required
+    # check, so wait for the run that marking a pull request ready starts.
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -42,7 +47,7 @@ jobs:
         # v2.7.8
         uses: Swatinem/rust-cache@9d47c6ad4b02e050fd481d890b2ea34778fd09d6
         with:
-          shared-key: tayassu
+          shared-key: toly
 
       - name: Install cargo-audit
         # v2.90.11

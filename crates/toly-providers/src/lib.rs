@@ -1,0 +1,32 @@
+//! Provider adapters and Linux profile isolation for `toly`.
+
+pub mod adapter;
+#[cfg(target_os = "linux")]
+mod codex_daemon;
+pub mod error;
+pub mod isolation;
+pub mod migration;
+pub mod mirror;
+pub mod process;
+pub mod provider;
+mod translation;
+
+pub use adapter::{
+    AdapterRegistry, AgyAdapter, AllowlistSpec, CLAUDE_CONFIG_DIR_ENV, CODEX_HOME_ENV,
+    COPILOT_HOME_ENV, ClaudeAdapter, CodexAdapter, CopilotAdapter, CustomAdapter,
+    HostMigrationSpec, OpencodeAdapter, ProviderAdapter, ProviderSpec,
+};
+pub use error::ProviderError;
+pub use isolation::{
+    DEFAULT_SHARED_HOME_LINKS, ENV_HOME, ENV_XDG_CACHE_HOME, ENV_XDG_CONFIG_HOME,
+    ENV_XDG_DATA_HOME, ENV_XDG_STATE_HOME, FAKE_HOME_SUBDIR, IsolationStrategy, JsonKeyMerge,
+    ProfileEnvironment, SharedLink,
+};
+pub use migration::{
+    DiscoveredAgent, HostDiscovery, MigrationFile, MigrationMode, MigrationSummary,
+};
+pub use provider::{AuthFlow, CredentialTransfer, FailedRun, HostToken, LaunchRules, Provider};
+pub use translation::{
+    ArgDialect, LaunchIntent, Loss, LossKind, Translation, model_asked_for, resumes_conversation,
+    translate,
+};

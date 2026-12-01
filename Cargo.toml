@@ -1,26 +1,28 @@
 [workspace]
 resolver = "3"
 members = [
-    "apps/tayassu",
-    "crates/tayassu-core",
-    "crates/tayassu-macros",
-    "crates/tayassu-providers",
-    "crates/tayassu-store",
+    "apps/toly",
+    "crates/toly-core",
+    "crates/toly-macros",
+    "crates/toly-mascot",
+    "crates/toly-providers",
+    "crates/toly-store",
+    "crates/toly-usage",
+    "tools/mascot-preview",
 ]
 
 [workspace.package]
-version = "0.6.1"
+version = "0.7.0"
 edition = "2024"
 rust-version = "1.99.1"
 license = "MIT"
-repository = "https://github.com/Lucas-BRT/tayassu"
+repository = "https://github.com/Lucas-BRT/toly"
 
 [workspace.dependencies]
 anyhow = "1.0"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4.5", features = ["derive"] }
 clap_complete = { version = "4.6.9", features = ["unstable-dynamic"] }
-ctrlc = "3.2"
 crossterm = "0.29"
 flate2 = "1.1"
 mockall = "0.15"
@@ -29,10 +31,13 @@ ratatui = { version = "0.30.2", default-features = false, features = ["crossterm
 portable-pty = "0.9"
 vt100 = "0.15"
 ureq = { version = "3.3", features = ["json"] }
+rustix = { version = "1.1", features = ["net", "process"] }
 semver = "1.0"
+shlex = "2.0.1"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10"
+signal-hook = "0.3"
 tar = "0.4"
 tempfile = "3.19"
 thiserror = "2.0"
@@ -40,17 +45,18 @@ toml = "0.8"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
-tayassu-core = { path = "crates/tayassu-core" }
-tayassu-macros = { path = "crates/tayassu-macros" }
-tayassu-providers = { path = "crates/tayassu-providers" }
-tayassu-store = { path = "crates/tayassu-store" }
+toly-core = { path = "crates/toly-core" }
+toly-macros = { path = "crates/toly-macros" }
+toly-mascot = { path = "crates/toly-mascot" }
+toly-providers = { path = "crates/toly-providers" }
+toly-store = { path = "crates/toly-store" }
+toly-usage = { path = "crates/toly-usage" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
-module_name_repetitions = "allow"
 
 [profile.dev]
 debug = 0

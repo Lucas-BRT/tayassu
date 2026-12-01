@@ -1,0 +1,24 @@
+╭ Accounts ──────────────────────────────────────────────────────── 2 accounts ╮
+│ 1 ready | 0 partial | 0 unknown | 1 unavailable | 0 failed                   │
+│ sort: state   filter: all   provider: all                                    │
+│                               5H                WEEK                         │
+│   ACCOUNT          STATE      LEFT      RESET   LEFT      RESET   CHECKED    │
+│ > codex-home       COOLDOWN   -                 -                 -          │
+│   claude-work      READY      47%               -                 0m         │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│ codex-home, codex, priority 50, "Home", 0 sessions                           │
+│ default:unknown(1h30m)                                                       │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│──────────────────────────────────────────────────────────────────────────────│
+│ enter details  l login  r probe  space on/off  s/f/p view  ? help  esc home  │
+╰──────────────────────────────────────────────────────────────────────────────╯
