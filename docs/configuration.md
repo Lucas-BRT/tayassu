@@ -110,8 +110,9 @@ codex = "name-in-codex"
 An entry works in both directions and may name any of `agy`, `claude`, `codex`,
 `copilot` and `opencode`. Names must match what you pass, letter for letter.
 When several entries name the model, the first that also names the target is
-used. A name that starts with `-` is ignored. toly does not check that the target
-accepts the name. This setting is only in `config.toml`, not in `.toly.toml`, and
+used. An empty name, or one that starts with `-` and would be read as an option,
+is refused when the file is read. toly does not check that the target accepts the
+name. This setting is only in `config.toml`, not in `.toly.toml`, and
 there is no command that edits it.
 
 ## .toly.toml

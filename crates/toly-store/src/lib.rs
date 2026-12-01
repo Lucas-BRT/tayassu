@@ -61,21 +61,23 @@ mod tests {
             [[model_equivalents]]
             claude = "opus"
             codex = "big"
-
-            [[model_equivalents]]
-            claude = "haiku"
-            codex = "--yolo"
             "#,
         )
         .expect("config");
         let (claude, codex, agy) = (ProviderKind::Claude, ProviderKind::Codex, ProviderKind::Agy);
 
-        assert_eq!(config.model_equivalent(claude, "opus", codex), Some("big"));
-        assert_eq!(config.model_equivalent(codex, "big", claude), Some("opus"));
-        assert_eq!(config.model_equivalent(claude, "opus", agy), Some("pro"));
-        assert_eq!(config.model_equivalent(codex, "big", agy), None);
-        assert_eq!(config.model_equivalent(claude, "Opus", codex), None);
-        assert_eq!(config.model_equivalent(claude, "haiku", codex), None);
+        let name = |from, model, to| {
+            config
+                .model_equivalent(from, model, to)
+                .map(ToString::to_string)
+        };
+        assert_eq!(name(claude, "opus", codex).as_deref(), Some("big"));
+        assert_eq!(name(codex, "big", claude).as_deref(), Some("opus"));
+        assert_eq!(name(claude, "opus", agy).as_deref(), Some("pro"));
+        assert_eq!(name(codex, "big", agy), None);
+        assert_eq!(name(claude, "Opus", codex), None);
+        let option = "[[model_equivalents]]\nclaude = \"haiku\"\ncodex = \"--yolo\"";
+        assert!(toml::from_str::<AppConfig>(option).is_err());
 
         let saved = toml::to_string(&config).expect("toml");
         let loaded: AppConfig = toml::from_str(&saved).expect("saved config");

@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
-use toly_core::{AccountConfig, AccountId, FallbackTarget, ProviderKind, SelectionPolicy};
+use toly_core::{
+    AccountConfig, AccountId, FallbackTarget, ModelName, ProviderKind, SelectionPolicy,
+};
 
 /// Sibling lock filename for configuration read-modify-write operations.
 const CONFIG_LOCK_FILE_NAME: &str = "config.lock";
@@ -158,7 +160,7 @@ pub struct AppConfig {
     /// The names one model has in each CLI, one model per entry, used to carry a model
     /// over when a run moves to another provider.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub model_equivalents: Vec<BTreeMap<ProviderKind, String>>,
+    pub model_equivalents: Vec<BTreeMap<ProviderKind, ModelName>>,
     /// Configured subscription accounts.
     #[serde(default)]
     pub accounts: Vec<AccountConfig>,
@@ -190,20 +192,18 @@ impl Persistable for AppConfig {
 
 impl AppConfig {
     /// The name on `to` of the model `from` calls `model`, from the first entry that
-    /// names it on both. A name that is empty or reads as an option is not used.
+    /// names it on both.
     #[must_use]
     pub fn model_equivalent(
         &self,
         from: ProviderKind,
         model: &str,
         to: ProviderKind,
-    ) -> Option<&str> {
+    ) -> Option<&ModelName> {
         self.model_equivalents
             .iter()
-            .filter(|names| names.get(&from).is_some_and(|name| name == model))
+            .filter(|names| names.get(&from).is_some_and(|name| name.as_str() == model))
             .find_map(|names| names.get(&to))
-            .map(String::as_str)
-            .filter(|name| !name.is_empty() && !name.starts_with('-'))
     }
 
     /// Loads `config.toml` from `path`, returning an empty default config if the file does not exist.

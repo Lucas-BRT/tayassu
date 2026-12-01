@@ -2,6 +2,7 @@
 
 pub mod account;
 pub mod error;
+mod model_name;
 pub mod quota;
 mod relative_link;
 pub mod router;
@@ -12,6 +13,7 @@ pub use account::{
     MAX_MODEL_BUCKET_LEN, ModelBucket, ProviderKind, Sharing,
 };
 pub use error::CoreError;
+pub use model_name::ModelName;
 pub use quota::{
     AGY_PROBE_COOLDOWN_REASON_PREFIX, AccountHealth, AccountStatus, CooldownEntry,
     DEFAULT_FALLBACK_COOLDOWN_SECS, FRESH_WINDOW_MINUTES, KeyBudget, MAX_REMAINING_PERCENT,

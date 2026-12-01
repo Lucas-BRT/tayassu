@@ -31,7 +31,9 @@ impl Carried {
             from,
             to,
             translation: translate(from, to, args, &|model| {
-                config.model_equivalent(from, model, to).map(str::to_owned)
+                config
+                    .model_equivalent(from, model, to)
+                    .map(ToString::to_string)
             }),
         })
     }
@@ -201,8 +203,8 @@ mod tests {
         let mut config = AppConfig::default();
         config.model_equivalents.push(
             [
-                (ProviderKind::Claude, "opus".to_owned()),
-                (ProviderKind::Codex, "big".to_owned()),
+                (ProviderKind::Claude, "opus".parse().expect("name")),
+                (ProviderKind::Codex, "big".parse().expect("name")),
             ]
             .into(),
         );
