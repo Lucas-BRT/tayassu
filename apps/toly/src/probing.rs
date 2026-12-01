@@ -659,6 +659,7 @@ mod tests {
             bucket: bucket.parse().expect("bucket"),
             resets_at,
             reason: "fixture".to_owned(),
+            ran_model: None,
         }
     }
 

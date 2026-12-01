@@ -428,6 +428,7 @@ fn cool_codex_down(host: &mut Host) {
                 bucket: ModelBucket::default_bucket(),
                 resets_at: Utc::now() + TimeDelta::hours(1),
                 reason: "test".to_owned(),
+                ran_model: None,
             });
         })
         .expect("save state");

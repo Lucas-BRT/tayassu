@@ -23,6 +23,7 @@ fn state_round_trips_atomically() {
             bucket: ModelBucket::default_bucket(),
             resets_at: Utc::now() + TimeDelta::hours(TEST_COOLDOWN_HOURS),
             reason: "manual".to_owned(),
+            ran_model: None,
         });
     state
         .status_for_mut(&account_id)

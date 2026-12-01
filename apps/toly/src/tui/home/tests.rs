@@ -86,6 +86,7 @@ impl World {
             bucket: ModelBucket::default_bucket(),
             resets_at: now() + TimeDelta::hours(1),
             reason: "probe".to_owned(),
+            ran_model: None,
         });
         self
     }

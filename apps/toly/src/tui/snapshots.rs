@@ -51,6 +51,7 @@ fn fixture(now: DateTime<Utc>) -> (Vec<AccountConfig>, Vec<AccountStatus>) {
         bucket: "default".parse().expect("bucket"),
         resets_at: now + TimeDelta::minutes(COOLDOWN_MINUTES),
         reason: "probe".to_owned(),
+        ran_model: None,
     });
     (accounts, vec![ready, cooling])
 }

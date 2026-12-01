@@ -3,6 +3,7 @@
 use crate::account::{ModelBucket, ProviderKind};
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// Default fallback cooldown duration (5 hours) when a CLI omits an explicit reset timestamp.
 pub const DEFAULT_FALLBACK_COOLDOWN_SECS: i64 = 5 * 60 * 60;
@@ -22,12 +23,29 @@ pub struct CooldownEntry {
     pub resets_at: DateTime<Utc>,
     /// Source or reason for the cooldown (e.g. `manual`, `probe`, `stderr-429`).
     pub reason: String,
+    /// The model the CLI was asked for when it hit a detected limit, where that is
+    /// known. A reading of the quota that serves it can lift the cooldown, even when
+    /// no window covers `bucket`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ran_model: Option<ModelBucket>,
 }
 
 impl CooldownEntry {
     /// Whether this was read from what a CLI printed, so that a reading may undo it.
     pub(in crate::quota) fn is_detected(&self) -> bool {
         self.reason.starts_with(PASSIVE_COOLDOWN_REASON_PREFIX)
+    }
+
+    /// For a limit on the default bucket, the bucket whose quota served the model that
+    /// ran, as the catalog of the account lists it.
+    pub(in crate::quota) fn serving_default_bucket<'a>(
+        &self,
+        model_buckets: &'a BTreeMap<ModelBucket, ModelBucket>,
+    ) -> Option<&'a ModelBucket> {
+        if self.bucket != ModelBucket::default_bucket() {
+            return None;
+        }
+        model_buckets.get(self.ran_model.as_ref()?)
     }
 
     /// Whether this is a limit `agy` printed while it ran on its default model.

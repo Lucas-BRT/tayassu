@@ -160,6 +160,7 @@ impl QuotaSource for AgyUsage {
                     bucket: limit.bucket.clone(),
                     resets_at: reset_instant,
                     reason: format!("{AGY_PROBE_COOLDOWN_REASON_PREFIX}{}", limit.window_name),
+                    ran_model: None,
                 });
             }
 

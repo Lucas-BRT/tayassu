@@ -196,6 +196,7 @@ pub trait ProviderAdapter: Provider {
             bucket,
             resets_at: now + TimeDelta::seconds(duration_secs),
             reason: format!("detected-rate-limit:{}", self.kind()),
+            ran_model: None,
         })
     }
 }

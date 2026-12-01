@@ -183,6 +183,7 @@ fn the_selection_follows_its_account_when_the_order_changes() {
         bucket: ModelBucket::default_bucket(),
         resets_at,
         reason: "probe".to_owned(),
+        ran_model: None,
     });
     assert_eq!(world.order(&state), ["zeta", "alpha"]);
     assert_eq!(
@@ -245,6 +246,7 @@ fn the_strip_keeps_every_bucket_cooldown_and_budget() {
         bucket: "claude".parse().expect("bucket"),
         resets_at: now + TimeDelta::minutes(90),
         reason: "probe".to_owned(),
+        ran_model: None,
     });
     world.status().key_budget = Some(toly_core::KeyBudget {
         remaining_usd: "12.50".to_owned(),
@@ -475,6 +477,7 @@ fn paging_a_crowded_detail_skips_no_line() {
             bucket: bucket.parse().expect("bucket"),
             resets_at,
             reason: "probe".to_owned(),
+            ran_model: None,
         });
     }
     world

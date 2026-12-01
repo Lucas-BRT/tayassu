@@ -214,6 +214,7 @@ codex = "codex-b"
                     bucket: ModelBucket::default_bucket(),
                     resets_at: Utc::now() + TimeDelta::hours(1),
                     reason: "probe".to_owned(),
+                    ran_model: None,
                 });
         }
 

@@ -34,6 +34,7 @@ fn router_skips_cooling_down_account_and_picks_next() {
         bucket: ModelBucket::default_bucket(),
         resets_at: now + TimeDelta::hours(TEST_COOLDOWN_HOURS),
         reason: "probe".to_owned(),
+        ran_model: None,
     });
 
     let accounts = [student, pro.clone()];
@@ -128,6 +129,7 @@ fn router_soonest_reset_and_expired_cooldown_handling() {
         bucket: ModelBucket::default_bucket(),
         resets_at: now - TimeDelta::minutes(1),
         reason: "expired".to_owned(),
+        ran_model: None,
     });
 
     let mut later_status = AccountStatus::empty(later.id.clone());
@@ -202,6 +204,7 @@ fn router_selects_idle_account_on_priority_tie_and_supports_fallback_chain() {
         bucket: "claude".parse().expect("bucket"),
         resets_at: now + TimeDelta::hours(TEST_COOLDOWN_HOURS),
         reason: "probe".to_owned(),
+        ran_model: None,
     });
     let mut busy_st = AccountStatus::empty(claude_busy.id.clone());
     busy_st.sessions.add(1, None);

@@ -153,6 +153,7 @@ mod paid_usage_tests {
             bucket: ModelBucket::default_bucket(),
             resets_at: now() + TimeDelta::hours(2),
             reason: reason.to_owned(),
+            ran_model: None,
         }
     }
 

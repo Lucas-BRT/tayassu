@@ -92,6 +92,7 @@ impl Execute for Cooldown {
                             bucket: bucket_for_lock,
                             resets_at,
                             reason,
+                            ran_model: None,
                         });
                 })?;
                 writeln!(

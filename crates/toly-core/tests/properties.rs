@@ -46,6 +46,7 @@ proptest! {
             bucket: ModelBucket::default(),
             resets_at: now + TimeDelta::seconds(offset),
             reason: "test".to_owned(),
+ ran_model: None,
         };
         prop_assert_eq!(cooldown.is_active(now), offset > 0);
         prop_assert_eq!(cooldown.remaining(now), (offset > 0).then(|| TimeDelta::seconds(offset)));
@@ -76,6 +77,7 @@ fn cooldown_expires_at_the_reset_instant() {
         bucket: ModelBucket::default(),
         resets_at: now,
         reason: "test".to_owned(),
+        ran_model: None,
     };
     assert!(!cooldown.is_active(now));
     assert_eq!(cooldown.remaining(now), None);

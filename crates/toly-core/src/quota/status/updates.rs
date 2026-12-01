@@ -169,6 +169,16 @@ impl AccountStatus {
             if agy_has_quota && entry.is_on_agy_default_model() {
                 return false;
             }
+            if let Some(serving) = entry.serving_default_bucket(model_buckets) {
+                let of_integration: Vec<_> = measured
+                    .iter()
+                    .copied()
+                    .filter(|window| window.bucket == *serving)
+                    .collect();
+                if all_left(&of_integration) {
+                    return false;
+                }
+            }
             let covering: Vec<_> = measured
                 .iter()
                 .copied()

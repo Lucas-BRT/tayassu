@@ -14,6 +14,7 @@ fn passive_cooldown_on_mapped_model_clears_when_scope_has_quota() {
         bucket: model,
         resets_at: now + TimeDelta::hours(TEST_COOLDOWN_HOURS),
         reason: "detected-rate-limit:opencode".to_owned(),
+        ran_model: None,
     });
     status.refresh_probe_windows(
         vec![QuotaWindow {
@@ -47,6 +48,7 @@ fn default_limit_survives(provider: &str, windows: Vec<QuotaWindow>) -> bool {
         bucket: ModelBucket::default_bucket(),
         resets_at: now + TimeDelta::hours(TEST_COOLDOWN_HOURS),
         reason: format!("detected-rate-limit:{provider}"),
+        ran_model: None,
     });
     status.refresh_probe_windows(windows, Vec::new(), now);
     !status.cooldowns.is_empty()
@@ -100,6 +102,7 @@ fn held(bucket: &str, hours: i64, reason: &str) -> CooldownEntry {
         bucket: bucket.parse().expect("bucket"),
         resets_at: Utc::now() + TimeDelta::hours(hours),
         reason: reason.to_owned(),
+        ran_model: None,
     }
 }
 
@@ -149,6 +152,54 @@ fn a_detected_limit_leaves_a_hold_set_by_hand() {
     assert_eq!(status.cooldowns.len(), 1);
 }
 
+/// Whether a limit hit while `ran_model` was asked for on the default bucket survives a
+/// reading of `windows`, in an account whose catalog serves that model from `go`.
+fn limit_of_a_model_survives(ran_model: Option<&str>, windows: Vec<QuotaWindow>) -> bool {
+    let mut status = AccountStatus::empty("open".parse().expect("id"));
+    status.model_buckets.insert(
+        "opencode-go/kimi".parse().expect("model"),
+        "opencode-go".parse().expect("scope"),
+    );
+    status.set_cooldown(CooldownEntry {
+        ran_model: ran_model.map(|model| model.parse().expect("model")),
+        ..held(
+            "default",
+            TEST_COOLDOWN_HOURS,
+            "detected-rate-limit:opencode",
+        )
+    });
+    status.refresh_probe_windows(windows, Vec::new(), Utc::now());
+    !status.cooldowns.is_empty()
+}
+
+#[test]
+fn a_limit_of_a_known_model_clears_only_on_quota_of_the_integration_serving_it() {
+    let ran = Some("opencode-go/kimi");
+    let own = |left| weekly("opencode-go", left);
+    let other = || weekly("openrouter", HIGH_QUOTA_PCT);
+    let unmeasured = || QuotaWindow {
+        remaining: None,
+        ..own(HIGH_QUOTA_PCT)
+    };
+
+    assert!(!limit_of_a_model_survives(
+        ran,
+        vec![own(HIGH_QUOTA_PCT), unmeasured()]
+    ));
+    assert!(limit_of_a_model_survives(
+        ran,
+        vec![own(HIGH_QUOTA_PCT), own(MIN_REMAINING_PERCENT)]
+    ));
+    assert!(limit_of_a_model_survives(ran, vec![unmeasured(), other()]));
+    assert!(limit_of_a_model_survives(ran, vec![other()]));
+    // Without the model, or with one the catalog does not list, nothing is known.
+    assert!(limit_of_a_model_survives(None, vec![own(HIGH_QUOTA_PCT)]));
+    assert!(limit_of_a_model_survives(
+        Some("openrouter/unlisted"),
+        vec![own(HIGH_QUOTA_PCT), other()]
+    ));
+}
+
 #[test]
 fn adopting_passive_cooldowns_ignores_probe_cooldowns_and_keeps_the_later_reset() {
     let now = Utc::now();
@@ -158,6 +209,7 @@ fn adopting_passive_cooldowns_ignores_probe_cooldowns_and_keeps_the_later_reset(
         bucket: bucket.parse().expect("bucket"),
         resets_at,
         reason: format!("{prefix}fixture"),
+        ran_model: None,
     };
     let id: AccountId = "work".parse().expect("id");
     let mut measured = AccountStatus::empty(id.clone());

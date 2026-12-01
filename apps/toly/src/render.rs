@@ -269,6 +269,7 @@ mod tests {
             bucket: ModelBucket::default_bucket(),
             resets_at: now + TimeDelta::minutes(TEST_COOLDOWN_MINUTES),
             reason: "manual".to_owned(),
+            ran_model: None,
         });
 
         let accounts = [ready, cooling];
