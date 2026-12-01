@@ -8,7 +8,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use std::collections::BTreeSet;
-use toly_core::{AccountConfig, AccountStatus, ModelBucket, QuotaWindow};
+use toly_core::{AccountConfig, AccountStatus, ModelBucket, QuotaWindow, RESET_LABEL};
 
 /// From this age or distance on, time is told in days.
 const DAYS_FROM_HOURS: i64 = 48;
@@ -157,7 +157,8 @@ pub(super) fn summarize_buckets(status: Option<&AccountStatus>, now: DateTime<Ut
         .map(|bucket| {
             let label = st.quota_label(bucket, now);
             let pct =
-                if st.last_probe_error.is_some() && !label.starts_with('~') && label != "reset✓" {
+                if st.last_probe_error.is_some() && !label.starts_with('~') && label != RESET_LABEL
+                {
                     format!("{label} stale")
                 } else {
                     label

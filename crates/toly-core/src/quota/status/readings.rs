@@ -3,7 +3,7 @@
 use crate::account::ModelBucket;
 use crate::quota::percent::RemainingPercent;
 use crate::quota::status::AccountStatus;
-use crate::quota::window::WindowState;
+use crate::quota::window::{RESET_LABEL, WindowState};
 use chrono::{DateTime, Utc};
 
 impl AccountStatus {
@@ -72,11 +72,11 @@ impl AccountStatus {
         .find(|candidate| states.contains(candidate))
     }
 
-    /// Compact quota text for `bucket`: `43%`, `~43%` (stale), `reset✓`, `unlimited`, or `unknown`.
+    /// Compact quota text for `bucket`: `43%`, `~43%` (stale), `reset`, `unlimited`, or `unknown`.
     #[must_use]
     pub fn quota_label(&self, bucket: &ModelBucket, now: DateTime<Utc>) -> String {
         match self.bucket_state(bucket, now) {
-            Some(WindowState::Reset) => "reset✓".to_owned(),
+            Some(WindowState::Reset) => RESET_LABEL.to_owned(),
             state => self.lowest_remaining_percent(bucket, now).map_or_else(
                 || {
                     if self.has_unlimited_quota(bucket) {

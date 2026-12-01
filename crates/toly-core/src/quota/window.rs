@@ -5,6 +5,9 @@ use crate::quota::percent::RemainingPercent;
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 
+/// What stands for the quota of a window whose recorded reset has passed.
+pub const RESET_LABEL: &str = "reset";
+
 /// Minutes a probe stays "fresh" before its readings are shown as estimates.
 pub const FRESH_WINDOW_MINUTES: i64 = 15;
 
