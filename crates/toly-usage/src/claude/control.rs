@@ -1,7 +1,7 @@
 //! Asks Claude Code for the plan usage over its stream-json protocol. Only control
 //! requests are written: no message is ever sent to a model.
 
-use crate::UsageError;
+use crate::{UsageError, wait};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
@@ -9,6 +9,7 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 use toly_providers::ProfileEnvironment;
+use toly_providers::process::Caller;
 
 /// Budget for startup and both requests.
 const DEADLINE: Duration = Duration::from_secs(10);
@@ -36,6 +37,7 @@ const TURN_TYPES: [&str; 3] = ["assistant", "user", "result"];
 pub(super) fn request_usage(
     executable: &Path,
     profile: &ProfileEnvironment,
+    caller: &dyn Caller,
 ) -> Result<Value, UsageError> {
     let cwd = tempfile::tempdir().map_err(UsageError::step(
         "failed to create isolated Claude probe directory",
@@ -52,7 +54,7 @@ pub(super) fn request_usage(
         .stderr(Stdio::null())
         .spawn()
         .map_err(UsageError::step("failed to start Claude Code"))?;
-    let result = exchange(&mut child);
+    let result = exchange(&mut child, caller);
     // A CLI that already exited cannot be killed.
     let _ = child.kill();
     child
@@ -61,7 +63,7 @@ pub(super) fn request_usage(
     result
 }
 
-fn exchange(child: &mut std::process::Child) -> Result<Value, UsageError> {
+fn exchange(child: &mut std::process::Child, caller: &dyn Caller) -> Result<Value, UsageError> {
     let mut input = child
         .stdin
         .take()
@@ -84,13 +86,13 @@ fn exchange(child: &mut std::process::Child) -> Result<Value, UsageError> {
     });
     let start = Instant::now();
     send(&mut input, "1", &json!({"subtype": "initialize"}))?;
-    receive(&receiver, "1", start)?;
+    receive(&receiver, "1", start, caller)?;
     send(
         &mut input,
         "2",
         &json!({"subtype": "get_usage", "skip_behaviors": true}),
     )?;
-    receive(&receiver, "2", start)
+    receive(&receiver, "2", start, caller)
 }
 
 fn send(input: &mut impl Write, id: &str, request: &Value) -> Result<(), UsageError> {
@@ -101,16 +103,22 @@ fn send(input: &mut impl Write, id: &str, request: &Value) -> Result<(), UsageEr
 }
 
 /// Waits for the answer to request `id`, passing over unrelated lines.
-fn receive(lines: &Receiver<Vec<u8>>, id: &str, start: Instant) -> Result<Value, UsageError> {
+fn receive(
+    lines: &Receiver<Vec<u8>>,
+    id: &str,
+    start: Instant,
+    caller: &dyn Caller,
+) -> Result<Value, UsageError> {
     loop {
         let left = DEADLINE.checked_sub(start.elapsed()).ok_or_else(|| {
             UsageError::unusable("Claude Code did not answer before the deadline")
         })?;
-        let line = lines
-            .recv_timeout(left)
-            .map_err(|source| UsageError::NoAnswer {
-                waiting: "Claude Code did not answer",
-                source,
+        let line =
+            wait::receive(lines, left, "Claude usage request", caller)?.map_err(|source| {
+                UsageError::NoAnswer {
+                    waiting: "Claude Code did not answer",
+                    source,
+                }
             })?;
         let Ok(mut message) = serde_json::from_slice::<Value>(&line) else {
             continue;
@@ -154,7 +162,7 @@ mod tests {
         let profile = AdapterRegistry
             .adapter_for(ProviderKind::Claude)
             .build_environment(&account, dir.path());
-        request_usage(&fake, &profile)
+        request_usage(&fake, &profile, &crate::tests::Silent)
     }
 
     /// Answers the request on one line with `subtype` and `body`.

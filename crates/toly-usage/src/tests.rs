@@ -7,6 +7,8 @@ use crate::opencode::OpencodeUsage;
 use chrono::{TimeZone, Utc};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
 use tempfile::TempDir;
 use toly_core::{AccountConfig, ProviderKind, RemainingPercent};
 use toly_providers::process::Caller;
@@ -377,7 +379,7 @@ fn copilot_local_probe_checks_profile_credentials() {
 const FAILED_EXIT: u8 = 3;
 
 /// A caller that never cancels.
-struct Silent;
+pub(crate) struct Silent;
 
 impl Caller for Silent {
     fn cancelled(&self) -> bool {
@@ -390,9 +392,20 @@ impl Caller for Silent {
 /// Why reading a Claude account whose CLI is `executable` fails, with every cause, as
 /// the application records it.
 fn failure_with_cli(dir: &TempDir, executable: &std::path::Path) -> String {
+    let error = read_with(dir, ProviderKind::Claude, executable, &Silent).expect_err("no reading");
+    format!("{:#}", anyhow::Error::from(error))
+}
+
+/// Reads an account of `provider` whose CLI is `executable`, in an empty setup.
+fn read_with(
+    dir: &TempDir,
+    provider: ProviderKind,
+    executable: &std::path::Path,
+    caller: &dyn Caller,
+) -> Result<ProbeOutput, UsageError> {
     let mut account = AccountConfig::new(
         "work".parse().expect("id"),
-        ProviderKind::Claude,
+        provider,
         "Work".parse().expect("label"),
     );
     account.binary_override = Some(executable.display().to_string());
@@ -403,8 +416,56 @@ fn failure_with_cli(dir: &TempDir, executable: &std::path::Path) -> String {
         profiles_dir: dir.path().join("profiles"),
     };
     fs::create_dir_all(&paths.home_dir).expect("home");
-    let error = read_account(&account, &[], &paths, Utc::now(), &Silent).expect_err("no reading");
-    format!("{:#}", anyhow::Error::from(error))
+    read_account(&account, &[], &paths, Utc::now(), caller)
+}
+
+/// Longest a reading may take to give up after the user asks to stop. Well under the
+/// deadline of each reading, which is what it waited for when it did not look.
+const GIVES_UP_WITHIN: Duration = Duration::from_secs(4);
+
+/// A caller that cancels once `started` exists.
+struct CancelsOnce {
+    started: PathBuf,
+}
+
+impl Caller for CancelsOnce {
+    fn cancelled(&self) -> bool {
+        self.started.exists()
+    }
+
+    fn notice(&self, _: &str) {}
+}
+
+#[test]
+fn a_reading_that_waits_for_the_cli_ends_when_the_user_asks_to_stop() {
+    // The status command answers. What reads the quota says it started and hangs.
+    for (provider, quick) in [
+        (
+            ProviderKind::Claude,
+            "'auth status') echo '{\"loggedIn\": true}';;",
+        ),
+        (ProviderKind::Codex, "'login status') echo 'Logged in';;"),
+    ] {
+        let dir = TempDir::new().expect("temp dir");
+        let started = dir.path().join("started");
+        let fake = dir.path().join("cli");
+        let script = format!(
+            "#!/bin/sh\ncase \"$1 $2\" in\n{quick}\n*) : > '{}'; exec sleep 60;;\nesac\n",
+            started.display()
+        );
+        fs::write(&fake, script).expect("write fake");
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).expect("chmod");
+        let before = Instant::now();
+
+        let reading = read_with(&dir, provider, &fake, &CancelsOnce { started });
+
+        let error = reading.expect_err("a stopped reading is no reading");
+        assert!(
+            format!("{:#}", anyhow::Error::from(error)).contains("interrupted"),
+            "{provider}"
+        );
+        assert!(before.elapsed() < GIVES_UP_WITHIN, "{provider}");
+    }
 }
 
 #[test]

@@ -116,6 +116,13 @@ toly import
 Each CLI found becomes an account named `<provider>-host`, so Claude Code becomes
 `claude-host`. Your original files stay where they are.
 
+**Unreleased:** if you removed such an account without `--purge`, its login is
+still in the profile, and importing again would write over it. `import` then skips
+that CLI and says so. Pass `--replace-login` to write over the saved login. In the
+dashboard, such a CLI starts unmarked and says what marking it does. Version
+0.6.1 and earlier write over it without asking. `--refresh`, which copies the
+logins of accounts that are still registered again, is not affected.
+
 Importing is how you reuse a login on purpose. An account created with
 [`add`](everyday-use.md#add-an-account) asks for its own login instead.
 

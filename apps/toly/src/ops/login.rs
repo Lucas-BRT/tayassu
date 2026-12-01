@@ -2,7 +2,7 @@
 
 use crate::app::App;
 use crate::probing::probe_accounts;
-use crate::run::session::Console;
+use crate::run::session::{Console, INTERRUPTS};
 use crate::run::spawn::spawn_interactive;
 use anyhow::Result;
 use std::io::Write;
@@ -40,6 +40,9 @@ pub(crate) fn sign_in(app: &mut App, account: &AccountConfig, out: &mut dyn Writ
         if !left_by_interrupting {
             return Err(login_err);
         }
+        // The terminal may have sent the press to toly too. It was meant for the login
+        // screen, and kept it would cancel the reading that tells whether that worked.
+        let signalled = INTERRUPTS.take();
         let probe_ok = probe_accounts(
             std::slice::from_ref(account),
             &app.config.accounts,
@@ -50,8 +53,11 @@ pub(crate) fn sign_in(app: &mut App, account: &AccountConfig, out: &mut dyn Writ
             &mut |_| {},
         )
         .is_ok_and(|(ok_count, _)| ok_count > 0);
-        if probe_ok && login_err.to_string().contains(SIGINT_EXIT_STATUS) {
+        if probe_ok && (signalled || login_err.to_string().contains(SIGINT_EXIT_STATUS)) {
             return Ok(());
+        }
+        if signalled {
+            INTERRUPTS.record();
         }
         return Err(login_err);
     }

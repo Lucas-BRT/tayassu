@@ -26,9 +26,27 @@ pub(crate) struct ImportRequest {
     pub(crate) dry_run: bool,
     /// Copy the credentials of registered accounts again.
     pub(crate) refresh: bool,
-    /// Remove the original credential files after copying them.
-    pub(crate) move_auth: bool,
+    /// Whether the original credential files stay after they are copied.
+    pub(crate) originals: MigrationMode,
+    pub(crate) saved_logins: SavedLogins,
     pub(crate) priority: Priority,
+}
+
+/// What becomes of a login saved in a profile left from an earlier account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SavedLogins {
+    /// The CLI is not imported, so that the login stays.
+    Keep,
+    /// The imported files write over it.
+    Replace,
+}
+
+/// An installed CLI that is going to be imported.
+struct Chosen {
+    account: AccountConfig,
+    profile: ProfileEnvironment,
+    /// The account is already configured, and only its credentials are copied again.
+    registered: bool,
 }
 
 impl ImportRequest {
@@ -127,7 +145,8 @@ pub(crate) fn candidates(app: &App) -> Vec<ImportCandidate> {
 }
 
 /// Imports the CLIs of `providers` the way `toly import` does, keeping the originals and
-/// leaving registered accounts as they are.
+/// leaving registered accounts as they are. A saved login is written over: whoever chose
+/// the providers was shown which of them do that, and those start unmarked.
 pub(crate) fn import_only(
     app: &mut App,
     providers: Vec<ProviderKind>,
@@ -141,7 +160,8 @@ pub(crate) fn import_only(
         exclude: Vec::new(),
         dry_run: false,
         refresh: false,
-        move_auth: false,
+        originals: MigrationMode::Copy,
+        saved_logins: SavedLogins::Replace,
         priority: DEFAULT_ACCOUNT_PRIORITY,
     };
     let mut imported = Vec::new();
@@ -153,6 +173,69 @@ pub(crate) fn import_only(
 }
 
 impl ImportRequest {
+    /// The account `agent` would be imported into, or `None` after telling why it is
+    /// left alone.
+    fn choose(
+        &self,
+        app: &App,
+        agent: &DiscoveredAgent,
+        out: &mut dyn Write,
+    ) -> Result<Option<Chosen>> {
+        let existing = app.config.find_account(&agent.default_account_id);
+        if let Some(existing) = existing {
+            if existing.provider != agent.provider {
+                writeln!(
+                    out,
+                    "Skipping '{}': ID already belongs to {}",
+                    existing.id, existing.provider
+                )?;
+                return Ok(None);
+            }
+            if !self.refresh {
+                writeln!(
+                    out,
+                    "Skipping '{}': already configured (use --refresh to copy credentials again)",
+                    existing.id
+                )?;
+                return Ok(None);
+            }
+        }
+        let account = existing.cloned().unwrap_or_else(|| {
+            let mut account = AccountConfig::new(
+                agent.default_account_id.clone(),
+                agent.provider,
+                format!("{} (imported)", agent.provider)
+                    .parse()
+                    .expect("a provider name has no control characters"),
+            );
+            account.priority = self.priority;
+            account
+        });
+
+        let adapter = AdapterRegistry.adapter_for(agent.provider);
+        let profile = adapter.build_environment(&account, &app.paths.profiles_dir);
+        // Copying writes over what an account removed without `--purge` left. A profile
+        // that cannot be inspected may hold a login too.
+        if existing.is_none()
+            && self.saved_logins == SavedLogins::Keep
+            && adapter.holds_login(&profile).unwrap_or(true)
+        {
+            writeln!(
+                out,
+                "Skipping '{}': a login is saved in {}, left from an earlier account; \
+                 importing would write over it (use --replace-login to do so)",
+                account.id,
+                profile.profile_dir.display()
+            )?;
+            return Ok(None);
+        }
+        Ok(Some(Chosen {
+            registered: existing.is_some(),
+            account,
+            profile,
+        }))
+    }
+
     fn run_with(&self, app: &mut App, out: &mut dyn Write) -> Result<Vec<Imported>> {
         let discovered: Vec<_> = discover(app)
             .into_iter()
@@ -168,63 +251,33 @@ impl ImportRequest {
             return Ok(Vec::new());
         }
 
-        let mode = if self.move_auth {
-            MigrationMode::MoveAuth
-        } else {
-            MigrationMode::Copy
-        };
-
         let mut imported = Vec::new();
         for agent in &discovered {
-            let existing = app.config.find_account(&agent.default_account_id);
-            if let Some(existing) = existing {
-                if existing.provider != agent.provider {
-                    writeln!(
-                        out,
-                        "Skipping '{}': ID already belongs to {}",
-                        existing.id, existing.provider
-                    )?;
-                    continue;
-                }
-                if !self.refresh {
-                    writeln!(
-                        out,
-                        "Skipping '{}': already configured (use --refresh to copy credentials again)",
-                        existing.id
-                    )?;
-                    continue;
-                }
-            }
-            let account = existing.cloned().unwrap_or_else(|| {
-                let mut account = AccountConfig::new(
-                    agent.default_account_id.clone(),
-                    agent.provider,
-                    format!("{} (imported)", agent.provider)
-                        .parse()
-                        .expect("a provider name has no control characters"),
-                );
-                account.priority = self.priority;
-                account
-            });
-
-            let adapter = AdapterRegistry.adapter_for(agent.provider);
-            let profile_env = adapter.build_environment(&account, &app.paths.profiles_dir);
+            let Some(Chosen {
+                account,
+                profile: profile_env,
+                registered,
+            }) = self.choose(app, agent, out)?
+            else {
+                continue;
+            };
 
             if self.dry_run {
-                write_preview(agent, &profile_env, mode, out)?;
+                write_preview(agent, &profile_env, self.originals, out)?;
                 continue;
             }
 
             let summary = agent
-                .apply(&profile_env, &app.paths.home_dir, mode)
+                .apply(&profile_env, &app.paths.home_dir, self.originals)
                 .with_context(|| format!("failed to import {}", agent.provider))?;
             summary.notices.iter().for_each(notice::tell);
 
-            if existing.is_none() {
+            if !registered {
                 app.config
                     .connect_account(account, Utc::now(), Coat::shade_count);
                 app.save_config()?;
             }
+            let adapter = AdapterRegistry.adapter_for(agent.provider);
 
             writeln!(
                 out,

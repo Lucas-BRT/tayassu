@@ -1,11 +1,23 @@
 use crate::app::{App, Execute};
 use crate::integrations::shell::provider_candidates;
-use crate::ops::import::ImportRequest;
+use crate::ops::import::{ImportRequest, SavedLogins};
 use anyhow::Result;
 use clap::Args;
 use clap_complete::ArgValueCandidates;
 use std::io::Write;
 use toly_core::{DEFAULT_ACCOUNT_PRIORITY, Priority, ProviderKind};
+use toly_providers::MigrationMode;
+
+/// What an import does to the credentials on either side.
+#[derive(Debug, Args)]
+struct Credentials {
+    /// Remove original host auth files after copying (never removes binaries or updater dirs).
+    #[arg(long)]
+    move_auth: bool,
+    /// Write over a login saved in a profile left from an earlier account.
+    #[arg(long)]
+    replace_login: bool,
+}
 
 /// Auto-discover installed AI CLIs and safely import their host credentials into isolated profiles.
 #[derive(Debug, Args)]
@@ -23,9 +35,8 @@ pub struct Import {
     /// Refresh credentials in profiles that are already registered.
     #[arg(long)]
     refresh: bool,
-    /// Remove original host auth files after copying (never removes binaries or updater dirs).
-    #[arg(long)]
-    move_auth: bool,
+    #[command(flatten)]
+    credentials: Credentials,
     /// Selection priority assigned to imported accounts.
     #[arg(long, default_value_t = DEFAULT_ACCOUNT_PRIORITY)]
     priority: Priority,
@@ -38,7 +49,16 @@ impl Execute for Import {
             exclude: self.exclude,
             dry_run: self.dry_run,
             refresh: self.refresh,
-            move_auth: self.move_auth,
+            originals: if self.credentials.move_auth {
+                MigrationMode::MoveAuth
+            } else {
+                MigrationMode::Copy
+            },
+            saved_logins: if self.credentials.replace_login {
+                SavedLogins::Replace
+            } else {
+                SavedLogins::Keep
+            },
             priority: self.priority,
         }
         .execute(app, out)

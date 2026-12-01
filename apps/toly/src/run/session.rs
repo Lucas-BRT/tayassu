@@ -58,6 +58,16 @@ impl Interrupts {
     pub fn clear(&self) {
         self.pending.store(false, Ordering::SeqCst);
     }
+
+    /// Forgets the presses received so far and says whether there was any.
+    pub fn take(&self) -> bool {
+        self.pending.swap(false, Ordering::SeqCst)
+    }
+
+    /// Records a press again, after it was set aside with [`Self::take`].
+    pub fn record(&self) {
+        self.pending.store(true, Ordering::SeqCst);
+    }
 }
 
 /// Zero-based index of `starttime` after `(comm)` inside `/proc/<pid>/stat` (field 22 overall).

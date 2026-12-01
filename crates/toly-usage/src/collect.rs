@@ -64,13 +64,15 @@ pub fn read_account(
                     return Ok(probe);
                 }
                 Ok(_) => {}
+                Err(error) if error.is_interrupted() => return Err(error),
                 Err(error) => {
                     tracing::debug!(account = %account.id, %error, "structured OpenCode probe unavailable");
                 }
             }
         }
         Some(StructuredReading::QuotaServer(server)) => {
-            if let Some(probe) = server_reading(account, &executable, &env_profile, server)? {
+            if let Some(probe) = server_reading(account, &executable, &env_profile, server, caller)?
+            {
                 return Ok(probe);
             }
         }
@@ -103,11 +105,12 @@ pub fn read_account(
     }
     let mut parsed = parsed?;
     if source.reads_usage_screen() {
-        match claude::read(&executable, &env_profile, now) {
+        match claude::read(&executable, &env_profile, now, caller) {
             Ok(usage) => {
                 parsed.windows.extend(usage.windows);
                 parsed.metrics = usage.metrics;
             }
+            Err(error) if error.is_interrupted() => return Err(error),
             Err(error) => {
                 warn!(account = %account.id, %error, "Claude plan usage unavailable; auth confirmed without quota windows");
             }
@@ -123,11 +126,13 @@ fn server_reading(
     executable: &Path,
     env_profile: &ProfileEnvironment,
     server: QuotaServer,
+    caller: &dyn Caller,
 ) -> Result<Option<ProbeOutput>, UsageError> {
     let mut command = ProcessCommand::new(executable);
     env_profile.apply_to_command(&mut command);
-    let snapshot = match rpc::read_quota(command, server) {
+    let snapshot = match rpc::read_quota(command, server, caller) {
         Ok(snapshot) => snapshot,
+        Err(error) if error.is_interrupted() => return Err(error),
         Err(error) => {
             tracing::debug!(account = %account.id, %error, "quota RPC unavailable; checking authentication");
             return Ok(None);
