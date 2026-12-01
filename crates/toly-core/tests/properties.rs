@@ -71,6 +71,16 @@ fn identifier_length_boundaries_are_enforced() {
 }
 
 #[test]
+fn an_alias_of_a_model_catalog_is_a_bucket() {
+    // `OpenRouter` names its "latest" aliases with a tilde, as `opencode models` lists them.
+    let alias = "openrouter/~moonshotai/kimi-pro-latest";
+
+    let bucket: ModelBucket = alias.parse().expect("alias");
+
+    assert_eq!(bucket.as_str(), alias);
+}
+
+#[test]
 fn cooldown_expires_at_the_reset_instant() {
     let now = Utc::now();
     let cooldown = CooldownEntry {

@@ -88,10 +88,11 @@ pub struct ModelBucket(String);
 impl SlugSpec for ModelBucket {
     const MAX_LEN: usize = MAX_MODEL_BUCKET_LEN;
     const ALLOWED_DESC: &'static str =
-        "only ASCII letters, digits, '-', '_', '.', '/', and ':' are allowed";
+        "only ASCII letters, digits, '-', '_', '.', '/', ':' and '~' are allowed";
 
     fn is_valid_byte(byte: u8) -> bool {
-        byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'/' | b':')
+        // `OpenRouter` marks the aliases of its latest models with a tilde.
+        byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'/' | b':' | b'~')
     }
 
     fn invalid_error(value: String, reason: String) -> CoreError {
