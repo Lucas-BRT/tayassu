@@ -4,7 +4,7 @@ use crate::probing::probe_accounts;
 use crate::routing::RunRequest;
 use crate::shell::chain_candidates;
 use crate::systemd::{
-    DEFAULT_PROBE_INTERVAL_MINUTES, SYSTEMD_SERVICE_NAME, SYSTEMD_TIMER_NAME, SystemdUnits,
+    DEFAULT_PROBE_INTERVAL, SYSTEMD_SERVICE_NAME, SYSTEMD_TIMER_NAME, SystemdUnits,
 };
 use anyhow::{Context, Result};
 use clap::{Args, Subcommand};
@@ -136,7 +136,7 @@ impl Auto {
         if !service.exists() && !timer.exists() {
             SystemdUnits::new(
                 env::current_exe().context("failed to resolve current binary")?,
-                DEFAULT_PROBE_INTERVAL_MINUTES,
+                DEFAULT_PROBE_INTERVAL,
             )
             .install_to(&dir)?;
         } else {

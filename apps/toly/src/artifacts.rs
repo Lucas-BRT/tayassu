@@ -2,6 +2,7 @@
 
 use crate::app::App;
 use crate::legacy::LegacyData;
+use crate::minutes::Minutes;
 use crate::shell::{FISH_DIR_NAME, ShellKind, ShellPaths, strip_marked_block};
 use crate::systemd::{Systemctl, SystemdUnits};
 use anyhow::{Context, Result};
@@ -223,7 +224,7 @@ impl ManagedArtifact for ShellActivation {
 /// `systemd --user` probe service and timer units.
 pub struct SystemdTimer {
     /// Background probe interval in minutes.
-    pub interval_minutes: u64,
+    pub(crate) interval: Minutes,
 }
 
 impl SystemdTimer {
@@ -251,7 +252,7 @@ impl ManagedArtifact for SystemdTimer {
     fn install(&self, app: &App) -> Result<Vec<String>> {
         let exe = env::current_exe().context("failed to resolve current toly binary")?;
         let dir = Self::systemd_dir(app)?;
-        let units = SystemdUnits::new(exe, self.interval_minutes);
+        let units = SystemdUnits::new(exe, self.interval);
         if units.is_up_to_date_in(&dir) {
             return Ok(Vec::new());
         }

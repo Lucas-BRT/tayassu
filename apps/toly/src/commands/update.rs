@@ -167,6 +167,7 @@ pub(crate) fn check_latest(source: &dyn ReleaseSource) -> Result<ReleaseCheck> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::minutes::Minutes;
     use crate::release::MockReleaseSource;
     use crate::release::ReleaseAsset;
     use crate::systemd::{SYSTEMD_SERVICE_NAME, SYSTEMD_TIMER_NAME};
@@ -265,7 +266,7 @@ mod tests {
     const NEW_BINARY: &[u8] = b"new-binary-v99";
 
     /// Interval a user chose instead of the default, in minutes.
-    const CUSTOM_INTERVAL_MINUTES: u64 = 45;
+    const CUSTOM_INTERVAL_MINUTES: Minutes = Minutes::declared(45);
 
     /// Executable mode of the fake `systemctl` script.
     const SCRIPT_MODE: u32 = 0o755;

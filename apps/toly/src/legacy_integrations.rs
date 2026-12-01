@@ -1,7 +1,7 @@
 //! The probe timer and shell hooks that `tayassu` installed.
 
 use crate::shell::{FISH_DIR_NAME, ShellPaths};
-use crate::systemd::{DEFAULT_PROBE_INTERVAL_MINUTES, Systemctl, SystemdUnits};
+use crate::systemd::{DEFAULT_PROBE_INTERVAL, Systemctl, SystemdUnits};
 use anyhow::{Context, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -70,12 +70,12 @@ impl LegacyTimer {
         let mut report = Vec::new();
         if interval.is_none() {
             report.push(format!(
-                "could not read the old probe interval; using {DEFAULT_PROBE_INTERVAL_MINUTES} minutes"
+                "could not read the old probe interval; using {DEFAULT_PROBE_INTERVAL} minutes"
             ));
         }
         let units = SystemdUnits::new(
             executable.to_path_buf(),
-            interval.unwrap_or(DEFAULT_PROBE_INTERVAL_MINUTES),
+            interval.unwrap_or(DEFAULT_PROBE_INTERVAL),
         );
         let (service, timer) = units.install_to(&self.directory)?;
         report.push(format!("installed {}", service.display()));

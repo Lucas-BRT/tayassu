@@ -1,3 +1,4 @@
+use crate::minutes::Minutes;
 use anyhow::{Context, Result};
 use std::fs;
 use std::io::ErrorKind;
@@ -12,7 +13,7 @@ pub const SYSTEMD_SERVICE_NAME: &str = "toly-probe.service";
 pub const SYSTEMD_TIMER_NAME: &str = "toly-probe.timer";
 
 /// Default background probe interval in minutes.
-pub const DEFAULT_PROBE_INTERVAL_MINUTES: u64 = 15;
+pub(crate) const DEFAULT_PROBE_INTERVAL: Minutes = Minutes::declared(15);
 
 /// Delay after timer activation before the first background probe runs.
 const FIRST_PROBE_DELAY_MINUTES: u64 = 2;
@@ -99,16 +100,16 @@ impl Systemctl {
 #[derive(Debug, Clone)]
 pub struct SystemdUnits {
     binary_path: PathBuf,
-    interval_minutes: u64,
+    interval: Minutes,
 }
 
 impl SystemdUnits {
-    /// Creates a unit generator for `binary_path` running every `interval_minutes`.
+    /// Creates a unit generator for `binary_path` running every `interval`.
     #[must_use]
-    pub const fn new(binary_path: PathBuf, interval_minutes: u64) -> Self {
+    pub(crate) const fn new(binary_path: PathBuf, interval: Minutes) -> Self {
         Self {
             binary_path,
-            interval_minutes,
+            interval,
         }
     }
 
@@ -136,7 +137,7 @@ impl SystemdUnits {
              \n\
              [Install]\n\
              WantedBy=timers.target\n",
-            self.interval_minutes
+            self.interval
         );
         (service, timer)
     }
@@ -184,7 +185,7 @@ impl SystemdUnits {
         binary_path: &Path,
         systemctl: &Systemctl,
     ) -> Result<Vec<String>> {
-        let defaults = Self::new(binary_path.to_path_buf(), DEFAULT_PROBE_INTERVAL_MINUTES);
+        let defaults = Self::new(binary_path.to_path_buf(), DEFAULT_PROBE_INTERVAL);
         let (default_service, default_timer) = defaults.render();
         let service = UnitRefresh::plan(
             systemd_user_dir.join(SYSTEMD_SERVICE_NAME),
@@ -258,7 +259,7 @@ impl SystemdUnits {
         unit.lines()
             .find_map(parse_probe_exec_start)
             .is_some_and(|path| {
-                Self::new(PathBuf::from(path), DEFAULT_PROBE_INTERVAL_MINUTES)
+                Self::new(PathBuf::from(path), DEFAULT_PROBE_INTERVAL)
                     .render()
                     .0
                     == unit
@@ -267,23 +268,21 @@ impl SystemdUnits {
 
     /// Reads the interval of a timer, whoever wrote it, when it is a number of minutes.
     #[must_use]
-    pub fn timer_interval(unit: &str) -> Option<u64> {
+    pub(crate) fn timer_interval(unit: &str) -> Option<Minutes> {
         unit.lines()
             .find_map(|line| line.trim().strip_prefix(INTERVAL_DIRECTIVE))
             .and_then(|value| value.strip_suffix('m'))
             .and_then(|minutes| minutes.parse().ok())
-            .filter(|minutes| *minutes > 0)
     }
 
     /// Returns the interval of a timer rendered by this or an earlier release.
-    fn generated_timer_interval(unit: &str) -> Option<u64> {
+    fn generated_timer_interval(unit: &str) -> Option<Minutes> {
         let minutes = unit
             .lines()
             .find_map(|line| line.strip_prefix(INTERVAL_DIRECTIVE))?
             .strip_suffix('m')?
             .parse()
-            .ok()
-            .filter(|minutes| *minutes > 0)?;
+            .ok()?;
         let expected = Self::new(PathBuf::new(), minutes).render().1;
         let legacy = expected.replace(FIRST_RUN_DIRECTIVE, LEGACY_FIRST_RUN_DIRECTIVE);
         (unit == expected || unit == legacy).then_some(minutes)
@@ -413,7 +412,7 @@ mod tests {
     use tempfile::TempDir;
 
     /// Custom probe interval in minutes used in unit rendering tests.
-    const TEST_INTERVAL_MINUTES: u64 = 10;
+    const TEST_INTERVAL_MINUTES: Minutes = Minutes::declared(10);
 
     #[test]
     fn renders_and_installs_systemd_user_units() {

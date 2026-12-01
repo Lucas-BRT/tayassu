@@ -10,6 +10,7 @@ mod folder_size;
 mod handover;
 mod legacy;
 mod legacy_integrations;
+mod minutes;
 mod notice;
 mod observer;
 mod paid_usage;

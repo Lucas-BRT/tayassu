@@ -3,7 +3,7 @@ use crate::artifacts::{
     BinaryFile, ManagedArtifact, ShellActivation, ShellCompletion, SystemdTimer, UserData,
 };
 use crate::session::ActiveSessions;
-use crate::systemd::DEFAULT_PROBE_INTERVAL_MINUTES;
+use crate::systemd::DEFAULT_PROBE_INTERVAL;
 use crate::tui::UninstallPlan;
 use anyhow::{Context, Result, bail, ensure};
 use clap::Args;
@@ -33,7 +33,7 @@ impl Uninstall {
             Box::new(ShellActivation),
             Box::new(ShellCompletion),
             Box::new(SystemdTimer {
-                interval_minutes: DEFAULT_PROBE_INTERVAL_MINUTES,
+                interval: DEFAULT_PROBE_INTERVAL,
             }),
             Box::new(BinaryFile),
         ];
