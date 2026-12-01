@@ -3,6 +3,7 @@ use super::*;
 use crate::run::agents::{AgentRoute, AgentTarget};
 use crate::run::decision::{Selection, SelectionReason};
 use crate::tui::snapshots::{assert_centred, assert_snapshot};
+use crate::tui::testing::rows_drawn;
 use crate::tui::theme::Theme;
 use crate::tui::view::render_backdrop;
 use chrono::{DateTime, TimeDelta, Utc};
@@ -167,32 +168,22 @@ fn type_text(home: &mut HomeState, model: &HomeModel, text: &str) {
 
 fn screen(home: &HomeState, model: &HomeModel) -> String {
     let theme = Theme::default();
-    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("test terminal");
-    terminal
-        .draw(|frame| {
-            assert!(render_backdrop(frame, &theme));
-            HomeFrame {
-                state: home,
-                model,
-                theme: &theme,
-                mascot: Mascot::new(Motion::Off, ColorMode::TrueColor),
-                project: PROJECT,
-                status: None,
-                elapsed: Duration::ZERO,
-            }
-            .render(frame, frame.area());
-        })
-        .expect("draw");
-    let lines: Vec<String> = terminal
-        .backend()
-        .buffer()
-        .content()
-        .chunks(80)
-        .map(|row| {
-            let line: String = row.iter().map(ratatui::buffer::Cell::symbol).collect();
-            line.trim_end().to_owned()
-        })
-        .collect();
+    let lines: Vec<String> = rows_drawn(|frame| {
+        assert!(render_backdrop(frame, &theme));
+        HomeFrame {
+            state: home,
+            model,
+            theme: &theme,
+            mascot: Mascot::new(Motion::Off, ColorMode::TrueColor),
+            project: PROJECT,
+            status: None,
+            elapsed: Duration::ZERO,
+        }
+        .render(frame, frame.area());
+    })
+    .into_iter()
+    .map(|row| row.trim_end().to_owned())
+    .collect();
     format!("{}\n", lines.join("\n"))
 }
 

@@ -1,8 +1,7 @@
 use super::*;
 use crate::ops::import::ImportSource;
+use crate::tui::testing::rows_drawn;
 use crate::tui::theme::Theme;
-use ratatui::Terminal;
-use ratatui::backend::TestBackend;
 use std::time::Duration;
 use toly_mascot::{Appearance, ColorMode, Mascot, Motion};
 
@@ -14,30 +13,16 @@ fn screen(state: &WelcomeState, appearance: Appearance) -> String {
     let theme = Theme::default();
     let mut mascot = Mascot::new(Motion::Off, ColorMode::TrueColor);
     mascot.appearance = appearance;
-    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("test terminal");
-    terminal
-        .draw(|frame| {
-            WelcomeFrame {
-                state,
-                theme: &theme,
-                mascot,
-                elapsed: Duration::ZERO,
-            }
-            .render(frame, frame.area());
-        })
-        .expect("draw");
-    terminal
-        .backend()
-        .buffer()
-        .content()
-        .chunks(80)
-        .map(|row| {
-            row.iter()
-                .map(ratatui::buffer::Cell::symbol)
-                .collect::<String>()
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+    rows_drawn(|frame| {
+        WelcomeFrame {
+            state,
+            theme: &theme,
+            mascot,
+            elapsed: Duration::ZERO,
+        }
+        .render(frame, frame.area());
+    })
+    .join("\n")
 }
 
 fn candidate(source: ImportSource) -> ImportCandidate {

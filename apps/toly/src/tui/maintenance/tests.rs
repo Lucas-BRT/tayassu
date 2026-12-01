@@ -1,7 +1,6 @@
 use super::*;
+use crate::tui::testing::{rows_drawn, with_single_spaces};
 use crate::tui::theme::Theme;
-use ratatui::Terminal;
-use ratatui::backend::TestBackend;
 
 fn press(state: &mut MaintenanceState, code: KeyCode) -> MaintenanceEffect {
     state.handle_key(code, KeyModifiers::NONE)
@@ -9,32 +8,14 @@ fn press(state: &mut MaintenanceState, code: KeyCode) -> MaintenanceEffect {
 
 fn screen(state: &MaintenanceState) -> String {
     let theme = Theme::default();
-    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("test terminal");
-    terminal
-        .draw(|frame| {
-            MaintenanceFrame {
-                state,
-                theme: &theme,
-                version: "1.2.3",
-            }
-            .render(frame, frame.area());
-        })
-        .expect("draw");
-    terminal
-        .backend()
-        .buffer()
-        .content()
-        .chunks(80)
-        .map(|row| {
-            row.iter()
-                .map(ratatui::buffer::Cell::symbol)
-                .collect::<String>()
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+    with_single_spaces(&rows_drawn(|frame| {
+        MaintenanceFrame {
+            state,
+            theme: &theme,
+            version: "1.2.3",
+        }
+        .render(frame, frame.area());
+    }))
 }
 
 fn found(is_newer: bool) -> MaintenanceState {

@@ -16,6 +16,8 @@ mod settings;
 mod snapshots;
 mod terminal;
 #[cfg(test)]
+mod testing;
+#[cfg(test)]
 mod tests;
 mod theme;
 mod view;
