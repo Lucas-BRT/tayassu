@@ -1,4 +1,4 @@
-# Toly
+![Pixel-art animation titled Toly: a large tan armadillo and three smaller teal, blue and purple ones walk through a dark forest](docs/assets/armadillos.gif)
 
 [![CI](https://github.com/Lucas-BRT/toly/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Lucas-BRT/toly/actions/workflows/ci.yml?query=branch%3Amain)
 [![Latest release](https://img.shields.io/github/v/release/Lucas-BRT/toly)](https://github.com/Lucas-BRT/toly/releases/latest)
@@ -13,9 +13,7 @@ available. It supports `agy` (Antigravity), `claude` (Claude Code), `codex`,
 It is for people who legitimately hold more than one account, each with its own
 usage limits, and do not want to log out and back in to switch.
 
-![Pixel-art animation titled Toly: a large tan armadillo and three smaller teal, blue and purple ones walk through a dark forest](docs/assets/armadillos.gif)
-
-<sub>The Toly mascot, a Brazilian three-banded armadillo. The interface that shows it is still being built. Toly was formerly called tayassu: see <a href="docs/getting-started.md#coming-from-tayassu">migrating</a>.</sub>
+<sub>The Toly mascot is the <a href="https://pt.wikipedia.org/wiki/Tatu-bola-do-nordeste">tatu-bola-do-nordeste</a>, the Brazilian three-banded armadillo (<i>Tolypeutes tricinctus</i>). In the dashboard, each account is one of them. Toly was formerly called tayassu: see <a href="docs/getting-started.md#coming-from-tayassu">migrating</a>.</sub>
 
 ## What it does
 
@@ -24,24 +22,30 @@ usage limits, and do not want to log out and back in to switch.
 - Shows quota, cooldowns and login state in a table or a terminal dashboard.
 - Picks an account by policy, with fallback chains and per-project preferences.
 - Retries once on another account when it detects a rate limit.
+- **Unreleased:** runs agents and manages accounts, routing and settings from the
+  dashboard.
 
 How much quota information is available
 [depends on the provider](docs/configuration.md#quota-sources).
 
 ## Install
 
-There is no release under the Toly name yet. Until there is,
-[build from source](docs/getting-started.md#build-from-source): in a clone,
-`just install` installs it and `just` lists the other recipes.
+There is no release under the Toly name yet, so build it from source. You need
+`cargo` and [`just`](https://github.com/casey/just); the code described here is on
+the `develop` branch:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Lucas-BRT/toly/main/install.sh | bash
+git clone --branch develop https://github.com/Lucas-BRT/toly.git
+cd toly
+just install
 ```
 
-This installs the latest release into `~/.local/bin` after verifying its
-checksum, and sets up tab completion. Restart your shell afterwards. See
-[getting started](docs/getting-started.md) for requirements, options and building
-from source.
+`just` alone lists the other recipes. See
+[getting started](docs/getting-started.md) for requirements and for building
+without `just`.
+
+> **The install script does not install Toly yet.** The one on the `main` branch
+> installs the latest release, which is still tayassu 0.6.1.
 
 ## Quick start
 
@@ -73,15 +77,15 @@ toly add claude claude-work  # creates the profile and starts the login
 
 The [documentation index](docs/README.md) links everything.
 
-| Page | Contents |
-| --- | --- |
-| [Getting started](docs/getting-started.md) | Install and first run. |
-| [Everyday use](docs/everyday-use.md) | Accounts, quota, dashboard, update, uninstall. |
-| [Advanced use](docs/advanced.md) | Routing, chains, failover, background probing, shell wrappers. |
-| [Command reference](docs/commands.md) | Every command and flag. |
-| [Configuration and files](docs/configuration.md) | Settings, variables, paths, quota sources. |
-| [Troubleshooting](docs/troubleshooting.md) | Common problems. |
-| [Safety](docs/safety.md) | Isolation limits and destructive commands. |
+| Page                                             | Contents                                                       |
+| ------------------------------------------------ | -------------------------------------------------------------- |
+| [Getting started](docs/getting-started.md)       | Install and first run.                                         |
+| [Everyday use](docs/everyday-use.md)             | Accounts, quota, dashboard, update, uninstall.                 |
+| [Advanced use](docs/advanced.md)                 | Routing, chains, failover, background probing, shell wrappers. |
+| [Command reference](docs/commands.md)            | Every command and flag.                                        |
+| [Configuration and files](docs/configuration.md) | Settings, variables, paths, quota sources.                     |
+| [Troubleshooting](docs/troubleshooting.md)       | Common problems.                                               |
+| [Safety](docs/safety.md)                         | Isolation limits and destructive commands.                     |
 
 The pages follow `develop` and mark **Unreleased** behaviour.
 

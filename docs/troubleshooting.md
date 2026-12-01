@@ -29,6 +29,9 @@ To see why a given account is or is not chosen, use
 
 - **Nothing found by `import`:** check that the CLI is on `PATH`, in
   `~/.local/bin` or in `~/.opencode/bin`, then run `toly import --dry-run`.
+- **`import` says `a login is saved in ...`:** an account of that name was
+  removed without `--purge`. `toly import --replace-login` writes over the saved
+  login; copy the profile folder elsewhere first if you may need it.
 - **State `AUTH`:** run `toly login <id>`. Some providers need a new login
   after their files are copied.
 - **State `ERROR`:** the line under the account shows the reason. Run
@@ -98,6 +101,8 @@ To see why a given account is or is not chosen, use
   TOLY_GITHUB_TOKEN="$(gh auth token --hostname github.com)" toly update
   ```
 
-- **"looks managed by Cargo":** update the way you installed it, for example
-  `cargo install --locked --git https://github.com/Lucas-BRT/toly`. This
-  builds the repository's default branch.
+- **"looks managed by Cargo":** update the way you installed it. In a clone,
+  `just update` pulls the current branch and installs it. The message suggests
+  `cargo install --locked --git https://github.com/Lucas-BRT/toly`, which builds
+  the repository's default branch: until the first release under the Toly name,
+  that branch is still tayassu.
