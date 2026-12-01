@@ -9,7 +9,8 @@ use std::path::Path;
 const COMMAND_LINE: [&str; 3] = ["cli.rs", "release/notifier.rs", "commands/"];
 
 /// The command that opens the dashboard, the only one that knows the interface.
-const OPENS_THE_DASHBOARD: &str = "commands/dash.rs";
+/// Its files start with this.
+const OPENS_THE_DASHBOARD: &str = "commands/dash";
 
 /// Where the interface and the entry point live, which may name the interface.
 const INTERFACE: [&str; 3] = ["tui.rs", "tui/", "main.rs"];
@@ -46,7 +47,7 @@ fn only_the_command_line_uses_commands_and_only_the_dashboard_command_the_interf
             crossed.push(format!("{name} uses the commands"));
         }
         let names_interface = text.contains("crate::tui");
-        if names_interface && !within(&name, &INTERFACE) && name != OPENS_THE_DASHBOARD {
+        if names_interface && !within(&name, &INTERFACE) && !name.starts_with(OPENS_THE_DASHBOARD) {
             crossed.push(format!("{name} uses the interface"));
         }
     }
