@@ -1,6 +1,6 @@
 //! How the running version stands against the published ones.
 
-use crate::release::{ReleaseSource, current_version};
+use crate::release::registry::{ReleaseSource, current_version};
 use anyhow::Result;
 
 /// The newest release next to the running version.

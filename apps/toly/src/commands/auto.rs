@@ -1,11 +1,11 @@
 use crate::app::{App, Execute};
-use crate::observer::Unattended;
-use crate::probing::probe_accounts;
-use crate::routing::RunRequest;
-use crate::shell::chain_candidates;
-use crate::systemd::{
+use crate::integrations::shell::chain_candidates;
+use crate::integrations::systemd::{
     DEFAULT_PROBE_INTERVAL, SYSTEMD_SERVICE_NAME, SYSTEMD_TIMER_NAME, SystemdUnits,
 };
+use crate::probing::probe_accounts;
+use crate::run::observer::Unattended;
+use crate::run::routing::RunRequest;
 use anyhow::{Context, Result};
 use clap::{Args, Subcommand};
 use clap_complete::ArgValueCandidates;

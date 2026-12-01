@@ -1,6 +1,8 @@
 use crate::app::{App, Execute};
+use crate::integrations::shell::{
+    account_candidates, disabled_account_candidates, enabled_account_candidates,
+};
 use crate::ops::account::{edit, set_enabled};
-use crate::shell::{account_candidates, disabled_account_candidates, enabled_account_candidates};
 use anyhow::Result;
 use clap::Args;
 use clap_complete::ArgValueCandidates;

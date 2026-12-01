@@ -1,4 +1,4 @@
-use crate::session::Console;
+use crate::run::session::Console;
 use anyhow::{Context, Result, bail};
 use std::collections::VecDeque;
 use std::env;

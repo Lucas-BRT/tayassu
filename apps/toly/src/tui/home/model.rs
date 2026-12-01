@@ -1,7 +1,7 @@
 //! What the home says about the accounts: armadillos, alert, suggestions and search.
 
-use crate::agents::{AgentRoute, AgentTarget};
-use crate::decision::Selection;
+use crate::run::agents::{AgentRoute, AgentTarget};
+use crate::run::decision::Selection;
 use crate::tui::QUOTA_LOW_PERCENT;
 use crate::tui::quota::windows_left;
 use chrono::{DateTime, TimeDelta, Utc};

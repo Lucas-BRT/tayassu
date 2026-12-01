@@ -1,7 +1,7 @@
 use crate::app::{App, Execute};
+use crate::integrations::shell::provider_candidates;
 use crate::ops::account::{NewAccount, register};
 use crate::ops::login::sign_in;
-use crate::shell::provider_candidates;
 use anyhow::Result;
 use clap::Args;
 use clap_complete::ArgValueCandidates;

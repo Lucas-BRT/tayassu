@@ -1,7 +1,7 @@
 //! Adding, changing and removing accounts.
 
 use crate::app::App;
-use crate::session::ActiveSessions;
+use crate::run::session::ActiveSessions;
 use anyhow::{Context, Result, bail};
 use chrono::Utc;
 use std::fs;

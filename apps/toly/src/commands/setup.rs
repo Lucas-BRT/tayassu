@@ -1,8 +1,10 @@
 use crate::app::{App, Execute};
-use crate::artifacts::{ManagedArtifact, ShellActivation, ShellCompletion, SystemdTimer};
+use crate::integrations::artifacts::{
+    ManagedArtifact, ShellActivation, ShellCompletion, SystemdTimer,
+};
+use crate::integrations::systemd::DEFAULT_PROBE_INTERVAL;
+use crate::integrations::systemd::SYSTEMD_TIMER_NAME;
 use crate::minutes::Minutes;
-use crate::systemd::DEFAULT_PROBE_INTERVAL;
-use crate::systemd::SYSTEMD_TIMER_NAME;
 use anyhow::Result;
 use clap::{Args, Subcommand};
 use std::io::Write;

@@ -1,7 +1,7 @@
 //! The probe timer and shell hooks that `tayassu` installed.
 
-use crate::shell::{FISH_DIR_NAME, ShellPaths};
-use crate::systemd::{DEFAULT_PROBE_INTERVAL, Systemctl, SystemdUnits};
+use crate::integrations::shell::{FISH_DIR_NAME, ShellPaths};
+use crate::integrations::systemd::{DEFAULT_PROBE_INTERVAL, Systemctl, SystemdUnits};
 use anyhow::{Context, Result};
 use std::fs;
 use std::path::{Path, PathBuf};

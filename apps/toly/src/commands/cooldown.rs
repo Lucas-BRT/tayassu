@@ -1,6 +1,6 @@
 use crate::app::{App, Execute};
+use crate::integrations::shell::account_candidates;
 use crate::minutes::Minutes;
-use crate::shell::account_candidates;
 use anyhow::{Context, Result};
 use chrono::Utc;
 use clap::{Args, Subcommand};

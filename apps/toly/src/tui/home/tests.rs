@@ -1,7 +1,7 @@
 use super::model::{Action, MAX_SUGGESTIONS};
 use super::*;
-use crate::agents::{AgentRoute, AgentTarget};
-use crate::decision::{Selection, SelectionReason};
+use crate::run::agents::{AgentRoute, AgentTarget};
+use crate::run::decision::{Selection, SelectionReason};
 use crate::tui::snapshots::{assert_centred, assert_snapshot};
 use crate::tui::theme::Theme;
 use crate::tui::view::render_backdrop;

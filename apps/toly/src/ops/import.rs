@@ -2,7 +2,7 @@
 
 use crate::app::App;
 use crate::notice;
-use crate::spawn::transfer_credentials;
+use crate::run::spawn::transfer_credentials;
 use anyhow::{Context, Result};
 use chrono::Utc;
 use std::env;

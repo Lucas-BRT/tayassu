@@ -8,7 +8,7 @@ Operational conventions for `toly`.
 
 ## Workspace layout
 
-- `apps/toly`: CLI binary (`anyhow`, `clap`, `tracing`, `tracing-subscriber`). What the command line and the dashboard both do lives in `src/ops/`. Only the command line uses `commands/`, and only `commands/dash.rs` uses `tui/`; `src/layers.rs` tests it.
+- `apps/toly`: CLI binary (`anyhow`, `clap`, `tracing`, `tracing-subscriber`). Under `src/`: `run/` chooses, launches and follows agents; `integrations/` is what toly installs into the shell, the system and the CLIs; `release/` and `legacy/` are what their names say. What the command line and the dashboard both do lives in `src/ops/`. Only the command line uses `commands/`, and only `commands/dash.rs` uses `tui/`; `src/layers.rs` tests it.
 - `crates/toly-core`: domain types, quota/cooldown state machine, account selection policy (`thiserror`).
 - `crates/toly-mascot`: quadrant armadillo sprites, coats, postures, animation schedule, and ratatui widget; the home of `toly dash` draws it (`apps/toly/src/tui/home/`). Motion and color fallback behaviour is documented in the crate docs. A fingerprint test pins every cell of every frame to the approved prototype; change it only together with an approved art change.
 - `crates/toly-providers`: `ProviderAdapter` trait on top of the small `Provider` base, whose optional capabilities (`AuthFlow`, `LaunchRules`) hold where a provider departs from running its CLI in a profile; Linux profile isolation (native env var or symlinked fake `HOME`); and provider implementations (`agy`, `claude`, `codex`, `copilot`, `opencode`, `custom`). Put a new provider-specific behaviour in a capability, not in a `ProviderKind` check in the application, and never make one provider refer to another.
@@ -61,4 +61,4 @@ cargo run --locked --release -p toly-mascot-preview
 
 ## Former name
 
-The application was `tayassu`. The old name may appear only where existing installations are handled: `apps/toly/src/legacy*.rs`, the profile manifest, backup and data root names in `toly-providers`, `LEGACY_APP_DIR_NAME`, the installer notice and its test, the migration tests and documentation about migrating or about tayassu releases.
+The application was `tayassu`. The old name may appear only where existing installations are handled: `apps/toly/src/legacy.rs` and `apps/toly/src/legacy/`, the profile manifest, backup and data root names in `toly-providers`, `LEGACY_APP_DIR_NAME`, the installer notice and its test, the migration tests and documentation about migrating or about tayassu releases.

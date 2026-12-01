@@ -1,17 +1,19 @@
 use crate::app::App;
-use crate::builtin_chains::{self, BuiltinChain};
-use crate::decision::{
+use crate::integrations::statusline;
+use crate::notice;
+use crate::ops::login::sign_in;
+use crate::probing::probe_accounts;
+use crate::run::builtin_chains::{self, BuiltinChain};
+use crate::run::decision::{
     RoutingDecision, RunPlan, Selection, SelectionReason, SkipCause, SkippedAccount,
 };
-use crate::handover::{Carried, HandoverQuestion};
-use crate::notice;
-use crate::observer::{NoFailover, RunObserver};
-use crate::ops::login::sign_in;
-use crate::paid_usage::PaidQuestion;
-use crate::probing::probe_accounts;
-use crate::session::{Console, INTERRUPTS, SessionGuard, any_sessions_stale, prune_all_sessions};
-use crate::spawn::{AgentExit, spawn_capturing_stderr};
-use crate::statusline;
+use crate::run::handover::{Carried, HandoverQuestion};
+use crate::run::observer::{NoFailover, RunObserver};
+use crate::run::paid_usage::PaidQuestion;
+use crate::run::session::{
+    Console, INTERRUPTS, SessionGuard, any_sessions_stale, prune_all_sessions,
+};
+use crate::run::spawn::{AgentExit, spawn_capturing_stderr};
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use std::env;
@@ -70,16 +72,16 @@ fn toly_executable() -> Result<PathBuf> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct RunRequest {
-    pub(super) account: Option<AccountId>,
-    pub(super) provider: Option<ProviderKind>,
-    pub(super) chain: Option<ChainName>,
-    pub(super) model: Option<ModelBucket>,
-    pub(super) policy: Option<SelectionPolicy>,
-    pub(super) dry_run: bool,
-    pub(super) require_quota: bool,
-    pub(super) failover: bool,
-    pub(super) args: Vec<String>,
+pub(crate) struct RunRequest {
+    pub(crate) account: Option<AccountId>,
+    pub(crate) provider: Option<ProviderKind>,
+    pub(crate) chain: Option<ChainName>,
+    pub(crate) model: Option<ModelBucket>,
+    pub(crate) policy: Option<SelectionPolicy>,
+    pub(crate) dry_run: bool,
+    pub(crate) require_quota: bool,
+    pub(crate) failover: bool,
+    pub(crate) args: Vec<String>,
 }
 
 impl RunRequest {
@@ -974,7 +976,7 @@ impl App {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use crate::session::install_ctrlc_handler;
+    use crate::run::session::install_ctrlc_handler;
     use chrono::TimeDelta;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;

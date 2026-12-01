@@ -6,7 +6,7 @@ mod model;
 mod tests;
 mod view;
 
-use crate::agents::AgentTarget;
+use crate::run::agents::AgentTarget;
 use crossterm::event::{KeyCode, KeyModifiers};
 use herd::Scroll;
 use model::{Action, Entry, Member, PALETTE_PREFIX};

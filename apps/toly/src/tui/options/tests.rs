@@ -3,7 +3,7 @@ use super::*;
 use crate::app::App;
 use crate::cli::Cli;
 use crate::commands::Command;
-use crate::decision::{RoutingDecision, RunPlan, Selection, SelectionReason, SkippedAccount};
+use crate::run::decision::{RoutingDecision, RunPlan, Selection, SelectionReason, SkippedAccount};
 use crate::tui::snapshots::{assert_centred, assert_snapshot};
 use crate::tui::theme::Theme;
 use crate::tui::view::render_backdrop;

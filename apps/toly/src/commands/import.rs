@@ -1,6 +1,6 @@
 use crate::app::{App, Execute};
+use crate::integrations::shell::provider_candidates;
 use crate::ops::import::ImportRequest;
-use crate::shell::provider_candidates;
 use anyhow::Result;
 use clap::Args;
 use clap_complete::ArgValueCandidates;

@@ -5,8 +5,8 @@
 mod tests;
 pub(super) mod view;
 
-use crate::agents::AgentTarget;
-use crate::routing::RunRequest;
+use crate::run::agents::AgentTarget;
+use crate::run::routing::RunRequest;
 use crossterm::event::{KeyCode, KeyModifiers};
 use std::borrow::Cow;
 use std::collections::BTreeSet;

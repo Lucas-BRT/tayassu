@@ -1,4 +1,4 @@
-use crate::builtin_chains::chain_names;
+use crate::run::builtin_chains::chain_names;
 use clap::ValueEnum;
 use clap_complete::CompletionCandidate;
 use std::collections::BTreeSet;

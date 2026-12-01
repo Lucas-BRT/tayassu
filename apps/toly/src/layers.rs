@@ -6,7 +6,7 @@ use std::fs;
 use std::path::Path;
 
 /// Where the command line starts, which therefore may use the commands.
-const COMMAND_LINE: [&str; 3] = ["cli.rs", "update_notifier.rs", "commands/"];
+const COMMAND_LINE: [&str; 3] = ["cli.rs", "release/notifier.rs", "commands/"];
 
 /// The command that opens the dashboard, the only one that knows the interface.
 const OPENS_THE_DASHBOARD: &str = "commands/dash.rs";

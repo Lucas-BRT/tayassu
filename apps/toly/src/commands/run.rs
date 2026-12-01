@@ -1,9 +1,9 @@
 use crate::app::{App, Execute};
-use crate::observer::Unattended;
-use crate::routing::RunRequest;
-use crate::shell::{
+use crate::integrations::shell::{
     chain_candidates, model_candidates, run_account_candidates, run_target_candidates,
 };
+use crate::run::observer::Unattended;
+use crate::run::routing::RunRequest;
 use anyhow::{Result, bail};
 use clap::Args;
 use clap_complete::ArgValueCandidates;

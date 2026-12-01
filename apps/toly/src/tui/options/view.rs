@@ -1,7 +1,7 @@
 //! The run options and the dry run, inside the 80x24 minimum.
 
 use super::{Field, OptionsData, OptionsState, Target, shell_command};
-use crate::decision::RunPlan;
+use crate::run::decision::RunPlan;
 use crate::tui::quota::windows_left;
 use crate::tui::theme::Theme;
 use crate::tui::view::{FRAMED_ROWS, framed, put_line, stage};

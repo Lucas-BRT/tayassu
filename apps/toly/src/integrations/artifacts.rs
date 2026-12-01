@@ -1,10 +1,10 @@
 //! Managed artifacts shared between `setup` and `uninstall`.
 
 use crate::app::App;
-use crate::legacy::LegacyData;
+use crate::integrations::shell::{FISH_DIR_NAME, ShellKind, ShellPaths, strip_marked_block};
+use crate::integrations::systemd::{Systemctl, SystemdUnits};
+use crate::legacy::data::LegacyData;
 use crate::minutes::Minutes;
-use crate::shell::{FISH_DIR_NAME, ShellKind, ShellPaths, strip_marked_block};
-use crate::systemd::{Systemctl, SystemdUnits};
 use anyhow::{Context, Result};
 use std::env;
 use std::fs;

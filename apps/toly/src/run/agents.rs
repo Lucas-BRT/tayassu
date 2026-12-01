@@ -1,8 +1,8 @@
 //! The agents that can be run from the current directory and where each one would go now.
 
 use crate::app::App;
-use crate::decision::Selection;
-use crate::routing::RunRequest;
+use crate::run::decision::Selection;
+use crate::run::routing::RunRequest;
 use std::path::Path;
 use toly_core::{AccountId, AccountRouter, ChainName, ProviderKind};
 use toly_store::{ProjectConfig, RuntimeState};
@@ -172,7 +172,7 @@ codex = "codex-b"
     fn where_account(app: &mut App, request: &RunRequest) -> Option<String> {
         let mut out = Vec::new();
         if app
-            .run_agent(request, &mut crate::observer::Unattended, &mut out)
+            .run_agent(request, &mut crate::run::observer::Unattended, &mut out)
             .is_err()
         {
             return None;

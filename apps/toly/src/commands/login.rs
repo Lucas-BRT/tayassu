@@ -1,6 +1,6 @@
 use crate::app::{App, Execute};
+use crate::integrations::shell::account_candidates;
 use crate::ops::login::sign_in;
-use crate::shell::account_candidates;
 use anyhow::Result;
 use clap::Args;
 use clap_complete::ArgValueCandidates;

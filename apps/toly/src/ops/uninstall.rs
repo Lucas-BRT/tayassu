@@ -1,10 +1,10 @@
 //! What uninstalling removes.
 
 use crate::app::App;
-use crate::artifacts::{
+use crate::integrations::artifacts::{
     BinaryFile, ManagedArtifact, ShellActivation, ShellCompletion, SystemdTimer, UserData,
 };
-use crate::systemd::DEFAULT_PROBE_INTERVAL;
+use crate::integrations::systemd::DEFAULT_PROBE_INTERVAL;
 use anyhow::Result;
 
 /// What `toly uninstall` would remove.

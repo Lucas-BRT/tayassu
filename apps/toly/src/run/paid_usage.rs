@@ -1,6 +1,6 @@
 //! Asking before a run goes on at the user's cost.
 
-use crate::question;
+use crate::run::question;
 use anyhow::Result;
 use chrono::Utc;
 use toly_core::{AccountId, MetricReading, PaidUsageOffer, format_countdown};

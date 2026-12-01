@@ -1,7 +1,7 @@
 //! Asynchronous background release check and once-per-day terminal notice.
 
 use crate::commands::Command;
-use crate::release::{ReleaseSource, current_version};
+use crate::release::registry::{ReleaseSource, current_version};
 use anyhow::{Context, Result};
 use chrono::{DateTime, TimeDelta, Utc};
 use semver::Version;
@@ -61,7 +61,7 @@ impl UpdateNotifier {
         if env::var_os(NO_UPDATE_CHECK_ENV).is_some_and(|v| v == "1" || v == "true") {
             return true;
         }
-        if env::var_os(crate::shell::COMPLETION_ENV).is_some() {
+        if env::var_os(crate::integrations::shell::COMPLETION_ENV).is_some() {
             return true;
         }
         matches!(
@@ -195,7 +195,7 @@ fn cache_path_from_state(state_file: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::release::Release;
+    use crate::release::registry::Release;
     use tempfile::TempDir;
 
     struct StaticSource(Release);

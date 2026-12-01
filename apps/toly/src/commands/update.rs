@@ -1,11 +1,11 @@
 use crate::app::{App, Execute};
-use crate::artifacts::{ManagedArtifact, ShellActivation, SystemdTimer};
-use crate::release::{
+use crate::integrations::artifacts::{ManagedArtifact, ShellActivation, SystemdTimer};
+use crate::integrations::systemd::{Systemctl, SystemdUnits};
+use crate::release::registry::{
     BIN_NAME, CHECKSUMS_ASSET_NAME, GitHubReleases, Release, ReleaseSource, archive_name,
     asset_checksum_name, current_target, current_version, extract_binary, is_cargo_install,
     replace_binary_atomically, verify_sha256,
 };
-use crate::systemd::{Systemctl, SystemdUnits};
 use anyhow::{Context, Result, bail};
 use clap::Args;
 use std::env;
@@ -157,11 +157,11 @@ impl Update {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::integrations::systemd::{SYSTEMD_SERVICE_NAME, SYSTEMD_TIMER_NAME};
     use crate::minutes::Minutes;
     use crate::ops::release::check_latest;
-    use crate::release::MockReleaseSource;
-    use crate::release::ReleaseAsset;
-    use crate::systemd::{SYSTEMD_SERVICE_NAME, SYSTEMD_TIMER_NAME};
+    use crate::release::registry::MockReleaseSource;
+    use crate::release::registry::ReleaseAsset;
     use flate2::Compression;
     use flate2::write::GzEncoder;
     use sha2::{Digest, Sha256};

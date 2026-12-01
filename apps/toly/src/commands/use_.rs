@@ -1,6 +1,6 @@
 use crate::app::{App, Execute};
-use crate::builtin_chains::chain_names;
-use crate::shell::{account_candidates, chain_candidates};
+use crate::integrations::shell::{account_candidates, chain_candidates};
+use crate::run::builtin_chains::chain_names;
 use anyhow::{Context, Result, bail};
 use clap::Args;
 use clap_complete::ArgValueCandidates;

@@ -1,7 +1,7 @@
 use crate::app::{App, Execute};
-use crate::artifacts::ManagedArtifact;
+use crate::integrations::artifacts::ManagedArtifact;
 use crate::ops::uninstall::artifacts;
-use crate::session::ActiveSessions;
+use crate::run::session::ActiveSessions;
 use anyhow::{Context, Result, bail, ensure};
 use clap::Args;
 use std::io::{self, BufRead, Write};

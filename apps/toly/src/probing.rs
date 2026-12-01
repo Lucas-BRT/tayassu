@@ -1,4 +1,4 @@
-use crate::session::{Console, INTERRUPTS};
+use crate::run::session::{Console, INTERRUPTS};
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use std::collections::BTreeSet;

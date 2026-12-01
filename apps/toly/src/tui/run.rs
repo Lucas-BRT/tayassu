@@ -23,16 +23,16 @@ use super::terminal::TerminalGuard;
 use super::theme::Theme;
 use super::view::{fits_minimum, render_backdrop};
 use super::welcome::{WelcomeEffect, WelcomeFrame, WelcomeState};
-use crate::agents::{AgentRoute, AgentTarget};
-use crate::decision::RunPlan;
 use crate::doctor::{CheckItem, CheckLevel};
-use crate::observer::RunObserver;
 use crate::ops::account::NewAccount;
 use crate::ops::import::{ImportCandidate, Imported};
 use crate::ops::release::ReleaseCheck;
 use crate::ops::uninstall::UninstallPlan;
-use crate::routing::RunRequest;
-use crate::spawn::AgentExit;
+use crate::run::agents::{AgentRoute, AgentTarget};
+use crate::run::decision::RunPlan;
+use crate::run::observer::RunObserver;
+use crate::run::routing::RunRequest;
+use crate::run::spawn::AgentExit;
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers, MouseEventKind};
@@ -1342,7 +1342,7 @@ pub(crate) fn run(
     let mut surroundings = surroundings.clone();
 
     loop {
-        if crate::session::INTERRUPTS.pending() {
+        if crate::run::session::INTERRUPTS.pending() {
             break;
         }
         interface.receive_release();
