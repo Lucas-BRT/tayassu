@@ -5,7 +5,7 @@
 mod tests;
 mod view;
 
-use crate::commands::import::{ImportCandidate, Imported};
+use crate::ops::import::{ImportCandidate, Imported};
 use crate::tui::accounts::import::{ImportList, Picked};
 use crossterm::event::{KeyCode, KeyModifiers};
 use toly_core::ProviderKind;

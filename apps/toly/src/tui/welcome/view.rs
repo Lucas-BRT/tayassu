@@ -1,7 +1,7 @@
 //! Drawing the first run inside the 80x24 minimum.
 
 use super::{Step, WelcomeState};
-use crate::commands::import::Imported;
+use crate::ops::import::Imported;
 use crate::tui::accounts::import::render_list;
 use crate::tui::theme::Theme;
 use crate::tui::view::{choice_line, panel, render_footer};

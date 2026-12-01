@@ -1,7 +1,7 @@
 //! The checklist that imports the logins of the CLIs installed on this computer.
 
 use super::view::AccountsFrame;
-use crate::commands::import::{ImportCandidate, ImportSource};
+use crate::ops::import::{ImportCandidate, ImportSource};
 use crate::tui::theme::Theme;
 use crossterm::event::KeyCode;
 use ratatui::Frame;

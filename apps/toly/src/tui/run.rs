@@ -10,10 +10,7 @@ use super::home::{HomeData, HomeEffect, HomeFrame, HomeModel, HomeState, Options
 use super::launch::flow::{Handoff, Look, run_session, take_back};
 use super::launch::view::SummaryFrame;
 use super::launch::{SessionEnd, SummaryAction, SummaryState};
-use super::maintenance::{
-    MaintenanceEffect, MaintenanceFrame, MaintenanceState, ReleaseCheck, UninstallPlan,
-    UpdateOutcome,
-};
+use super::maintenance::{MaintenanceEffect, MaintenanceFrame, MaintenanceState, UpdateOutcome};
 use super::options::view::{DryRunFrame, OptionsFrame, dry_run_rows};
 use super::options::{DryRunState, OptionsData, OptionsEffect, OptionsState};
 use super::probe::{PendingProbe, ProbeJob, sync_dashboard_state};
@@ -27,11 +24,13 @@ use super::theme::Theme;
 use super::view::{fits_minimum, render_backdrop};
 use super::welcome::{WelcomeEffect, WelcomeFrame, WelcomeState};
 use crate::agents::{AgentRoute, AgentTarget};
-use crate::commands::add::NewAccount;
-use crate::commands::import::{ImportCandidate, Imported};
 use crate::decision::RunPlan;
 use crate::doctor::{CheckItem, CheckLevel};
 use crate::observer::RunObserver;
+use crate::ops::account::NewAccount;
+use crate::ops::import::{ImportCandidate, Imported};
+use crate::ops::release::ReleaseCheck;
+use crate::ops::uninstall::UninstallPlan;
 use crate::routing::RunRequest;
 use crate::spawn::AgentExit;
 use anyhow::{Context, Result};

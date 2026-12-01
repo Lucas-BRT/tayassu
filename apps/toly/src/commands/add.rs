@@ -1,17 +1,14 @@
-use super::login::Login;
 use crate::app::{App, Execute};
+use crate::ops::account::{NewAccount, register};
+use crate::ops::login::sign_in;
 use crate::shell::provider_candidates;
-use anyhow::{Context, Result, bail};
-use chrono::Utc;
+use anyhow::Result;
 use clap::Args;
 use clap_complete::ArgValueCandidates;
 use std::io::Write;
 use toly_core::{
-    AccountConfig, AccountId, AccountLabel, DEFAULT_ACCOUNT_PRIORITY, Priority, ProviderKind,
-    RelativeLink,
+    AccountId, AccountLabel, DEFAULT_ACCOUNT_PRIORITY, Priority, ProviderKind, RelativeLink,
 };
-use toly_mascot::Coat;
-use toly_providers::AdapterRegistry;
 
 /// Register an account, prepare its isolated profile and log in.
 #[derive(Debug, Args)]
@@ -69,105 +66,8 @@ impl Execute for Add {
         if self.no_login {
             writeln!(out, "next: run `toly login {}`", account.id)?;
         } else {
-            Login::run(app, &account, out)?;
+            sign_in(app, &account, out)?;
         }
         Ok(())
     }
-}
-
-/// What is chosen about an account to add.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct NewAccount {
-    pub(crate) provider: ProviderKind,
-    /// `None` takes the next free name of the provider.
-    pub(crate) id: Option<AccountId>,
-    /// Empty takes the provider and the name.
-    pub(crate) label: AccountLabel,
-    pub(crate) priority: Priority,
-    pub(crate) binary: Option<String>,
-    pub(crate) share: Vec<RelativeLink>,
-    pub(crate) isolate_tools: bool,
-    pub(crate) login_paths: Vec<RelativeLink>,
-    /// A login saved under this name may be deleted.
-    pub(crate) replace_login: bool,
-}
-
-/// Validates `new`, prepares its profile and saves it to the configuration.
-pub(crate) fn register(
-    app: &mut App,
-    new: NewAccount,
-    out: &mut dyn Write,
-) -> Result<AccountConfig> {
-    let provider = new.provider;
-    let mut added = None;
-    app.with_current_config(|locked| {
-        let id = new
-            .id
-            .unwrap_or_else(|| locked.config.next_free_id(provider));
-        if locked.config.find_account(&id).is_some() {
-            bail!("account '{id}' already exists; run `toly rm {id}` first to re-register");
-        }
-        let label = if new.label.is_empty() {
-            format!("{provider} ({id})").parse()?
-        } else {
-            new.label
-        };
-        let mut account = AccountConfig::new(id.clone(), provider, label);
-        account.priority = new.priority;
-        account.binary_override = new.binary;
-        account.shared_home_links = new.share;
-        account.isolate_tools = new.isolate_tools;
-        account.login_paths = new.login_paths;
-        if provider == ProviderKind::Custom {
-            if account.login_paths.is_empty() && !account.isolate_tools {
-                bail!(
-                    "custom accounts need --login-path <PATH>, relative to your home, so that \
-                         the rest of it can be shared; use --isolate-tools to share only the paths \
-                         you declare with --share"
-                );
-            }
-        } else if !account.login_paths.is_empty() {
-            bail!("--login-path only applies to custom accounts; {provider} logins are known");
-        }
-
-        let adapter = AdapterRegistry.adapter_for(provider);
-        if !account.shared_home_links.is_empty() && adapter.spec().native_env_var.is_some() {
-            bail!("--share has no effect for {provider}: its profile does not replace your home");
-        }
-        let env_profile = adapter.build_environment(&account, &locked.paths.profiles_dir);
-        if !new.replace_login
-            && adapter
-                .holds_login(&env_profile)
-                .with_context(|| format!("failed to inspect the profile of {id}"))?
-        {
-            bail!(
-                "a login is saved in {}, left from an earlier account '{id}'; adding would \
-                 delete it. Choose another name, or pass --replace-login to delete it",
-                env_profile.profile_dir.display()
-            );
-        }
-        adapter
-            .clear_auth(&env_profile)
-            .with_context(|| format!("failed to clear stale credentials for {id}"))?;
-        let notices = env_profile
-            .prepare(&locked.paths.home_dir)
-            .with_context(|| format!("failed to prepare profile for {id}"))?;
-        notices.into_iter().for_each(crate::notice::tell);
-
-        locked
-            .config
-            .connect_account(account.clone(), Utc::now(), Coat::shade_count);
-        locked.save_config()?;
-        writeln!(
-            out,
-            "Added account '{id}' ({provider}) at {}",
-            env_profile.profile_dir.display()
-        )?;
-        if let Some(caveat) = adapter.spec().allowlist.login_caveat {
-            writeln!(out, "note: {caveat}")?;
-        }
-        added = Some(account);
-        Ok(())
-    })?;
-    added.context("no account was added")
 }

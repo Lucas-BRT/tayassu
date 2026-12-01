@@ -8,11 +8,14 @@ mod decision;
 mod doctor;
 mod folder_size;
 mod handover;
+#[cfg(test)]
+mod layers;
 mod legacy;
 mod legacy_integrations;
 mod minutes;
 mod notice;
 mod observer;
+mod ops;
 mod paid_usage;
 mod probing;
 mod question;
@@ -158,6 +161,6 @@ fn init_tracing() {
         EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(DEFAULT_LOG_FILTER));
     tracing_subscriber::fmt()
         .with_env_filter(filter)
-        .with_writer(tui::log_writer)
+        .with_writer(notice::log_writer)
         .init();
 }

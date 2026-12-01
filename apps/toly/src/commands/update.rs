@@ -6,7 +6,6 @@ use crate::release::{
     replace_binary_atomically, verify_sha256,
 };
 use crate::systemd::{Systemctl, SystemdUnits};
-use crate::tui::ReleaseCheck;
 use anyhow::{Context, Result, bail};
 use clap::Args;
 use std::env;
@@ -155,19 +154,11 @@ impl Update {
     }
 }
 
-/// The newest release of `source` next to the running version.
-pub(crate) fn check_latest(source: &dyn ReleaseSource) -> Result<ReleaseCheck> {
-    let release = source.latest(false)?;
-    Ok(ReleaseCheck {
-        is_newer: *release.tag.version() > current_version()?,
-        latest: release.tag.to_string(),
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::minutes::Minutes;
+    use crate::ops::release::check_latest;
     use crate::release::MockReleaseSource;
     use crate::release::ReleaseAsset;
     use crate::systemd::{SYSTEMD_SERVICE_NAME, SYSTEMD_TIMER_NAME};

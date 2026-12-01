@@ -1,6 +1,7 @@
 //! Drawing the update and uninstall screen inside the 80x24 minimum.
 
-use super::{Item, MaintenanceState, Search, UninstallPlan};
+use super::{Item, MaintenanceState, Search};
+use crate::ops::uninstall::UninstallPlan;
 use crate::tui::theme::Theme;
 use crate::tui::view::{choice_line, panel, render_footer, render_keys};
 use ratatui::Frame;

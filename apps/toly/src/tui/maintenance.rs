@@ -5,25 +5,11 @@
 mod tests;
 mod view;
 
+use crate::ops::release::ReleaseCheck;
+use crate::ops::uninstall::UninstallPlan;
 use crossterm::event::{KeyCode, KeyModifiers};
 
 pub(super) use view::MaintenanceFrame;
-
-/// The newest release next to the running version.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ReleaseCheck {
-    /// Tag of the newest release.
-    pub(crate) latest: String,
-    pub(crate) is_newer: bool,
-}
-
-/// What `toly uninstall` would remove.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct UninstallPlan {
-    pub(crate) removes: Vec<String>,
-    /// What `--purge` would delete besides.
-    pub(crate) purge_also: Vec<String>,
-}
 
 /// What an update did to the running program.
 #[derive(Debug)]

@@ -1,14 +1,16 @@
 use crate::agents::AgentRoute;
 use crate::app::{App, Execute};
 use crate::builtin_chains::{self, BuiltinChain};
-use crate::commands::add::{self, NewAccount};
-use crate::commands::import::{self, ImportCandidate, Imported};
-use crate::commands::login::Login;
-use crate::commands::{account_ops, rm, uninstall, update, use_};
+use crate::commands::{update, use_};
 use crate::decision::RunPlan;
 use crate::doctor::{CheckItem, DoctorReport};
 use crate::folder_size;
 use crate::observer::RunObserver;
+use crate::ops::account::{self, NewAccount};
+use crate::ops::import::{self, ImportCandidate, Imported};
+use crate::ops::login::sign_in;
+use crate::ops::release::{self};
+use crate::ops::uninstall::{self, UninstallPlan};
 use crate::probing::probe_accounts;
 use crate::release::GitHubReleases;
 use crate::routing::RunRequest;
@@ -85,7 +87,7 @@ impl tui::Host for DashHost<'_> {
     }
 
     fn set_enabled(&mut self, account: &AccountId, enabled: bool) -> Result<()> {
-        account_ops::set_enabled(self.app, account, enabled, &mut io::sink())
+        account::set_enabled(self.app, account, enabled, &mut io::sink())
     }
 
     fn edit_account(
@@ -94,7 +96,7 @@ impl tui::Host for DashHost<'_> {
         label: Option<AccountLabel>,
         priority: Option<Priority>,
     ) -> Result<()> {
-        account_ops::edit(self.app, account, label, priority, &mut io::sink())
+        account::edit(self.app, account, label, priority, &mut io::sink())
     }
 
     fn profile_size(&self, account: &AccountId) -> Option<tui::FolderSize> {
@@ -104,7 +106,7 @@ impl tui::Host for DashHost<'_> {
     }
 
     fn remove_account(&mut self, account: &AccountId, purge: bool) -> Result<()> {
-        rm::remove(self.app, account, purge, &mut io::sink())
+        account::remove(self.app, account, purge, &mut io::sink())
     }
 
     fn add_preview(&self, provider: ProviderKind, id: Option<&AccountId>) -> tui::AddPreview {
@@ -125,7 +127,7 @@ impl tui::Host for DashHost<'_> {
     }
 
     fn add_account(&mut self, new: NewAccount) -> Result<AccountId> {
-        add::register(self.app, new, &mut io::sink()).map(|account| account.id)
+        account::register(self.app, new, &mut io::sink()).map(|account| account.id)
     }
 
     fn import_candidates(&self) -> Vec<ImportCandidate> {
@@ -143,7 +145,7 @@ impl tui::Host for DashHost<'_> {
     }
 
     fn release_check_job(&self) -> tui::ReleaseCheckJob {
-        Box::new(|| update::check_latest(&GitHubReleases::new()))
+        Box::new(|| release::check_latest(&GitHubReleases::new()))
     }
 
     fn update(&mut self, tag: &str) -> tui::UpdateOutcome {
@@ -158,8 +160,8 @@ impl tui::Host for DashHost<'_> {
         }
     }
 
-    fn uninstall_plan(&self) -> Result<tui::UninstallPlan> {
-        let mut plan = uninstall::Uninstall::plan(self.app)?;
+    fn uninstall_plan(&self) -> Result<UninstallPlan> {
+        let mut plan = uninstall::plan(self.app)?;
         for item in plan.removes.iter_mut().chain(&mut plan.purge_also) {
             *item = shorten_home(item, &self.app.paths.home_dir);
         }
@@ -265,7 +267,7 @@ impl tui::Host for DashHost<'_> {
     fn login(&mut self, account: &AccountId) -> Result<()> {
         self.reload_state()?;
         let account = self.app.account(account)?.clone();
-        Login::run(self.app, &account, &mut io::stdout())
+        sign_in(self.app, &account, &mut io::stdout())
     }
 
     fn probe_job(&self, only: Option<&AccountId>) -> tui::ProbeJob {

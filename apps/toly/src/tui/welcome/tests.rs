@@ -1,5 +1,5 @@
 use super::*;
-use crate::commands::import::ImportSource;
+use crate::ops::import::ImportSource;
 use crate::tui::theme::Theme;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;

@@ -1,12 +1,12 @@
 use crate::app::App;
 use crate::builtin_chains::{self, BuiltinChain};
-use crate::commands::login::Login;
 use crate::decision::{
     RoutingDecision, RunPlan, Selection, SelectionReason, SkipCause, SkippedAccount,
 };
 use crate::handover::{Carried, HandoverQuestion};
 use crate::notice;
 use crate::observer::{NoFailover, RunObserver};
+use crate::ops::login::sign_in;
 use crate::paid_usage::PaidQuestion;
 use crate::probing::probe_accounts;
 use crate::session::{Console, INTERRUPTS, SessionGuard, any_sessions_stale, prune_all_sessions};
@@ -508,7 +508,7 @@ impl App {
             account.id, account.id
         )?;
         stderr.flush()?;
-        Login::run(self, account, &mut stderr)?;
+        sign_in(self, account, &mut stderr)?;
         Ok(())
     }
 

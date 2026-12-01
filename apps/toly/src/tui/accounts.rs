@@ -12,7 +12,7 @@ mod remove;
 mod tests;
 mod view;
 
-use crate::commands::import::ImportCandidate;
+use crate::ops::import::ImportCandidate;
 use crate::tui::quota::account_state;
 use chrono::{DateTime, Utc};
 use crossterm::event::{KeyCode, KeyModifiers};

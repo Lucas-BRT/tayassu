@@ -1,7 +1,7 @@
 //! The one screen that adds an account: every field has a default, so that choosing a
 //! provider and pressing `enter` is enough.
 
-use crate::commands::add::NewAccount;
+use crate::ops::account::NewAccount;
 use crossterm::event::KeyCode;
 use toly_core::{
     AccountId, AccountLabel, CoreError, DEFAULT_ACCOUNT_PRIORITY, Priority, ProviderKind,

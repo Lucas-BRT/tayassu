@@ -1,7 +1,7 @@
 use super::detail::sharing_lines;
 use super::*;
-use crate::commands::add::NewAccount;
-use crate::commands::import::{ImportCandidate, ImportSource};
+use crate::ops::account::NewAccount;
+use crate::ops::import::{ImportCandidate, ImportSource};
 use crate::tui::quota::{quota_view_lines, summarize_buckets};
 use crate::tui::theme::Theme;
 use chrono::TimeDelta;

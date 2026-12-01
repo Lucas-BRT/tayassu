@@ -22,12 +22,11 @@ mod view;
 mod welcome;
 
 pub(crate) use accounts::{AddPreview, FolderSize};
-pub(crate) use maintenance::{ReleaseCheck, UninstallPlan, UpdateOutcome};
+pub(crate) use maintenance::UpdateOutcome;
 pub(crate) use probe::ProbeJob;
 pub(crate) use routing::{ChainSummary, Preference, RoutingChange, RoutingView};
 pub(crate) use run::{Host, ReleaseCheckJob, Surroundings, UiOptions, run};
 pub(crate) use settings::{PreferenceChange, Preferences};
-pub(crate) use terminal::log_writer;
 
 /// Poll interval in milliseconds for live cooldown countdown ticks in the TUI.
 pub(super) const EVENT_POLL_MS: u64 = 500;
