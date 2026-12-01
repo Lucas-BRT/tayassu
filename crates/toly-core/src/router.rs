@@ -417,3 +417,6 @@ impl AccountRouter {
         Err(CoreError::NoAvailableAccountInChain)
     }
 }
+
+#[cfg(test)]
+mod tests;

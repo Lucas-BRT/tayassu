@@ -403,3 +403,6 @@ impl AppConfig {
         self.accounts.len() < before
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -214,3 +214,6 @@ mod advance_tests {
         assert!(status.advance_windows(vec![window("session", 29, Some(60))], now()));
     }
 }
+
+#[cfg(test)]
+mod tests;

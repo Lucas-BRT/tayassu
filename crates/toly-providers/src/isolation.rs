@@ -16,3 +16,6 @@ pub use seed::OPENCODE_SERVICE_CONFIG;
 pub use strategy::{
     DEFAULT_SHARED_HOME_LINKS, FAKE_HOME_SUBDIR, IsolationStrategy, JsonKeyMerge, SharedLink,
 };
+
+#[cfg(test)]
+mod tests;

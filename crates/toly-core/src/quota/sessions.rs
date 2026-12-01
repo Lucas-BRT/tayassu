@@ -172,4 +172,44 @@ mod tests {
             r#"{"active_sessions":2,"session_pids":[3,5],"session_start_ticks":{"5":50}}"#
         );
     }
+
+    #[test]
+    fn dead_session_pids_are_pruned() {
+        const LIVE_PID: u32 = 10;
+        const DEAD_PID: u32 = 20;
+        let mut status = AccountStatus::empty("a".parse().expect("id"));
+        status.sessions.add(LIVE_PID, None);
+        status.sessions.add(DEAD_PID, None);
+        assert_eq!(status.sessions.count(), 2);
+
+        let alive = |pid: u32| pid == LIVE_PID;
+        assert!(status.sessions.any_dead(alive));
+        status.sessions.prune_dead(alive);
+        assert_eq!(status.sessions.count(), 1);
+        assert!(!status.sessions.any_dead(alive));
+
+        status.sessions.remove(LIVE_PID);
+        assert_eq!(status.sessions.count(), 0);
+    }
+
+    #[test]
+    fn recycled_pid_session_is_detected_and_pruned() {
+        const REUSED_PID: u32 = 42;
+        const OLD_START_TOKEN: u64 = 1000;
+        const NEW_START_TOKEN: u64 = 2000;
+
+        let mut status = AccountStatus::empty("a".parse().expect("id"));
+        status.sessions.add(REUSED_PID, Some(OLD_START_TOKEN));
+        assert_eq!(status.sessions.count(), 1);
+
+        let token_lookup = |pid: u32| (pid == REUSED_PID).then_some(NEW_START_TOKEN);
+        assert!(status.sessions.any_gone(token_lookup));
+        status.sessions.prune_gone(token_lookup);
+        assert_eq!(status.sessions.count(), 0);
+        assert!(
+            !serde_json::to_string(&status)
+                .expect("json")
+                .contains("session_start_ticks")
+        );
+    }
 }

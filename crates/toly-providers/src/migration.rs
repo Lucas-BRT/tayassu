@@ -317,3 +317,6 @@ fn mig_file(
         removable_on_move,
     }
 }
+
+#[cfg(test)]
+mod tests;

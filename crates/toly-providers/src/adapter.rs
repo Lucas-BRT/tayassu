@@ -244,3 +244,6 @@ fn resolved_shared_links(
     }
     out
 }
+
+#[cfg(test)]
+mod tests;

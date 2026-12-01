@@ -167,3 +167,6 @@ fn unit_multiplier_secs(unit: &str) -> Option<i64> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod tests;

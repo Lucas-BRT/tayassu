@@ -341,3 +341,6 @@ impl AccountConfig {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

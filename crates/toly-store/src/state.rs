@@ -159,3 +159,6 @@ fn cwd_provider_key(cwd: &Path, provider: ProviderKind) -> String {
 fn raw_cwd_provider_key(cwd: &Path, provider: ProviderKind) -> String {
     format!("{}::{}", cwd.display(), provider)
 }
+
+#[cfg(test)]
+mod tests;
