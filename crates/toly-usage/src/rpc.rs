@@ -1,9 +1,10 @@
-use crate::{QuotaServer, UsageError};
+use crate::{QuotaServer, UsageError, wait};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
+use toly_providers::process::Caller;
 
 /// Maximum time for the entire quota exchange.
 const DEADLINE: Duration = Duration::from_secs(10);
@@ -14,7 +15,11 @@ const MAX_HEADER_LINES: usize = 16;
 const INITIALIZE_ID: u64 = 1;
 const QUOTA_ID: u64 = 2;
 
-pub(crate) fn read_quota(mut command: Command, server: QuotaServer) -> Result<Value, UsageError> {
+pub(crate) fn read_quota(
+    mut command: Command,
+    server: QuotaServer,
+    caller: &dyn Caller,
+) -> Result<Value, UsageError> {
     let framed = server == QuotaServer::CopilotServer;
     if framed {
         command.args(["--server", "--stdio"]);
@@ -65,7 +70,7 @@ pub(crate) fn read_quota(mut command: Command, server: QuotaServer) -> Result<Va
                 "params": {"clientInfo": {"name": "toly", "version": env!("CARGO_PKG_VERSION")}}}),
                 framed,
             )?;
-            receive(&receiver, INITIALIZE_ID, start)?;
+            receive(&receiver, INITIALIZE_ID, start, caller)?;
             send(&mut input, &json!({"method": "initialized"}), framed)?;
         }
         let method = if framed {
@@ -79,7 +84,7 @@ pub(crate) fn read_quota(mut command: Command, server: QuotaServer) -> Result<Va
             json!({"id": QUOTA_ID, "method": method})
         };
         send(&mut input, &request, framed)?;
-        receive(&receiver, QUOTA_ID, start)
+        receive(&receiver, QUOTA_ID, start, caller)
     })();
     let _ = child.kill();
     child
@@ -108,17 +113,18 @@ fn receive(
     receiver: &Receiver<Result<Value, UsageError>>,
     id: u64,
     start: Instant,
+    caller: &dyn Caller,
 ) -> Result<Value, UsageError> {
     loop {
         let remaining = DEADLINE
             .checked_sub(start.elapsed())
             .ok_or_else(|| UsageError::unusable("quota server did not respond before deadline"))?;
-        let reply = receiver
-            .recv_timeout(remaining)
-            .map_err(|source| UsageError::NoAnswer {
+        let reply = wait::receive(receiver, remaining, "quota server request", caller)?.map_err(
+            |source| UsageError::NoAnswer {
                 waiting: "quota server did not respond",
                 source,
-            })??;
+            },
+        )??;
         if reply["id"] == id {
             if reply.get("error").is_some() {
                 return Err(UsageError::unusable("quota RPC request failed"));
@@ -230,6 +236,7 @@ mod tests {
         let error = read_quota(
             Command::new("/nonexistent/quota-server"),
             QuotaServer::CodexAppServer,
+            &crate::tests::Silent,
         )
         .expect_err("no server");
 

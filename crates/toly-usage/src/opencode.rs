@@ -119,6 +119,9 @@ pub(crate) fn probe(
             _ => Ok(()),
         };
         if let Err(error) = adapter_result {
+            if error.is_interrupted() {
+                return Err(error);
+            }
             tracing::debug!(account = %account.id, integration = id, %error, "OpenCode quota unavailable");
         }
     }
@@ -152,7 +155,7 @@ fn linked_copilot(
     }
     let mut command = Command::new(executable);
     profile.apply_to_command(&mut command);
-    let snapshot = rpc::read_quota(command, crate::QuotaServer::CopilotServer)?;
+    let snapshot = rpc::read_quota(command, crate::QuotaServer::CopilotServer, caller)?;
     let mut windows = crate::parse_quota_snapshot(ProviderKind::Copilot, &snapshot)?.windows;
     let bucket: ModelBucket = COPILOT.parse()?;
     for window in &mut windows {

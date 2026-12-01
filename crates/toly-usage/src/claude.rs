@@ -4,7 +4,7 @@ mod control;
 pub(crate) mod status;
 pub(crate) mod statusline;
 
-use crate::{ProbeOutput, UsageError};
+use crate::{ProbeOutput, UsageError, wait};
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use std::io::{Read, Write};
@@ -12,6 +12,7 @@ use std::path::Path;
 use std::sync::mpsc::{RecvTimeoutError, sync_channel};
 use std::time::{Duration, Instant};
 use toly_core::{MAX_REMAINING_PERCENT, ModelBucket, QuotaWindow, RemainingPercent};
+use toly_providers::process::Caller;
 
 /// Terminal dimensions that keep labels and reset times on a single rendered line.
 const ROWS: u16 = 60;
@@ -42,13 +43,15 @@ pub(crate) fn read(
     executable: &Path,
     profile: &toly_providers::ProfileEnvironment,
     now: DateTime<Utc>,
+    caller: &dyn Caller,
 ) -> Result<ProbeOutput, UsageError> {
-    match requested(executable, profile, now) {
+    match requested(executable, profile, now, caller) {
         Ok(output) => Ok(output),
+        Err(error) if error.is_interrupted() => Err(error),
         Err(error) => {
             tracing::debug!(%error, "Claude usage request unavailable; reading the usage screen");
             Ok(ProbeOutput {
-                windows: read_screen(executable, profile, now)?,
+                windows: read_screen(executable, profile, now, caller)?,
                 ..ProbeOutput::default()
             })
         }
@@ -59,8 +62,9 @@ fn requested(
     executable: &Path,
     profile: &toly_providers::ProfileEnvironment,
     now: DateTime<Utc>,
+    caller: &dyn Caller,
 ) -> Result<ProbeOutput, UsageError> {
-    let answer = control::request_usage(executable, profile)?;
+    let answer = control::request_usage(executable, profile, caller)?;
     let output = crate::parse_quota_snapshot(toly_core::ProviderKind::Claude, &answer)?;
     // The CLI can hand out an old reading without saying so; a window that should
     // already have reset gives it away.
@@ -113,6 +117,7 @@ fn read_screen(
     executable: &Path,
     profile: &toly_providers::ProfileEnvironment,
     now: DateTime<Utc>,
+    caller: &dyn Caller,
 ) -> Result<Vec<QuotaWindow>, UsageError> {
     let pair = native_pty_system()
         .openpty(PtySize {
@@ -162,12 +167,12 @@ fn read_screen(
         let mut terminal = vt100::Parser::new(ROWS, COLS, 0);
         let mut phase = Phase::Prompt;
         while let Some(time_left) = DEADLINE.checked_sub(start.elapsed()) {
-            let wait = if matches!(phase, Phase::Panel) {
+            let wait_for = if matches!(phase, Phase::Panel) {
                 time_left.min(SCREEN_SETTLE)
             } else {
                 time_left
             };
-            match receiver.recv_timeout(wait) {
+            match wait::receive(&receiver, wait_for, "Claude usage screen", caller)? {
                 Ok(bytes) => terminal.process(&bytes),
                 Err(RecvTimeoutError::Timeout) if matches!(phase, Phase::Panel) => {
                     if let Some(windows) = parse_screen(&terminal.screen().contents(), now)? {

@@ -146,6 +146,26 @@ pub enum UsageError {
 }
 
 impl UsageError {
+    /// The user asked to stop while `label` was waited for.
+    pub(crate) fn interrupted(label: &str) -> Self {
+        Self::Command(ProcessError::Interrupted {
+            label: label.to_owned(),
+        })
+    }
+
+    /// Whether the user asked to stop. Such a failure says nothing about the account,
+    /// so no other way of reading it is tried.
+    pub(crate) fn is_interrupted(&self) -> bool {
+        matches!(
+            self,
+            Self::Command(ProcessError::Interrupted { .. })
+                | Self::ProbeNotRun {
+                    source: ProcessError::Interrupted { .. },
+                    ..
+                }
+        )
+    }
+
     pub(crate) fn unusable(reason: impl Into<String>) -> Self {
         Self::Unusable {
             reason: reason.into(),

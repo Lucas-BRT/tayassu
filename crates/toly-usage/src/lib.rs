@@ -13,6 +13,7 @@ mod source;
 #[cfg(test)]
 mod tests;
 mod text;
+mod wait;
 
 pub use agy::AGY_PROBE_TIMEOUT_SECS;
 pub use agy::report::parse_agy_statusline;
