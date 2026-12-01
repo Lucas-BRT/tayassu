@@ -21,15 +21,15 @@ const BYTES_PER_STEP: u64 = 1024;
 const MAX_COOLDOWNS: usize = 2;
 
 /// `items` after `name`, continuing on further lines so that none is cut off.
-fn listed(name: &str, items: &[String]) -> Vec<String> {
+fn listed(name: &str, items: &[impl ToString]) -> Vec<String> {
     let mut values: Vec<String> = Vec::new();
-    for item in items {
+    for item in items.iter().map(ToString::to_string) {
         match values.last_mut() {
             Some(line) if line.len() + item.len() + 2 <= VALUE_WIDTH => {
                 line.push_str(", ");
-                line.push_str(item);
+                line.push_str(&item);
             }
-            _ => values.push(item.clone()),
+            _ => values.push(item),
         }
     }
     values

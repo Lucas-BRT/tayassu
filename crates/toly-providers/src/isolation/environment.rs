@@ -6,12 +6,11 @@ use crate::isolation::links::reconcile_symlinks;
 use crate::isolation::seed::{
     OPENCODE_SERVICE_CONFIG, merge_json_keys, seed_missing_files, write_service_port,
 };
-use crate::isolation::strategy::{
-    FAKE_HOME_SUBDIR, IsolationStrategy, JsonKeyMerge, SharedLink, validate_relative_link,
-};
+use crate::isolation::strategy::{FAKE_HOME_SUBDIR, IsolationStrategy, JsonKeyMerge, SharedLink};
 use crate::mirror::{OTHER_LOGIN_ROOTS, data_roots_rel, mirror_plan, skip_roots};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use toly_core::RelativeLink;
 
 /// Environment variable name for the user home directory.
 pub const ENV_HOME: &str = "HOME";
@@ -52,7 +51,7 @@ pub struct ProfileEnvironment {
     /// When set, TOML [`Self::seed_files`] keep only these top-level keys.
     pub seed_toml_keys: Option<&'static [&'static str]>,
     /// Real-home login locations that no `FakeHome` link may expose. Empty means unchecked.
-    pub login_paths: Vec<String>,
+    pub login_paths: Vec<RelativeLink>,
     /// Whether a mirror link leaves an existing profile entry alone instead of moving it to a
     /// backup.
     pub keep_profile_entries: bool,
@@ -174,12 +173,8 @@ impl ProfileEnvironment {
 
     /// Sets the real-home login locations that no `FakeHome` link may expose.
     #[must_use]
-    pub fn with_login_paths<I, S>(mut self, paths: I) -> Self
-    where
-        I: IntoIterator<Item = S>,
-        S: Into<String>,
-    {
-        self.login_paths = paths.into_iter().map(Into::into).collect();
+    pub fn with_login_paths(mut self, paths: impl IntoIterator<Item = RelativeLink>) -> Self {
+        self.login_paths = paths.into_iter().collect();
         self
     }
 
@@ -201,11 +196,11 @@ impl ProfileEnvironment {
         }
         let data_roots = data_roots_rel(&self.profile_dir, real_home);
         for link in shared_links {
-            let path = validate_relative_link(link)?;
+            let path = link.as_path();
             let exposes_login = self
                 .login_paths
                 .iter()
-                .map(Path::new)
+                .map(RelativeLink::as_path)
                 .chain(data_roots.iter().map(PathBuf::as_path))
                 .any(|login| path.starts_with(login) || login.starts_with(path));
             if exposes_login {
@@ -260,27 +255,22 @@ impl ProfileEnvironment {
         if self.mirror && matches!(self.strategy, IsolationStrategy::FakeHome { .. }) {
             let mut skip = skip_roots(&self.profile_dir, real_home);
             for link in &links {
-                skip.push(validate_relative_link(&link.dest_rel)?.to_path_buf());
+                skip.push(link.dest_rel.as_path().to_path_buf());
             }
             if self.keep_profile_entries {
-                for login in self.login_paths.iter().map(String::as_str) {
-                    skip.push(validate_relative_link(login)?.to_path_buf());
+                for login in &self.login_paths {
+                    skip.push(login.as_path().to_path_buf());
                 }
                 skip.extend(OTHER_LOGIN_ROOTS.iter().map(PathBuf::from));
             }
             for link in mirror_plan(real_home, &skip) {
                 // Only entries listed here may replace a profile entry, after a backup.
                 if !self.keep_profile_entries {
-                    mirrored.insert(link.dest_rel.clone());
+                    mirrored.insert(link.dest_rel.to_string());
                 }
                 links.push(link);
             }
         }
-        for link in &links {
-            validate_relative_link(&link.source_rel)?;
-            validate_relative_link(&link.dest_rel)?;
-        }
-
         create_private_dir_all(&self.profile_dir)?;
         let _lock = acquire_profile_lock(&self.profile_dir.join(PROFILE_LOCK_FILE))?;
 

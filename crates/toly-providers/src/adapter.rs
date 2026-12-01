@@ -31,7 +31,7 @@ use std::io::ErrorKind;
 use std::path::Path;
 use toly_core::{
     AccountConfig, CooldownEntry, DEFAULT_FALLBACK_COOLDOWN_SECS, ModelBucket, ProviderKind,
-    Sharing,
+    RelativeLink, Sharing,
 };
 
 /// Env var pointing to the desktop GNOME keyring control socket.
@@ -221,7 +221,10 @@ impl AdapterRegistry {
 
 /// Combines default shared home links, provider-specific links, and user-configured links without
 /// dropping defaults when `account.shared_home_links` is populated.
-fn resolved_shared_links(account: &AccountConfig, extra_defaults: &[&str]) -> Vec<String> {
+fn resolved_shared_links(
+    account: &AccountConfig,
+    extra_defaults: &[&'static str],
+) -> Vec<RelativeLink> {
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
     let tooling = if account.isolates_tools() {
@@ -229,15 +232,14 @@ fn resolved_shared_links(account: &AccountConfig, extra_defaults: &[&str]) -> Ve
     } else {
         DEFAULT_SHARED_HOME_LINKS
     };
-    for entry in tooling
+    for link in tooling
         .iter()
         .chain(extra_defaults.iter())
-        .copied()
-        .chain(account.shared_home_links.iter().map(String::as_str))
+        .map(|path| RelativeLink::declared(path))
+        .chain(account.shared_home_links.iter().cloned())
     {
-        let trimmed = entry.trim();
-        if !trimmed.is_empty() && seen.insert(trimmed.to_owned()) {
-            out.push(trimmed.to_owned());
+        if seen.insert(link.clone()) {
+            out.push(link);
         }
     }
     out

@@ -2,7 +2,7 @@
 
 use crate::adapter::copilot::{ENV_GH_CONFIG_DIR, GH_CONFIG_SUBDIR};
 use crate::isolation::{JsonKeyMerge, ProfileEnvironment, SharedLink};
-use toly_core::{AccountConfig, ProviderKind, Sharing};
+use toly_core::{AccountConfig, ProviderKind, RelativeLink, Sharing};
 
 /// Declarative specification of one host file eligible for `toly import`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,12 +97,12 @@ impl ProviderSpec {
             .mapped_links
             .iter()
             .chain(allowlist.mapped_links)
-            .map(|&(src, dst)| SharedLink::mapped(src, dst))
+            .map(|&(src, dst)| declared_link(src, dst))
             .collect();
         let seed_files = self
             .seed_files
             .iter()
-            .map(|&(src, dst)| SharedLink::mapped(src, dst))
+            .map(|&(src, dst)| declared_link(src, dst))
             .collect();
         let private_gh = account
             .isolates_tools()
@@ -134,8 +134,51 @@ impl ProviderSpec {
                 allowlist
                     .login_paths
                     .iter()
-                    .copied()
-                    .chain(account.login_paths.iter().map(String::as_str)),
+                    .map(|path| RelativeLink::declared(path))
+                    .chain(account.login_paths.iter().cloned()),
             )
+    }
+}
+
+/// A link between two paths a provider declares.
+fn declared_link(source: &'static str, destination: &'static str) -> SharedLink {
+    SharedLink::mapped(
+        RelativeLink::declared(source),
+        RelativeLink::declared(destination),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::adapter::AdapterRegistry;
+    use toly_core::{ProviderKind, RelativeLink};
+
+    /// [`RelativeLink::declared`] panics on a mistake, so every declared path is built
+    /// here.
+    #[test]
+    fn every_declared_path_is_a_link() {
+        for kind in ProviderKind::ALL {
+            let adapter = AdapterRegistry.adapter_for(kind);
+            let spec = adapter.spec();
+            let pairs = spec
+                .mapped_links
+                .iter()
+                .chain(spec.allowlist.mapped_links)
+                .chain(spec.seed_files)
+                .flat_map(|&(source, destination)| [source, destination]);
+            let merged = spec
+                .json_merges
+                .iter()
+                .flat_map(|merge| [merge.source_rel, merge.dest_rel]);
+            for path in pairs
+                .chain(merged)
+                .chain(spec.extra_home_links.iter().copied())
+                .chain(spec.allowlist.home_links.iter().copied())
+                .chain(spec.allowlist.login_paths.iter().copied())
+                .chain(crate::DEFAULT_SHARED_HOME_LINKS.iter().copied())
+            {
+                let _ = RelativeLink::declared(path);
+            }
+        }
     }
 }

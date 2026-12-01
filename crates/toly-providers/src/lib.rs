@@ -20,7 +20,7 @@ pub use error::ProviderError;
 pub use isolation::{
     DEFAULT_SHARED_HOME_LINKS, ENV_HOME, ENV_XDG_CACHE_HOME, ENV_XDG_CONFIG_HOME,
     ENV_XDG_DATA_HOME, ENV_XDG_STATE_HOME, FAKE_HOME_SUBDIR, IsolationStrategy, JsonKeyMerge,
-    ProfileEnvironment, SharedLink, validate_relative_link,
+    ProfileEnvironment, SharedLink,
 };
 pub use migration::{
     DiscoveredAgent, HostDiscovery, MigrationFile, MigrationMode, MigrationSummary,
@@ -36,7 +36,7 @@ mod tests {
     use chrono::Utc;
     use std::fs;
     use tempfile::TempDir;
-    use toly_core::{AccountConfig, ModelBucket, ProviderKind};
+    use toly_core::{AccountConfig, ModelBucket, ProviderKind, RelativeLink};
 
     #[test]
     fn claude_and_codex_use_native_env_vars() {
@@ -407,7 +407,7 @@ mod tests {
             ProviderKind::Agy,
             "Custom",
         );
-        account.shared_home_links = vec![".custom-tool".to_owned()];
+        account.shared_home_links = vec![RelativeLink::declared(".custom-tool")];
         // Without the rest of the home, a declared path is the only way to reach it.
         account.isolate_tools = true;
 

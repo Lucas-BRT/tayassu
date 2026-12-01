@@ -8,7 +8,9 @@ use chrono::TimeDelta;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use std::collections::HashSet;
-use toly_core::{CooldownEntry, ProbeFailure, QuotaWindow, RemainingPercent, Sharing};
+use toly_core::{
+    CooldownEntry, ProbeFailure, QuotaWindow, RelativeLink, RemainingPercent, Sharing,
+};
 
 /// Models in the catalog fixture, three pages of them.
 const MODELS: usize = QUOTA_PAGE_SIZE * 3;
@@ -430,18 +432,21 @@ fn the_detail_says_what_an_account_shares() {
     let mut custom = account(ProviderKind::Custom);
     custom.sharing = Sharing::Allowlist;
     assert!(sharing_lines(&custom)[0].contains("the home is not shared"));
-    custom.login_paths = vec![".tool/auth".to_owned()];
+    custom.login_paths = vec![RelativeLink::declared(".tool/auth")];
     let lines = sharing_lines(&custom);
     assert_eq!(lines[1], "logins   .tool/auth");
     assert!(lines[2].starts_with("limit"));
 
     // Many paths go on further lines, none of which is wider than the screen.
     custom.login_paths = (0..6)
-        .map(|i| format!(".config/tool-{i}/auth.json"))
+        .map(|i| format!(".config/tool-{i}/auth.json").parse().expect("link"))
         .collect();
     let lines = sharing_lines(&custom);
     for path in &custom.login_paths {
-        assert!(lines.iter().any(|line| line.contains(path)), "{lines:?}");
+        assert!(
+            lines.iter().any(|line| line.contains(path.as_str())),
+            "{lines:?}"
+        );
     }
     assert!(lines.iter().all(|line| line.len() <= 75), "{lines:?}");
 }
@@ -805,11 +810,17 @@ fn a_custom_account_asks_for_its_login_paths_and_advanced_values_are_typed() {
     let addition = added(world.press(&mut state, KeyCode::Enter));
 
     assert!(!addition.log_in);
-    assert_eq!(addition.account.login_paths, [".mine/token", ".mine/key"]);
+    assert_eq!(
+        addition.account.login_paths,
+        [".mine/token", ".mine/key"].map(RelativeLink::declared)
+    );
     assert_eq!(addition.account.binary.as_deref(), Some("mycli"));
     assert_eq!(addition.account.label, "Mine");
     assert_eq!(addition.account.priority, 7);
-    assert_eq!(addition.account.share, ["notes"]);
+    assert_eq!(
+        addition.account.share,
+        ["notes"].map(RelativeLink::declared)
+    );
     assert!(addition.account.isolate_tools);
 }
 

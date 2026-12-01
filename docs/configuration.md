@@ -9,6 +9,11 @@ Location: `$XDG_CONFIG_HOME/toly/config.toml`, by default
 you can edit it by hand. Commands that change it rewrite the file, so comments
 are not kept.
 
+**Unreleased:** values are checked as the file is read. If one breaks its rule,
+toly does not start, and the error names the field, the value and the reason.
+For example, `shared_home_links` and `login_paths` take paths relative to your
+home, without `..`, a leading `./` or a leading `/`.
+
 ```toml
 default_policy = "most-quota"
 update_check = true

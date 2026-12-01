@@ -1,4 +1,5 @@
 use crate::error::CoreError;
+use crate::relative_link::RelativeLink;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -259,7 +260,7 @@ pub struct AccountConfig {
     pub enabled: bool,
     /// Relative paths under `$HOME` to symlink into a fake-HOME profile (appended to provider defaults).
     #[serde(default)]
-    pub shared_home_links: Vec<String>,
+    pub shared_home_links: Vec<RelativeLink>,
     /// Mirror the real `$HOME` into a fake-HOME profile (except harness-owned roots). Only
     /// applies to [`Sharing::Legacy`] accounts.
     #[serde(default = "default_enabled")]
@@ -274,7 +275,7 @@ pub struct AccountConfig {
     /// Paths relative to `$HOME` where the tool keeps its login. They stay private to the
     /// profile. A `custom` account needs them before the rest of the home is shared.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub login_paths: Vec<String>,
+    pub login_paths: Vec<RelativeLink>,
     /// When the account was registered; `None` for accounts older than this record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connected_at: Option<DateTime<Utc>>,

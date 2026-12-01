@@ -1,7 +1,6 @@
 //! What a profile keeps apart and what it shares.
 
-use crate::error::ProviderError;
-use std::path::{Component, Path};
+use toly_core::RelativeLink;
 
 /// Subdirectory created inside a profile directory when isolating via fake `HOME`.
 pub const FAKE_HOME_SUBDIR: &str = "home";
@@ -14,16 +13,15 @@ pub const DEFAULT_SHARED_HOME_LINKS: &[&str] =
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SharedLink {
     /// Source path relative to the real host `$HOME`.
-    pub source_rel: String,
+    pub source_rel: RelativeLink,
     /// Destination path relative to [`ProfileEnvironment::state_root`].
-    pub dest_rel: String,
+    pub dest_rel: RelativeLink,
 }
 
 impl SharedLink {
     /// Creates a 1:1 relative symlink (`source_rel == dest_rel`), used in `FakeHome` profiles.
     #[must_use]
-    pub fn same(rel: impl Into<String>) -> Self {
-        let rel = rel.into();
+    pub fn same(rel: RelativeLink) -> Self {
         Self {
             source_rel: rel.clone(),
             dest_rel: rel,
@@ -32,10 +30,10 @@ impl SharedLink {
 
     /// Creates a mapped symlink from `$HOME/<source_rel>` to `<state_root>/<dest_rel>`.
     #[must_use]
-    pub fn mapped(source_rel: impl Into<String>, dest_rel: impl Into<String>) -> Self {
+    pub fn mapped(source_rel: RelativeLink, dest_rel: RelativeLink) -> Self {
         Self {
-            source_rel: source_rel.into(),
-            dest_rel: dest_rel.into(),
+            source_rel,
+            dest_rel,
         }
     }
 }
@@ -53,53 +51,6 @@ pub struct JsonKeyMerge {
     pub create_if_missing: bool,
 }
 
-/// Validates that `raw` is a non-empty, normalized relative path without `..` or root prefixes.
-///
-/// # Errors
-///
-/// Returns [`ProviderError::UnsafeSharedLink`] if `raw` is empty, absolute, or contains `.`/`..`.
-pub fn validate_relative_link(raw: &str) -> Result<&Path, ProviderError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err(ProviderError::UnsafeSharedLink {
-            path: raw.to_owned(),
-            reason: "path cannot be empty",
-        });
-    }
-    let path = Path::new(trimmed);
-    if path.is_absolute() {
-        return Err(ProviderError::UnsafeSharedLink {
-            path: raw.to_owned(),
-            reason: "absolute paths are not allowed",
-        });
-    }
-    let mut saw_normal = false;
-    for component in path.components() {
-        match component {
-            Component::Normal(_) => saw_normal = true,
-            Component::ParentDir => {
-                return Err(ProviderError::UnsafeSharedLink {
-                    path: raw.to_owned(),
-                    reason: "parent directory traversal ('..') is not allowed",
-                });
-            }
-            Component::CurDir | Component::RootDir | Component::Prefix(_) => {
-                return Err(ProviderError::UnsafeSharedLink {
-                    path: raw.to_owned(),
-                    reason: "non-normal path components are not allowed",
-                });
-            }
-        }
-    }
-    if !saw_normal {
-        return Err(ProviderError::UnsafeSharedLink {
-            path: raw.to_owned(),
-            reason: "path must contain at least one normal segment",
-        });
-    }
-    Ok(path)
-}
-
 /// How a provider isolates one account's credentials and session state on Linux.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IsolationStrategy {
@@ -111,25 +62,6 @@ pub enum IsolationStrategy {
     /// Provider reads credentials from `$HOME`; isolate via a dedicated fake `HOME` directory.
     FakeHome {
         /// Relative paths under the real `$HOME` to symlink into the fake `HOME`.
-        shared_links: Vec<String>,
+        shared_links: Vec<RelativeLink>,
     },
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rejects_unsafe_shared_link_paths() {
-        for bad in ["", "   ", "/etc/passwd", "../secret", "a/../../b", "./dot"] {
-            assert!(
-                matches!(
-                    validate_relative_link(bad),
-                    Err(ProviderError::UnsafeSharedLink { .. })
-                ),
-                "expected '{bad}' to be rejected"
-            );
-        }
-        assert!(validate_relative_link(".config/gh").is_ok());
-    }
 }

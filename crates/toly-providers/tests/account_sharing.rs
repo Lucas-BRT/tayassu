@@ -6,7 +6,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
-use toly_core::{AccountConfig, ProviderKind, Sharing};
+use toly_core::{AccountConfig, ProviderKind, RelativeLink, Sharing};
 use toly_providers::mirror::find_backups;
 use toly_providers::{AdapterRegistry, ProfileEnvironment, ProviderError};
 
@@ -201,8 +201,11 @@ fn assert_tree_has_no_login(dir: &Path) {
     }
 }
 
-fn owned(paths: &[&str]) -> Vec<String> {
-    paths.iter().map(|&path| path.to_owned()).collect()
+fn owned(paths: &[&'static str]) -> Vec<RelativeLink> {
+    paths
+        .iter()
+        .map(|path| RelativeLink::declared(path))
+        .collect()
 }
 
 fn account(id: &str, provider: ProviderKind) -> AccountConfig {
@@ -457,7 +460,7 @@ fn custom_account_without_a_login_path_does_not_share_the_home() {
     assert!(!env.state_root().join(".my-notes").exists());
     assert!(!env.state_root().join(".agents").exists());
 
-    custom.shared_home_links = vec![".my-notes".to_owned()];
+    custom.shared_home_links = owned(&[".my-notes"]);
     let env = fixture.prepared(&custom);
     assert_visible(&env, &[".my-notes/a"]);
 }
@@ -475,7 +478,7 @@ fn declared_paths_cannot_expose_a_known_login() {
         (ProviderKind::Custom, ".local/share/toly/profiles"),
     ] {
         let mut account = account("new", provider);
-        account.shared_home_links = vec![path.to_owned()];
+        account.shared_home_links = owned(&[path]);
         assert!(
             matches!(
                 fixture.profile(&account).prepare(fixture.path()),
@@ -604,7 +607,7 @@ fn the_link_a_migration_leaves_never_exposes_the_profiles() {
     }
 
     let mut declared = account("declared", ProviderKind::Custom);
-    declared.shared_home_links = vec![".local/share/tayassu".to_owned()];
+    declared.shared_home_links = owned(&[".local/share/tayassu"]);
     assert!(matches!(
         place(&declared).prepare(fixture.path()),
         Err(ProviderError::SharedLinkExposesLogin { .. })

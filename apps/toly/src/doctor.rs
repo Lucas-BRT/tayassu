@@ -3,7 +3,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
 use toly_core::AccountConfig;
-use toly_providers::{AdapterRegistry, HostDiscovery, validate_relative_link};
+use toly_providers::{AdapterRegistry, HostDiscovery};
 use toly_store::XdgPaths;
 
 /// Sensitive credential paths (relative to `state_root`) checked for overly permissive Unix modes.
@@ -111,12 +111,6 @@ impl DoctorReport {
             let state_root = env_profile.state_root();
 
             for link in env_profile.all_shared_links() {
-                if let Err(err) = validate_relative_link(&link.source_rel)
-                    .and_then(|_| validate_relative_link(&link.dest_rel))
-                {
-                    report.push(CheckLevel::Error, &subject, err.to_string());
-                    continue;
-                }
                 if env_profile.profile_dir.is_dir() {
                     let link_path = state_root.join(&link.dest_rel);
                     if link_path.symlink_metadata().is_ok() && !link_path.exists() {

@@ -3,6 +3,7 @@
 pub mod account;
 pub mod error;
 pub mod quota;
+mod relative_link;
 pub mod router;
 pub mod usage;
 
@@ -17,6 +18,7 @@ pub use quota::{
     MIN_REMAINING_PERCENT, ProbeFailure, ProbeFailureKind, QuotaWindow, RemainingPercent,
     StatusLookup, WindowPeriod, WindowState, format_countdown,
 };
+pub use relative_link::RelativeLink;
 pub use router::{AccountRouter, FallbackTarget, SelectionPolicy, Unavailability};
 pub use usage::{
     Metric, MetricPeriod, MetricReading, MetricRole, MetricScope, Money, PaidUsageOffer,

@@ -334,6 +334,36 @@ label = "Old"
 }
 
 #[cfg(test)]
+mod validation_tests {
+    use crate::AppConfig;
+    use tempfile::TempDir;
+
+    /// A value that breaks a rule of its type stops the whole file from loading, so that
+    /// nothing ever runs with it.
+    #[test]
+    fn a_stored_path_that_leaves_the_home_stops_the_configuration_from_loading() {
+        let dir = TempDir::new().expect("temp dir");
+        let path = dir.path().join("config.toml");
+        for field in ["shared_home_links", "login_paths"] {
+            let text = format!(
+                "[[accounts]]\nid = \"a\"\nprovider = \"custom\"\nlabel = \"A\"\n{field} = [\"../secret\"]\n"
+            );
+            std::fs::write(&path, text).expect("write");
+
+            let error = AppConfig::load(&path).expect_err("must be refused");
+
+            let shown = format!(
+                "{error}: {}",
+                std::error::Error::source(&error).map_or_else(String::new, ToString::to_string)
+            );
+            for part in [field, "../secret", "parent directory traversal"] {
+                assert!(shown.contains(part), "{part} is missing from: {shown}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 mod metric_tests {
     use toly_core::{
         AccountStatus, Metric, MetricPeriod, MetricReading, MetricRole, MetricScope, Money,

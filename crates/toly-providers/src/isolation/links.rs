@@ -2,11 +2,12 @@
 
 use crate::error::ProviderError;
 use crate::isolation::files::{create_private_dir_all, write_bytes_atomic};
-use crate::isolation::strategy::{SharedLink, validate_relative_link};
+use crate::isolation::strategy::SharedLink;
 use crate::mirror::BACKUP_SUFFIX;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use toly_core::RelativeLink;
 
 /// Manifest tracking symlinks created by `toly` so removed config entries are cleaned up.
 const MANAGED_LINKS_MANIFEST: &str = ".toly-links.json";
@@ -30,13 +31,12 @@ pub(in crate::isolation) fn reconcile_symlinks(
         .and_then(|raw| serde_json::from_str(&raw).ok())
         .unwrap_or_default();
 
-    let desired_dests: BTreeSet<String> = links
-        .iter()
-        .map(|link| validate_relative_link(&link.dest_rel).map(|p| p.display().to_string()))
-        .collect::<Result<_, _>>()?;
+    let desired_dests: BTreeSet<String> =
+        links.iter().map(|link| link.dest_rel.to_string()).collect();
 
+    // The manifest is read from disk, so what it names is checked again.
     for stale_rel in previous.difference(&desired_dests) {
-        if let Ok(rel_path) = validate_relative_link(stale_rel) {
+        if let Ok(rel_path) = stale_rel.parse::<RelativeLink>() {
             let candidate = state_root.join(rel_path);
             if candidate
                 .symlink_metadata()
@@ -49,8 +49,8 @@ pub(in crate::isolation) fn reconcile_symlinks(
 
     let mut active_managed = BTreeSet::new();
     for link in links {
-        let src_rel = validate_relative_link(&link.source_rel)?;
-        let dst_rel = validate_relative_link(&link.dest_rel)?;
+        let src_rel = link.source_rel.as_path();
+        let dst_rel = link.dest_rel.as_path();
         let source_path = real_home.join(src_rel);
         let link_path = state_root.join(dst_rel);
 

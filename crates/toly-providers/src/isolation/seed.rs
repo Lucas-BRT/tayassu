@@ -2,9 +2,10 @@
 
 use crate::error::ProviderError;
 use crate::isolation::files::write_bytes_atomic;
-use crate::isolation::strategy::{JsonKeyMerge, SharedLink, validate_relative_link};
+use crate::isolation::strategy::{JsonKeyMerge, SharedLink};
 use std::fs;
 use std::path::Path;
+use toly_core::RelativeLink;
 
 /// Config file (relative to the fake `HOME`) where `opencode` stores its managed-service port.
 pub const OPENCODE_SERVICE_CONFIG: &str = ".config/opencode/service.json";
@@ -23,8 +24,8 @@ pub(in crate::isolation) fn seed_missing_files(
     notices: &mut Vec<String>,
 ) -> Result<(), ProviderError> {
     for seed in seed_files {
-        let src_rel = validate_relative_link(&seed.source_rel)?;
-        let dst_rel = validate_relative_link(&seed.dest_rel)?;
+        let src_rel = seed.source_rel.as_path();
+        let dst_rel = seed.dest_rel.as_path();
         let source_path = real_home.join(src_rel);
         let dest_path = state_root.join(dst_rel);
         if !source_path.is_file() || dest_path.symlink_metadata().is_ok() {
@@ -65,8 +66,8 @@ pub(in crate::isolation) fn merge_json_keys(
     real_home: &Path,
     merge: &JsonKeyMerge,
 ) -> Result<(), ProviderError> {
-    let src_rel = validate_relative_link(merge.source_rel)?;
-    let dst_rel = validate_relative_link(merge.dest_rel)?;
+    let src_rel = RelativeLink::declared(merge.source_rel);
+    let dst_rel = RelativeLink::declared(merge.dest_rel);
     let source_path = real_home.join(src_rel);
     if !source_path.is_file() {
         return Ok(());

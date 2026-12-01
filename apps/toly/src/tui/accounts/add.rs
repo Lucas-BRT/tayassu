@@ -3,7 +3,7 @@
 
 use crate::commands::add::NewAccount;
 use crossterm::event::KeyCode;
-use toly_core::{AccountId, DEFAULT_ACCOUNT_PRIORITY, ProviderKind};
+use toly_core::{AccountId, CoreError, DEFAULT_ACCOUNT_PRIORITY, ProviderKind, RelativeLink};
 use toly_providers::AdapterRegistry;
 
 /// Providers in the order the form offers them, the first one at the start.
@@ -135,11 +135,11 @@ impl Default for AddForm {
 }
 
 /// The paths typed into one field.
-fn paths(text: &str) -> Vec<String> {
+fn paths(text: &str) -> Result<Vec<RelativeLink>, CoreError> {
     text.split(PATH_SEPARATOR)
         .map(str::trim)
         .filter(|path| !path.is_empty())
-        .map(str::to_owned)
+        .map(str::parse)
         .collect()
 }
 
@@ -308,6 +308,21 @@ impl AddForm {
         }
         let custom = self.provider == ProviderKind::Custom;
         let binary = self.binary.trim();
+        // What was typed for another provider is left behind.
+        let share = if self.can_share() {
+            paths(&self.share)
+        } else {
+            Ok(Vec::new())
+        };
+        let login_paths = if custom {
+            paths(&self.login_paths)
+        } else {
+            Ok(Vec::new())
+        };
+        let (share, login_paths) = match share.and_then(|share| Ok((share, login_paths?))) {
+            Ok(typed) => typed,
+            Err(why) => return Filled::Refused(why.to_string()),
+        };
         Filled::Submitted(Addition {
             account: NewAccount {
                 provider: self.provider,
@@ -315,18 +330,9 @@ impl AddForm {
                 label: self.label.clone(),
                 priority,
                 binary: (!binary.is_empty()).then(|| binary.to_owned()),
-                // What was typed for another provider is left behind.
-                share: if self.can_share() {
-                    paths(&self.share)
-                } else {
-                    Vec::new()
-                },
+                share,
                 isolate_tools: self.isolate_tools,
-                login_paths: if custom {
-                    paths(&self.login_paths)
-                } else {
-                    Vec::new()
-                },
+                login_paths,
                 replace_login: self.old_login == OldLogin::Delete,
             },
             log_in: self.log_in,

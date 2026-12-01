@@ -6,9 +6,9 @@ use chrono::Utc;
 use clap::Args;
 use clap_complete::ArgValueCandidates;
 use std::io::Write;
-use toly_core::{AccountConfig, AccountId, DEFAULT_ACCOUNT_PRIORITY, ProviderKind};
+use toly_core::{AccountConfig, AccountId, DEFAULT_ACCOUNT_PRIORITY, ProviderKind, RelativeLink};
 use toly_mascot::Coat;
-use toly_providers::{AdapterRegistry, validate_relative_link};
+use toly_providers::AdapterRegistry;
 
 /// Register an account, prepare its isolated profile and log in.
 #[derive(Debug, Args)]
@@ -30,7 +30,7 @@ pub struct Add {
     /// Extra path, relative to your home, to link into the profile (repeatable). For `agy`,
     /// `opencode` and `custom`. Do not name a path where the CLI keeps its login.
     #[arg(long = "share", value_name = "PATH")]
-    share: Vec<String>,
+    share: Vec<RelativeLink>,
     /// Share only agent skills and settings with this account; everything but the provider
     /// login is shared by default. `claude`, `codex` and `copilot` keep your real home, so
     /// for them only `gh` is separated.
@@ -39,7 +39,7 @@ pub struct Add {
     /// Path, relative to your home, where a `custom` CLI keeps its login (repeatable). It
     /// stays private to the account and the rest of your home is shared.
     #[arg(long = "login-path", value_name = "PATH")]
-    login_path: Vec<String>,
+    login_path: Vec<RelativeLink>,
     /// Delete the login saved in a profile folder left from before under this name.
     /// Without it, adding such a name is refused.
     #[arg(long)]
@@ -82,9 +82,9 @@ pub(crate) struct NewAccount {
     pub(crate) label: String,
     pub(crate) priority: u8,
     pub(crate) binary: Option<String>,
-    pub(crate) share: Vec<String>,
+    pub(crate) share: Vec<RelativeLink>,
     pub(crate) isolate_tools: bool,
-    pub(crate) login_paths: Vec<String>,
+    pub(crate) login_paths: Vec<RelativeLink>,
     /// A login saved under this name may be deleted.
     pub(crate) replace_login: bool,
 }
@@ -125,10 +125,6 @@ pub(crate) fn register(
             }
         } else if !account.login_paths.is_empty() {
             bail!("--login-path only applies to custom accounts; {provider} logins are known");
-        }
-        for path in &account.login_paths {
-            validate_relative_link(path)
-                .with_context(|| format!("invalid --login-path '{path}'"))?;
         }
 
         let adapter = AdapterRegistry.adapter_for(provider);
