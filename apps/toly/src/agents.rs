@@ -4,7 +4,7 @@ use crate::app::App;
 use crate::decision::Selection;
 use crate::routing::RunRequest;
 use std::path::Path;
-use toly_core::{AccountId, AccountRouter, ProviderKind};
+use toly_core::{AccountId, AccountRouter, ChainName, ProviderKind};
 use toly_store::{ProjectConfig, RuntimeState};
 
 /// What `toly run` is asked for, without naming an account.
@@ -12,7 +12,7 @@ use toly_store::{ProjectConfig, RuntimeState};
 pub(crate) enum AgentTarget {
     Provider(ProviderKind),
     /// A fallback chain from `config.toml`.
-    Chain(String),
+    Chain(ChainName),
 }
 
 impl AgentTarget {
@@ -158,7 +158,7 @@ codex = "codex-b"
             config.upsert_account(account);
         }
         config.fallback_chains.insert(
-            "work".to_owned(),
+            "work".parse().expect("chain"),
             vec!["agy:default".parse().expect("target")],
         );
         App {

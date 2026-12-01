@@ -2,20 +2,7 @@
 
 use super::stepped;
 use crossterm::event::KeyCode;
-
-/// Longest name of a new chain.
-const MAX_NAME: usize = 32;
-/// What a name may have besides letters and digits.
-const NAME_PUNCTUATION: &str = "-_";
-
-/// Whether a new chain can be called `name`.
-pub(crate) fn is_chain_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= MAX_NAME
-        && name
-            .chars()
-            .all(|letter| letter.is_ascii_alphanumeric() || NAME_PUNCTUATION.contains(letter))
-}
+use toly_core::ChainName;
 
 /// What a key did to the editor.
 #[derive(Debug, PartialEq, Eq)]
@@ -26,7 +13,7 @@ pub(super) enum Edited {
     Discarded,
     /// The editor stays open until the chain is saved.
     Save {
-        name: String,
+        name: ChainName,
         targets: Vec<String>,
         new: bool,
     },
@@ -35,6 +22,7 @@ pub(super) enum Edited {
 /// The open chain.
 #[derive(Debug, Clone)]
 pub(super) struct ChainEditor {
+    /// The name as typed; a [`ChainName`] once it is accepted.
     pub(super) name: String,
     pub(super) new: bool,
     /// The name of a new chain is still being typed.
@@ -46,7 +34,7 @@ pub(super) struct ChainEditor {
     /// Every target that could be added.
     known: Vec<String>,
     /// Names a new chain cannot take.
-    taken: Vec<String>,
+    taken: Vec<ChainName>,
 }
 
 impl ChainEditor {
@@ -65,7 +53,7 @@ impl ChainEditor {
     }
 
     /// The editor of a new chain, whose name comes first.
-    pub(super) fn create(known: Vec<String>, taken: Vec<String>) -> Self {
+    pub(super) fn create(known: Vec<String>, taken: Vec<ChainName>) -> Self {
         Self {
             new: true,
             naming: true,
@@ -128,12 +116,12 @@ impl ChainEditor {
             }
             KeyCode::Char(letter) => self.name.push(letter),
             KeyCode::Enter => {
-                if !is_chain_name(&self.name) {
+                let Ok(name) = ChainName::for_new_chain(&self.name) else {
                     return Edited::Refused(
                         "A name has up to 32 letters, digits, hyphens or underscores.",
                     );
-                }
-                if self.taken.contains(&self.name) {
+                };
+                if self.taken.contains(&name) {
                     return Edited::Refused("A chain already has that name.");
                 }
                 self.naming = false;
@@ -166,8 +154,11 @@ impl ChainEditor {
         if self.targets.is_empty() {
             return Edited::Refused("A chain needs a target. Add one, or press esc to discard.");
         }
+        let Ok(name) = self.name.parse() else {
+            return Edited::Refused("That cannot be the name of a chain.");
+        };
         Edited::Save {
-            name: self.name.clone(),
+            name,
             targets: self.targets.clone(),
             new: self.new,
         }

@@ -24,7 +24,7 @@ use std::io::{self, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use toly_core::{
-    AccountConfig, AccountId, AccountRouter, FallbackTarget, ModelBucket, ProviderKind,
+    AccountConfig, AccountId, AccountRouter, ChainName, FallbackTarget, ModelBucket, ProviderKind,
     StatusLookup,
 };
 use toly_providers::AdapterRegistry;
@@ -239,7 +239,7 @@ impl tui::Host for DashHost<'_> {
         Ok(())
     }
 
-    fn describe_project(&self) -> (String, String, Vec<String>) {
+    fn describe_project(&self) -> (String, String, Vec<ChainName>) {
         (
             project_line(self.app, &self.cwd, self.project.as_ref()),
             default_policy(self.app, self.project.as_ref()),
@@ -356,7 +356,7 @@ fn routing_view(
     view.chains = builtin_chains::chain_names(&app.config)
         .into_iter()
         .map(|name| {
-            let built_in = BuiltinChain::named(&app.config, &name);
+            let built_in = BuiltinChain::named(&app.config, name.as_str());
             let targets = built_in.map_or_else(
                 || {
                     app.config
@@ -407,7 +407,7 @@ fn known_targets(accounts: &[AccountConfig], state: &RuntimeState) -> Vec<Fallba
 }
 
 /// Writes a chain of the user to the configuration as it is now.
-fn save_chain(app: &mut App, name: String, targets: &[String], new: bool) -> Result<()> {
+fn save_chain(app: &mut App, name: ChainName, targets: &[String], new: bool) -> Result<()> {
     let targets = targets
         .iter()
         .map(|target| target.parse())
@@ -417,9 +417,7 @@ fn save_chain(app: &mut App, name: String, targets: &[String], new: bool) -> Res
     }
     app.with_current_config(|locked| {
         if new {
-            if !tui::is_chain_name(&name) {
-                bail!("'{name}' cannot be the name of a chain");
-            }
+            ChainName::for_new_chain(name.as_str())?;
             if builtin_chains::chain_names(&locked.config).contains(&name) {
                 bail!("a chain called '{name}' already exists");
             }
@@ -431,7 +429,7 @@ fn save_chain(app: &mut App, name: String, targets: &[String], new: bool) -> Res
     })
 }
 
-fn delete_chain(app: &mut App, name: &str) -> Result<()> {
+fn delete_chain(app: &mut App, name: &ChainName) -> Result<()> {
     app.with_current_config(|locked| {
         if locked.config.fallback_chains.remove(name).is_none() {
             bail!("the chain '{name}' is no longer configured");

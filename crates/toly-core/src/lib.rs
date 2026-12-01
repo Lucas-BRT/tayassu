@@ -1,6 +1,7 @@
 //! Core domain model, quota/cooldown state, and account routing for `toly`.
 
 pub mod account;
+mod chain_name;
 pub mod error;
 mod model_name;
 pub mod quota;
@@ -12,6 +13,7 @@ pub use account::{
     AccountConfig, AccountId, DEFAULT_ACCOUNT_PRIORITY, DEFAULT_MODEL_BUCKET, MAX_ACCOUNT_ID_LEN,
     MAX_MODEL_BUCKET_LEN, ModelBucket, ProviderKind, Sharing,
 };
+pub use chain_name::ChainName;
 pub use error::CoreError;
 pub use model_name::ModelName;
 pub use quota::{

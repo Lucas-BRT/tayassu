@@ -4,8 +4,8 @@
 
 use chrono::{DateTime, Utc};
 use toly_core::{
-    AccountConfig, AccountRouter, AccountStatus, FallbackTarget, ModelBucket, ProviderKind,
-    RemainingPercent, StatusLookup,
+    AccountConfig, AccountRouter, AccountStatus, ChainName, FallbackTarget, ModelBucket,
+    ProviderKind, RemainingPercent, StatusLookup,
 };
 use toly_store::AppConfig;
 
@@ -35,6 +35,11 @@ impl BuiltinChain {
             Self::Priority => "all-priority",
             Self::Quota => "all-quota",
         }
+    }
+
+    /// The name as chains are named.
+    pub(crate) fn chain_name(self) -> ChainName {
+        self.name().parse().expect("a valid chain name")
     }
 
     /// The built-in chain `name` stands for in `config`, if no configured chain has it.
@@ -110,7 +115,7 @@ fn most_left(
 }
 
 /// The names a run can be given: the configured chains, then the built-in ones.
-pub(crate) fn chain_names(config: &AppConfig) -> Vec<String> {
+pub(crate) fn chain_names(config: &AppConfig) -> Vec<ChainName> {
     config
         .fallback_chains
         .keys()
@@ -119,7 +124,7 @@ pub(crate) fn chain_names(config: &AppConfig) -> Vec<String> {
             BuiltinChain::ALL
                 .into_iter()
                 .filter(|chain| BuiltinChain::named(config, chain.name()).is_some())
-                .map(|chain| chain.name().to_owned()),
+                .map(BuiltinChain::chain_name),
         )
         .collect()
 }
@@ -215,16 +220,20 @@ mod tests {
         );
     }
 
+    fn listed(config: &AppConfig) -> Vec<String> {
+        chain_names(config).into_iter().map(String::from).collect()
+    }
+
     #[test]
     fn a_configured_chain_replaces_the_built_in_one_of_its_name() {
         let mut config = AppConfig::default();
-        assert_eq!(chain_names(&config), ["all-priority", "all-quota"]);
+        assert_eq!(listed(&config), ["all-priority", "all-quota"]);
 
         config
             .fallback_chains
-            .insert("all-quota".to_owned(), Vec::new());
+            .insert("all-quota".parse().expect("chain"), Vec::new());
 
-        assert_eq!(chain_names(&config), ["all-quota", "all-priority"]);
+        assert_eq!(listed(&config), ["all-quota", "all-priority"]);
         assert_eq!(BuiltinChain::named(&config, "all-quota"), None);
         assert_eq!(BuiltinChain::named(&config, "other"), None);
     }

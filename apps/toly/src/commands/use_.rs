@@ -7,7 +7,7 @@ use clap_complete::ArgValueCandidates;
 use std::env;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use toly_core::{AccountId, SelectionPolicy};
+use toly_core::{AccountId, ChainName, SelectionPolicy};
 use toly_store::{AppConfig, PROJECT_CONFIG_FILE_NAME, ProjectConfig};
 
 /// Pin routing for this project (`.toly.toml`) or globally with `--global`.
@@ -18,7 +18,7 @@ pub struct Use {
     account: Option<AccountId>,
     /// Default fallback chain for the current project.
     #[arg(long, add = ArgValueCandidates::new(chain_candidates))]
-    chain: Option<String>,
+    chain: Option<ChainName>,
     /// Default selection policy.
     #[arg(long)]
     policy: Option<SelectionPolicy>,
@@ -71,8 +71,8 @@ impl Execute for Use {
 }
 
 /// Fails unless a run could be given the chain `name`.
-pub(crate) fn ensure_known_chain(config: &AppConfig, name: &str) -> Result<()> {
-    if !chain_names(config).iter().any(|known| known == name) {
+pub(crate) fn ensure_known_chain(config: &AppConfig, name: &ChainName) -> Result<()> {
+    if !chain_names(config).contains(name) {
         bail!("fallback chain '{name}' not found in config.toml");
     }
     Ok(())

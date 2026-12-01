@@ -340,8 +340,8 @@ fn described(view: &RoutingView, setting: Setting) -> (String, String) {
         Setting::ProjectChain => (
             "chain".to_owned(),
             view.project_chain
-                .clone()
-                .unwrap_or_else(|| "none".to_owned()),
+                .as_ref()
+                .map_or_else(|| "none".to_owned(), ToString::to_string),
         ),
         Setting::Preferred(at) => {
             view.preferences

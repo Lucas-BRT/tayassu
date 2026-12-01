@@ -19,8 +19,8 @@ use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process;
 use toly_core::{
-    AccountConfig, AccountId, AccountRouter, AccountStatus, CooldownEntry, FallbackTarget,
-    ModelBucket, ProviderKind, SelectionPolicy,
+    AccountConfig, AccountId, AccountRouter, AccountStatus, ChainName, CooldownEntry,
+    FallbackTarget, ModelBucket, ProviderKind, SelectionPolicy,
 };
 use toly_providers::process::{account_executable, prepare_profile};
 use toly_providers::{AdapterRegistry, LaunchRules, resumes_conversation};
@@ -73,7 +73,7 @@ fn toly_executable() -> Result<PathBuf> {
 pub(super) struct RunRequest {
     pub(super) account: Option<AccountId>,
     pub(super) provider: Option<ProviderKind>,
-    pub(super) chain: Option<String>,
+    pub(super) chain: Option<ChainName>,
     pub(super) model: Option<ModelBucket>,
     pub(super) policy: Option<SelectionPolicy>,
     pub(super) dry_run: bool,
@@ -327,7 +327,7 @@ impl App {
             return Ok(None);
         }
         let builtin = Self::chain_name(req, project_cfg)
-            .and_then(|name| BuiltinChain::named(&self.config, name));
+            .and_then(|name| BuiltinChain::named(&self.config, name.as_str()));
         // The order of a built-in chain moves with the quota, so the arguments are
         // taken as written for the provider with the best priority.
         if builtin.is_some() {
@@ -710,7 +710,7 @@ impl App {
         let router = AccountRouter::new(policy).require_quota(req.require_quota);
         let selection = self.planned_target(req, project_cfg, cwd, router, state)?;
         let chain = (selection.reason == SelectionReason::Chain)
-            .then(|| Self::chain_name(req, project_cfg).map(str::to_owned))
+            .then(|| Self::chain_name(req, project_cfg).cloned())
             .flatten();
         let project_preference = project_cfg
             .and_then(|cfg| cfg.preferred_account_for(selection.account.provider))
@@ -864,11 +864,11 @@ impl App {
     fn chain_name<'a>(
         req: &'a RunRequest,
         project_cfg: Option<&'a ProjectConfig>,
-    ) -> Option<&'a str> {
-        req.chain.as_deref().or_else(|| {
+    ) -> Option<&'a ChainName> {
+        req.chain.as_ref().or_else(|| {
             req.provider
                 .is_none()
-                .then(|| project_cfg.and_then(|cfg| cfg.fallback_chain.as_deref()))
+                .then(|| project_cfg.and_then(|cfg| cfg.fallback_chain.as_ref()))
                 .flatten()
         })
     }
@@ -890,7 +890,7 @@ impl App {
             return Ok(vec![FallbackTarget::new(account.provider, bucket)]);
         }
         if let Some(name) = Self::chain_name(req, project_cfg) {
-            if let Some(chain) = BuiltinChain::named(&self.config, name) {
+            if let Some(chain) = BuiltinChain::named(&self.config, name.as_str()) {
                 let router = AccountRouter::new(self.effective_policy(req, project_cfg))
                     .require_quota(req.require_quota);
                 return Ok(chain.targets(
@@ -1224,7 +1224,7 @@ mod tests {
         host.app
             .config
             .fallback_chains
-            .insert("both".to_owned(), targets.to_vec());
+            .insert("both".parse().expect("chain"), targets.to_vec());
         host.app
             .config
             .save_atomic(&host.app.paths.config_file)
@@ -1235,7 +1235,7 @@ mod tests {
     fn over_both(args: &[&str]) -> RunRequest {
         RunRequest {
             provider: None,
-            chain: Some("both".to_owned()),
+            chain: Some("both".parse().expect("chain")),
             args: args.iter().map(|arg| (*arg).to_owned()).collect(),
             ..automatic()
         }
@@ -1415,7 +1415,7 @@ mod tests {
         let mut request = over_both(&["exec", "fix it"]);
 
         // By priority the Codex account comes first and gets the arguments as written.
-        request.chain = Some("all-priority".to_owned());
+        request.chain = Some("all-priority".parse().expect("chain"));
         let mut seen = Recorder::default();
         assert_eq!(host.follow(&request, &mut seen), AgentExit::SUCCESS);
         assert_eq!(
@@ -1424,7 +1424,7 @@ mod tests {
         );
 
         // By quota the Claude one comes first, and still reads them as Codex arguments.
-        request.chain = Some("all-quota".to_owned());
+        request.chain = Some("all-quota".parse().expect("chain"));
         let mut seen = Recorder::default();
         assert_eq!(host.follow(&request, &mut seen), AgentExit::SUCCESS);
         assert_eq!(seen.events, ["launch spare"]);

@@ -256,7 +256,7 @@ pub(in crate::tui) fn dry_run_rows(plan: &RunPlan, measures_again: bool) -> Vec<
         ));
     }
     if let Some(chain) = &decision.chain {
-        facts.push(("CHAIN", chain.clone()));
+        facts.push(("CHAIN", chain.to_string()));
     }
     if let Some(preferred) = &decision.project_preference {
         facts.push(("PROJECT", format!("prefers {preferred}")));

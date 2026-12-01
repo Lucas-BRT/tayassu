@@ -350,7 +350,7 @@ pub fn chain_candidates() -> Vec<CompletionCandidate> {
     load_completion_config().map_or_else(Vec::new, |config| {
         chain_names(&config)
             .into_iter()
-            .map(CompletionCandidate::new)
+            .map(|name| CompletionCandidate::new(String::from(name)))
             .collect()
     })
 }

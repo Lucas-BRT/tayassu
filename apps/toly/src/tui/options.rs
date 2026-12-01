@@ -11,7 +11,7 @@ use crossterm::event::{KeyCode, KeyModifiers};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use toly_core::{
-    AccountConfig, AccountId, AccountStatus, ModelBucket, ProviderKind, SelectionPolicy,
+    AccountConfig, AccountId, AccountStatus, ChainName, ModelBucket, ProviderKind, SelectionPolicy,
 };
 
 /// The policies a run may ask for, besides leaving the choice to the configuration.
@@ -27,7 +27,7 @@ pub(super) struct OptionsData<'a> {
     pub(super) accounts: &'a [AccountConfig],
     pub(super) statuses: &'a [AccountStatus],
     /// The fallback chains of the configuration, by name.
-    pub(super) chains: &'a [String],
+    pub(super) chains: &'a [ChainName],
 }
 
 impl OptionsData<'_> {
@@ -92,7 +92,7 @@ pub(super) enum Target {
     Automatic,
     Account(AccountId),
     /// A fallback chain, which names its own agents and models.
-    Chain(String),
+    Chain(ChainName),
 }
 
 /// A line or button that can have the focus, in the order the keys visit them.
@@ -397,7 +397,7 @@ pub(super) fn shell_command(request: &RunRequest) -> String {
             "--account",
             request.account.as_ref().map(ToString::to_string),
         ),
-        ("--chain", request.chain.clone()),
+        ("--chain", request.chain.as_ref().map(ToString::to_string)),
         ("--model", request.model.as_ref().map(ToString::to_string)),
         ("--policy", request.policy.map(|p| p.as_str().to_owned())),
     ];

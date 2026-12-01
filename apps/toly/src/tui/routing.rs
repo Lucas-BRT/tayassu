@@ -7,9 +7,8 @@ mod tests;
 mod view;
 
 use crossterm::event::{KeyCode, KeyModifiers};
-use toly_core::{AccountId, ProviderKind, SelectionPolicy};
+use toly_core::{AccountId, ChainName, ProviderKind, SelectionPolicy};
 
-pub(crate) use editor::is_chain_name;
 pub(super) use view::RoutingFrame;
 
 /// The policies, in the order the screen offers them.
@@ -31,7 +30,7 @@ pub(crate) struct Preference {
 /// A chain a run can be given.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ChainSummary {
-    pub(crate) name: String,
+    pub(crate) name: ChainName,
     /// toly has it without configuration; its order is the one of now.
     pub(crate) built_in: bool,
     pub(crate) targets: Vec<String>,
@@ -46,7 +45,7 @@ pub(crate) struct RoutingView {
     pub(crate) file: String,
     pub(crate) file_exists: bool,
     pub(crate) project_policy: Option<SelectionPolicy>,
-    pub(crate) project_chain: Option<String>,
+    pub(crate) project_chain: Option<ChainName>,
     pub(crate) preferences: Vec<Preference>,
     pub(crate) global_policy: SelectionPolicy,
     pub(crate) chains: Vec<ChainSummary>,
@@ -58,16 +57,16 @@ pub(crate) struct RoutingView {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RoutingChange {
     ProjectPolicy(Option<SelectionPolicy>),
-    ProjectChain(Option<String>),
+    ProjectChain(Option<ChainName>),
     Preferred(ProviderKind, Option<AccountId>),
     GlobalPolicy(SelectionPolicy),
     /// Writes a chain of the user; `new` refuses to replace one.
     SaveChain {
-        name: String,
+        name: ChainName,
         targets: Vec<String>,
         new: bool,
     },
-    DeleteChain(String),
+    DeleteChain(ChainName),
 }
 
 /// A line of the settings tab.
@@ -122,7 +121,7 @@ impl RoutingView {
                 );
                 for chain in &self.chains {
                     offer(
-                        chain.name.clone(),
+                        chain.name.to_string(),
                         RoutingChange::ProjectChain(Some(chain.name.clone())),
                         self.project_chain.as_ref() == Some(&chain.name),
                     );
@@ -198,7 +197,7 @@ pub(super) struct RoutingState {
     chooser: Option<Chooser>,
     editor: Option<editor::ChainEditor>,
     /// The chain asked to be deleted, and whether the cursor is on deleting it.
-    deletion: Option<(String, bool)>,
+    deletion: Option<(ChainName, bool)>,
     help: bool,
     notice: Option<String>,
 }
@@ -234,11 +233,11 @@ impl RoutingState {
     }
 
     /// Selects the chain called `name`, if it is listed.
-    pub(super) fn select_chain(&mut self, name: &str) {
+    pub(super) fn select_chain(&mut self, name: &ChainName) {
         let listed = self
             .view
             .as_ref()
-            .and_then(|view| view.chains.iter().position(|chain| chain.name == name));
+            .and_then(|view| view.chains.iter().position(|chain| chain.name == *name));
         self.chain = listed.unwrap_or(self.chain);
     }
 
@@ -326,7 +325,7 @@ impl RoutingState {
             (KeyCode::Enter, Some(chain)) => {
                 self.notice = None;
                 self.editor = Some(editor::ChainEditor::of(
-                    chain.name.clone(),
+                    chain.name.to_string(),
                     chain.targets.clone(),
                     known,
                 ));

@@ -6,7 +6,8 @@ use std::fmt;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use toly_core::{
-    AccountConfig, AccountId, FallbackTarget, ModelBucket, SelectionPolicy, Unavailability,
+    AccountConfig, AccountId, ChainName, FallbackTarget, ModelBucket, SelectionPolicy,
+    Unavailability,
 };
 
 /// Why the selected account was chosen.
@@ -103,7 +104,7 @@ pub(crate) struct RoutingDecision {
     pub(crate) selection: Selection,
     pub(crate) policy: SelectionPolicy,
     /// The fallback chain used, when it is what made the choice.
-    pub(crate) chain: Option<String>,
+    pub(crate) chain: Option<ChainName>,
     /// The project's preferred account for the selected provider, chosen or not.
     pub(crate) project_preference: Option<AccountId>,
     /// Every other configured account, in configuration order, once per matching target.

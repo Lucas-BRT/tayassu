@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 use toly_core::{
-    AccountConfig, AccountId, FallbackTarget, ModelName, ProviderKind, SelectionPolicy,
+    AccountConfig, AccountId, ChainName, FallbackTarget, ModelName, ProviderKind, SelectionPolicy,
 };
 
 /// Sibling lock filename for configuration read-modify-write operations.
@@ -173,7 +173,7 @@ pub struct AppConfig {
     pub statusline_bridge: bool,
     /// Named cross-provider fallback chains (e.g. `claude = ["agy:claude", "claude:default"]`).
     #[serde(default)]
-    pub fallback_chains: BTreeMap<String, Vec<FallbackTarget>>,
+    pub fallback_chains: BTreeMap<ChainName, Vec<FallbackTarget>>,
     /// The names one model has in each CLI, one model per entry, used to carry a model
     /// over when a run moves to another provider.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

@@ -12,7 +12,10 @@ are not kept.
 **Unreleased:** values are checked as the file is read. If one breaks its rule,
 toly does not start, and the error names the field, the value and the reason.
 For example, `shared_home_links` and `login_paths` take paths relative to your
-home, without `..`, a leading `./` or a leading `/`.
+home, without `..`, a leading `./` or a leading `/`. A chain name cannot be
+empty, start with `-`, start or end with a space, or have control characters;
+the same applies to `fallback_chain` in `.toly.toml`. A chain created in the
+dashboard keeps to up to 32 letters, digits, hyphens or underscores.
 
 ```toml
 default_policy = "most-quota"

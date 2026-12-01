@@ -9,7 +9,7 @@ fn id(name: &str) -> AccountId {
 
 fn view() -> RoutingView {
     let chain = |name: &str, built_in, targets: &[&str]| ChainSummary {
-        name: name.to_owned(),
+        name: name.parse().expect("chain"),
         built_in,
         targets: targets.iter().map(|target| (*target).to_owned()).collect(),
     };
@@ -18,7 +18,7 @@ fn view() -> RoutingView {
         file: "~/Projects/demo/.toly.toml".to_owned(),
         file_exists: true,
         project_policy: None,
-        project_chain: Some("coding".to_owned()),
+        project_chain: Some("coding".parse().expect("chain")),
         preferences: vec![Preference {
             provider: ProviderKind::Claude,
             current: Some(id("work")),
@@ -181,7 +181,7 @@ fn more_chains_than_fit_scroll_with_the_selection() {
     let mut many = view();
     many.chains = (0..30)
         .map(|number| ChainSummary {
-            name: format!("chain-{number:02}"),
+            name: format!("chain-{number:02}").parse().expect("chain"),
             built_in: false,
             targets: vec!["codex".to_owned()],
         })
@@ -248,7 +248,7 @@ fn type_all(state: &mut RoutingState, codes: &[KeyCode]) -> RoutingEffect {
 
 fn saved_chain(name: &str, targets: &[&str], new: bool) -> RoutingEffect {
     RoutingEffect::Save(RoutingChange::SaveChain {
-        name: name.to_owned(),
+        name: name.parse().expect("chain"),
         targets: targets.iter().map(|target| (*target).to_owned()).collect(),
         new,
     })
@@ -284,7 +284,7 @@ fn targets_are_moved_removed_and_added_after_the_selected_one() {
         saved_chain("coding", &["codex", "claude:opus"], false)
     );
     state.saved(&RoutingChange::SaveChain {
-        name: "coding".to_owned(),
+        name: "coding".parse().expect("chain"),
         targets: Vec::new(),
         new: false,
     });
@@ -360,7 +360,7 @@ fn deleting_a_chain_starts_on_cancel_and_warns_when_the_project_uses_it() {
             &mut state,
             &[KeyCode::Char('d'), KeyCode::Down, KeyCode::Enter]
         ),
-        RoutingEffect::Save(RoutingChange::DeleteChain("coding".to_owned()))
+        RoutingEffect::Save(RoutingChange::DeleteChain("coding".parse().expect("chain")))
     );
 }
 

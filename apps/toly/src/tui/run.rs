@@ -45,7 +45,7 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant, SystemTime};
-use toly_core::{AccountConfig, AccountId, AccountStatus, ProviderKind, StatusLookup};
+use toly_core::{AccountConfig, AccountId, AccountStatus, ChainName, ProviderKind, StatusLookup};
 use toly_mascot::{Appearance, Mascot, Motion};
 use toly_store::RuntimeState;
 use toly_store::{AnimationSetting, AppConfig, MascotSetting, RefreshSettings, SetupProgress};
@@ -170,7 +170,7 @@ pub(crate) trait Host {
 
     /// What [`Surroundings`] holds that follows the routing settings: the project
     /// line, the default policy and the names of the chains.
-    fn describe_project(&self) -> (String, String, Vec<String>);
+    fn describe_project(&self) -> (String, String, Vec<ChainName>);
 
     /// The global preferences as they are on disk now.
     ///
@@ -258,7 +258,7 @@ pub(crate) struct Surroundings<'a> {
     /// The policy a run uses when it names none, and where it comes from.
     pub(crate) default_policy: String,
     /// The names of the fallback chains.
-    pub(crate) chains: Vec<String>,
+    pub(crate) chains: Vec<ChainName>,
     /// A newer release known from the last update check.
     pub(crate) update: Option<String>,
 }
@@ -1501,7 +1501,7 @@ mod tests {
         fn set_routing(&mut self, _: RoutingChange) -> Result<()> {
             unimplemented!()
         }
-        fn describe_project(&self) -> (String, String, Vec<String>) {
+        fn describe_project(&self) -> (String, String, Vec<ChainName>) {
             unimplemented!()
         }
         fn preferences(&mut self) -> Result<Preferences> {
