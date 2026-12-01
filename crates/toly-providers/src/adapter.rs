@@ -4,7 +4,6 @@ mod agy;
 mod claude;
 mod codex;
 mod copilot;
-mod custom;
 mod opencode;
 mod rate_limit;
 mod spec;
@@ -13,7 +12,6 @@ pub use agy::AgyAdapter;
 pub use claude::{CLAUDE_CONFIG_DIR_ENV, ClaudeAdapter};
 pub use codex::{CODEX_HOME_ENV, CodexAdapter};
 pub use copilot::{COPILOT_HOME_ENV, CopilotAdapter};
-pub use custom::CustomAdapter;
 pub use opencode::OpencodeAdapter;
 pub use spec::{AllowlistSpec, HostMigrationSpec, ProviderSpec};
 
@@ -215,7 +213,6 @@ impl AdapterRegistry {
             ProviderKind::Codex => Box::new(CodexAdapter),
             ProviderKind::Copilot => Box::new(CopilotAdapter),
             ProviderKind::Opencode => Box::new(OpencodeAdapter),
-            ProviderKind::Custom => Box::new(CustomAdapter),
         }
     }
 }

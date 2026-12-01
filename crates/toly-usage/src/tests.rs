@@ -65,9 +65,7 @@ fn parse_agy(output: &str) -> Result<ProbeOutput, UsageError> {
         .with_ymd_and_hms(2026, 12, 1, 0, 0, 0)
         .single()
         .expect("time");
-    quota_source(ProviderKind::Agy)
-        .expect("quota source")
-        .parse_usage_output(&account, output, now)
+    quota_source(ProviderKind::Agy).parse_usage_output(&account, output, now)
 }
 
 fn agy_readings(output: &ProbeOutput) -> Vec<(&str, &str, u8)> {

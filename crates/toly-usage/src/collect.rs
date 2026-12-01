@@ -34,7 +34,7 @@ pub fn read_account(
 ) -> Result<ProbeOutput, UsageError> {
     let source = quota_source(account.provider);
     let mutex = source
-        .is_some_and(crate::QuotaSource::probes_one_at_a_time)
+        .probes_one_at_a_time()
         .then(|| copilot_probe_mutex(&account.id));
     let _lock = mutex.as_ref().map(|mutex| {
         mutex
@@ -45,11 +45,6 @@ pub fn read_account(
     let env_profile = prepare_profile(account, &paths.profiles_dir, &paths.home_dir, caller)?;
 
     let executable = account_executable(account, &paths.home_dir);
-    let Some(source) = source else {
-        return Err(UsageError::ProbeNotImplemented {
-            provider: account.provider,
-        });
-    };
     match source.structured_reading() {
         Some(StructuredReading::ModelCatalog) => {
             match opencode::probe(

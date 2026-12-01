@@ -12,13 +12,12 @@ use toly_core::{
 use toly_providers::AdapterRegistry;
 
 /// Providers in the order the form offers them, the first one at the start.
-const PROVIDERS: [ProviderKind; 6] = [
+const PROVIDERS: [ProviderKind; 5] = [
     ProviderKind::Claude,
     ProviderKind::Codex,
     ProviderKind::Copilot,
     ProviderKind::Agy,
     ProviderKind::Opencode,
-    ProviderKind::Custom,
 ];
 /// Separates the paths typed into one field.
 const PATH_SEPARATOR: char = ',';
@@ -30,8 +29,6 @@ const PRIORITY_DIGITS: usize = 3;
 pub(super) enum Row {
     Provider,
     Name,
-    /// Where a custom CLI keeps its login.
-    LoginPaths,
     Binary,
     /// What happens to a login saved under the name.
     SavedLogin,
@@ -49,7 +46,6 @@ impl Row {
         match self {
             Self::Provider => "provider",
             Self::Name => "name",
-            Self::LoginPaths => "logins",
             Self::Binary => "binary",
             Self::SavedLogin => "old login",
             Self::LogIn => "log in",
@@ -106,7 +102,6 @@ pub(super) enum OldLogin {
 pub(super) struct AddForm {
     pub(super) provider: ProviderKind,
     pub(super) name: String,
-    pub(super) login_paths: String,
     pub(super) binary: String,
     pub(super) log_in: bool,
     pub(super) old_login: OldLogin,
@@ -124,7 +119,6 @@ impl Default for AddForm {
         Self {
             provider: PROVIDERS[0],
             name: String::new(),
-            login_paths: String::new(),
             binary: String::new(),
             log_in: true,
             old_login: OldLogin::default(),
@@ -158,23 +152,15 @@ impl AddForm {
             .is_none()
     }
 
-    /// The lines the form has for its provider. A custom CLI needs its login paths and
-    /// usually its binary, so they are not folded away for it.
+    /// The lines the form has for its provider.
     pub(super) fn rows(&self) -> Vec<Row> {
-        let custom = self.provider == ProviderKind::Custom;
         let mut rows = vec![Row::Provider, Row::Name];
         if self.saved_login() {
             rows.push(Row::SavedLogin);
         }
-        if custom {
-            rows.extend([Row::LoginPaths, Row::Binary]);
-        }
         rows.extend([Row::LogIn, Row::Tools, Row::Advanced]);
         if self.advanced {
-            rows.extend([Row::Label, Row::Priority]);
-            if !custom {
-                rows.push(Row::Binary);
-            }
+            rows.extend([Row::Label, Row::Priority, Row::Binary]);
             if self.can_share() {
                 rows.push(Row::Share);
             }
@@ -215,7 +201,6 @@ impl AddForm {
     fn text_of(&mut self, row: Row) -> Option<&mut String> {
         match row {
             Row::Name => Some(&mut self.name),
-            Row::LoginPaths => Some(&mut self.login_paths),
             Row::Binary => Some(&mut self.binary),
             Row::Label => Some(&mut self.label),
             Row::Priority => Some(&mut self.priority),
@@ -276,7 +261,7 @@ impl AddForm {
         let row = self.selected_row();
         let chosen = !matches!(
             row,
-            Row::Name | Row::LoginPaths | Row::Binary | Row::Label | Row::Priority | Row::Share
+            Row::Name | Row::Binary | Row::Label | Row::Priority | Row::Share
         );
         match code {
             KeyCode::Esc => Filled::Cancelled,
@@ -314,7 +299,6 @@ impl AddForm {
         let Ok(label) = self.label.parse::<AccountLabel>() else {
             return Filled::Refused("A label cannot have control characters.".to_owned());
         };
-        let custom = self.provider == ProviderKind::Custom;
         let binary = self.binary.trim();
         // What was typed for another provider is left behind.
         let share = if self.can_share() {
@@ -322,12 +306,7 @@ impl AddForm {
         } else {
             Ok(Vec::new())
         };
-        let login_paths = if custom {
-            paths(&self.login_paths)
-        } else {
-            Ok(Vec::new())
-        };
-        let (share, login_paths) = match share.and_then(|share| Ok((share, login_paths?))) {
+        let share = match share {
             Ok(typed) => typed,
             Err(why) => return Filled::Refused(why.to_string()),
         };
@@ -340,7 +319,6 @@ impl AddForm {
                 binary: (!binary.is_empty()).then(|| binary.to_owned()),
                 share,
                 isolate_tools: self.isolate_tools,
-                login_paths,
                 replace_login: self.old_login == OldLogin::Delete,
             },
             log_in: self.log_in,

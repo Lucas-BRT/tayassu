@@ -475,56 +475,6 @@ fn add_records_the_connection_and_later_commands_keep_it() {
 
 #[cfg(unix)]
 #[test]
-fn new_custom_accounts_keep_logins_apart_from_each_other_and_the_host() {
-    let env = TestEnv::new();
-    let cli = env.write_mock_script("fakecli", HOME_LOGIN_CLI);
-    let host_token = env.dir.path().join("home/.fakecli/token");
-    fs::create_dir_all(host_token.parent().expect("parent")).expect("mkdir");
-    fs::write(&host_token, "host\n").expect("host login");
-    for id in ["a", "b"] {
-        let added = env.run_ok(&[
-            "add",
-            "custom",
-            id,
-            "--no-login",
-            "--binary",
-            &cli,
-            "--login-path",
-            ".fakecli",
-        ]);
-        assert!(added.contains("note: only the paths given"), "{added}");
-    }
-    assert!(env.run_ok(&["run", "a"]).contains("none"));
-
-    let login = env
-        .command()
-        .env("LOGIN_AS", "first")
-        .args(["login", "a"])
-        .output()
-        .expect("login");
-    assert!(login.status.success(), "{login:?}");
-
-    assert!(env.run_ok(&["run", "a"]).contains("first"));
-    assert!(env.run_ok(&["run", "b"]).contains("none"));
-    assert_eq!(fs::read_to_string(host_token).expect("host"), "host\n");
-}
-
-#[cfg(unix)]
-#[test]
-fn custom_accounts_require_the_login_path_unless_tooling_is_isolated() {
-    let env = TestEnv::new();
-    let missing = env.run_cli(&["add", "custom", "a", "--no-login"]);
-    assert!(!missing.status.success());
-    let error = String::from_utf8_lossy(&missing.stderr);
-    assert!(error.contains("need --login-path"), "{error}");
-    let known = env.run_cli(&["add", "claude", "c", "--no-login", "--login-path", ".x"]);
-    assert!(!known.status.success());
-    assert!(!env.run_ok(&["ls"]).contains("claude"));
-    env.run_ok(&["add", "custom", "b", "--no-login", "--isolate-tools"]);
-}
-
-#[cfg(unix)]
-#[test]
 fn share_flag_links_declared_paths_only_where_home_is_replaced() {
     let env = TestEnv::new();
     let cli = env.write_mock_script("fakecli", HOME_LOGIN_CLI);
@@ -533,7 +483,7 @@ fn share_flag_links_declared_paths_only_where_home_is_replaced() {
 
     env.run_ok(&[
         "add",
-        "custom",
+        "agy",
         "shared",
         "--isolate-tools",
         "--no-login",
@@ -567,7 +517,7 @@ fn new_accounts_persist_allowlist_sharing_and_old_entries_stay_unchanged() {
     fs::create_dir_all(&config_dir).expect("mkdir");
     fs::write(
         config_dir.join("config.toml"),
-        "[[accounts]]\nid = \"old\"\nprovider = \"custom\"\nlabel = \"Old\"\n",
+        "[[accounts]]\nid = \"old\"\nprovider = \"codex\"\nlabel = \"Old\"\n",
     )
     .expect("old config");
 

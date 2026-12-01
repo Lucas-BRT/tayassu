@@ -138,28 +138,16 @@ pub enum ProviderKind {
     Copilot,
     /// `OpenCode` CLI (`opencode`).
     Opencode,
-    /// User-defined CLI binary with explicit configuration.
-    Custom,
 }
 
 impl ProviderKind {
-    /// Built-in providers with fixed default binary names (excludes [`Self::Custom`]).
-    pub const BUILTIN: [Self; 5] = [
+    /// Every supported provider variant.
+    pub const ALL: [Self; 5] = [
         Self::Agy,
         Self::Claude,
         Self::Codex,
         Self::Copilot,
         Self::Opencode,
-    ];
-
-    /// Every supported provider variant, including [`Self::Custom`].
-    pub const ALL: [Self; 6] = [
-        Self::Agy,
-        Self::Claude,
-        Self::Codex,
-        Self::Copilot,
-        Self::Opencode,
-        Self::Custom,
     ];
 
     /// Default executable name for this provider.
@@ -171,7 +159,6 @@ impl ProviderKind {
             Self::Codex => "codex",
             Self::Copilot => "copilot",
             Self::Opencode => "opencode",
-            Self::Custom => "custom-agent",
         }
     }
 
@@ -184,7 +171,6 @@ impl ProviderKind {
             Self::Codex => "codex",
             Self::Copilot => "copilot",
             Self::Opencode => "opencode",
-            Self::Custom => "custom",
         }
     }
 }
@@ -199,7 +185,6 @@ impl FromStr for ProviderKind {
             "codex" => Ok(Self::Codex),
             "copilot" | "github-copilot" => Ok(Self::Copilot),
             "opencode" => Ok(Self::Opencode),
-            "custom" => Ok(Self::Custom),
             _ => Err(CoreError::UnknownProvider {
                 value: raw.to_owned(),
             }),
@@ -271,10 +256,6 @@ pub struct AccountConfig {
     /// home. Everything but the provider login is shared by default. Only applies to [`Sharing::Allowlist`] accounts.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub isolate_tools: bool,
-    /// Paths relative to `$HOME` where the tool keeps its login. They stay private to the
-    /// profile. A `custom` account needs them before the rest of the home is shared.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub login_paths: Vec<RelativeLink>,
     /// When the account was registered; `None` for accounts older than this record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connected_at: Option<DateTime<Utc>>,
@@ -304,7 +285,6 @@ impl AccountConfig {
             mirror_home: false,
             sharing: Sharing::Allowlist,
             isolate_tools: false,
-            login_paths: Vec::new(),
             connected_at: None,
             shade: None,
         }

@@ -100,16 +100,15 @@ pub trait QuotaSource {
     }
 }
 
-/// How accounts of `kind` are read, if there is a way.
+/// How accounts of `kind` are read.
 #[must_use]
-pub fn quota_source(kind: ProviderKind) -> Option<&'static dyn QuotaSource> {
+pub fn quota_source(kind: ProviderKind) -> &'static dyn QuotaSource {
     match kind {
-        ProviderKind::Agy => Some(&AgyUsage),
-        ProviderKind::Claude => Some(&ClaudeUsage),
-        ProviderKind::Codex => Some(&CodexUsage),
-        ProviderKind::Copilot => Some(&CopilotUsage),
-        ProviderKind::Opencode => Some(&OpencodeUsage),
-        ProviderKind::Custom => None,
+        ProviderKind::Agy => &AgyUsage,
+        ProviderKind::Claude => &ClaudeUsage,
+        ProviderKind::Codex => &CodexUsage,
+        ProviderKind::Copilot => &CopilotUsage,
+        ProviderKind::Opencode => &OpencodeUsage,
     }
 }
 
@@ -118,13 +117,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_provider_but_the_custom_one_has_a_quota_source() {
+    fn every_provider_has_a_quota_source() {
         for kind in ProviderKind::ALL {
             let source = quota_source(kind);
-            assert_eq!(source.is_some(), kind != ProviderKind::Custom, "{kind}");
-            let Some(source) = source else {
-                continue;
-            };
             let structured = match kind {
                 ProviderKind::Codex => {
                     Some(StructuredReading::QuotaServer(QuotaServer::CodexAppServer))

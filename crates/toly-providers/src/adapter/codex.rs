@@ -109,8 +109,8 @@ const CODEX_SPEC: ProviderSpec = ProviderSpec {
 pub struct CodexAdapter;
 
 impl Provider for CodexAdapter {
-    fn arg_dialect(&self) -> Option<&'static dyn ArgDialect> {
-        Some(&dialect::DIALECT)
+    fn arg_dialect(&self) -> &'static dyn ArgDialect {
+        &dialect::DIALECT
     }
 
     fn kind(&self) -> ProviderKind {

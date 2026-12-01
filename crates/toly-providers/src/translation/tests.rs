@@ -28,10 +28,6 @@ fn the_model_an_opencode_run_asks_for_is_read_without_its_variant() {
         let asked = model_asked_for(ProviderKind::Opencode, &words(args));
         assert_eq!(asked.as_ref().map(ModelBucket::as_str), model, "{args:?}");
     }
-    assert_eq!(
-        model_asked_for(ProviderKind::Custom, &words(&["-m", "x"])),
-        None
-    );
 }
 
 fn carried(from: ProviderKind, to: ProviderKind, args: &[&str]) -> Translation {
@@ -62,7 +58,6 @@ fn prompts(provider: ProviderKind) -> (Vec<&'static str>, Vec<&'static str>) {
         ProviderKind::Copilot => (vec!["--prompt=fix it"], vec!["--interactive=fix it"]),
         ProviderKind::Agy => (vec!["--print=fix it"], vec!["--prompt-interactive=fix it"]),
         ProviderKind::Opencode => (vec!["run", "fix it"], vec!["--prompt=fix it"]),
-        ProviderKind::Custom => unreachable!("custom has no dialect"),
     }
 }
 
@@ -86,7 +81,7 @@ fn the_same_provider_and_no_arguments_pass_as_they_are() {
     let odd = ["--anything", "at all", "-p"];
     let same = carried(ProviderKind::Codex, ProviderKind::Codex, &odd);
     assert_eq!((same.args, same.losses), (words(&odd), Vec::new()));
-    let none = carried(ProviderKind::Custom, ProviderKind::Claude, &[]);
+    let none = carried(ProviderKind::Agy, ProviderKind::Claude, &[]);
     assert_eq!(none, Translation::default());
 }
 
@@ -309,9 +304,6 @@ fn what_cannot_be_asked_for_is_said() {
     );
     let missing = carried(ProviderKind::Claude, ProviderKind::Codex, &["--model"]);
     assert_eq!(lost(&missing), [("--model", LossKind::Other)]);
-    let custom = carried(ProviderKind::Claude, ProviderKind::Custom, &["-p", "x"]);
-    assert_eq!(custom.args, Vec::<String>::new());
-    assert_eq!(lost(&custom), [("-p x", LossKind::Unknown)]);
 }
 
 #[test]
@@ -327,7 +319,6 @@ fn each_cli_says_in_its_own_words_that_it_resumes() {
         (ProviderKind::Agy, vec!["--conversation", "abc"]),
         (ProviderKind::Opencode, vec!["-s", "abc"]),
         (ProviderKind::Opencode, vec!["run", "-c", "more"]),
-        (ProviderKind::Custom, vec!["--resume"]),
     ] {
         assert!(resumes(provider, &args), "{provider} {args:?}");
     }
@@ -363,7 +354,6 @@ fn is_headless_detects_headless_invocations_per_dialect() {
         (ProviderKind::Codex, vec!["summarize"]),
         (ProviderKind::Claude, vec![]),
         (ProviderKind::Opencode, vec![]),
-        (ProviderKind::Custom, vec!["--headless"]),
     ] {
         assert!(!headless(provider, &args), "{provider} {args:?}");
     }

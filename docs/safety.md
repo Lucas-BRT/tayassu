@@ -59,7 +59,6 @@ links your whole home except:
 - other login locations: `~/.config/anthropic` and `~/.local/share/keyrings`,
   plus `~/.config/gcloud` for `agy` and `opencode`, and `~/.aws` and `~/.azure`
   for `opencode`;
-- for `custom`, the paths given with `--login-path`;
 - `~/.cache`, `~/.local/state`, `~/.config/toly` and toly's data.
 
 A file the profile already has is never replaced or moved by this sharing.
@@ -71,12 +70,6 @@ A file the profile already has is never replaced or moved by this sharing.
 | `copilot` | Skills, instructions, `copilot-instructions.md` and agents. From `mcp-config.json`, only `mcpServers`. |
 | `agy` | `~/.agents`, and under `~/.gemini`: `GEMINI.md`, `skills`, `antigravity-cli/skills` and `config/{mcp_config.json,hooks.json,plugins,skills}`. From the `settings.json` files, only MCP keys. |
 | `opencode` | `~/.agents`, `~/.claude/skills`, and under `~/.config/opencode`: `AGENTS.md`, `skills`, `plugins`, `commands`, `agent` and `agents`. From `opencode.json`, only `mcp`, `plugin` and `instructions`. |
-| `custom` | Nothing extra. |
-
-A `custom` account needs `add --login-path <PATH>`, repeated for each place where
-the CLI keeps its login, because toly cannot know it. **A wrong or missing
-path leaves that login shared with your home and with other accounts.** An entry
-in `config.toml` without `login_paths` does not get your home.
 
 - **Linked entries are your real files.** Writing or deleting through a link
   changes them, and every account that links an entry sees the change.

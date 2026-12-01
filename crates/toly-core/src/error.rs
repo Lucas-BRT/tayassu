@@ -14,9 +14,7 @@ pub enum CoreError {
     },
 
     /// Provider name is not recognized.
-    #[error(
-        "unknown provider '{value}'; expected one of: agy, claude, codex, copilot, opencode, custom"
-    )]
+    #[error("unknown provider '{value}'; expected one of: agy, claude, codex, copilot, opencode")]
     UnknownProvider {
         /// Raw rejected input.
         value: String,

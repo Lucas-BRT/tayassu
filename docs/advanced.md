@@ -462,46 +462,7 @@ cooldown instead of replacing it, so a later reading cannot lift yours.
 unless you pass `--model`; a `default` cooldown blocks every bucket of the
 account.
 
-## Custom providers
-
-```bash
-toly add custom my-agent --binary /opt/my-agent/bin/my-agent --no-login
-toly run custom my-agent
-```
-
-A custom account runs with its own `HOME`, but toly does not know where your
-tool keeps its login.
-
-A new custom account shares your home with the tool, except the
-places where it keeps its login. Name each of them, relative to your home, and
-log in once per account:
-
-```bash
-toly add custom my-agent --binary /opt/my-agent/bin/my-agent \
-  --login-path .config/my-agent/auth.json
-```
-
-**Check where your tool really stores its login.** Anything you do not name is
-[shared](safety.md#what-is-shared). If the tool replaces its login file in ways
-you cannot predict, name its whole directory. A login in the system keyring, at a
-fixed path outside `HOME` or in an environment variable is
-[not separated](safety.md#what-is-not-separated). To share almost nothing, use
-[`--isolate-tools`](safety.md#isolating-tooling) and declare what the tool needs
-with `--share`.
-
-> **Warning:** in tayassu 0.6.0 and 0.6.1, and in accounts created with them, your real
-> home is linked into the profile, so **custom accounts can share one login**.
-> See [older accounts](safety.md#older-accounts).
-
-toly also has no other knowledge of the tool:
-
-- `login` just starts the binary with no arguments;
-- it cannot be probed, so a probe records an `ERROR` state, and `--require-quota`
-  and `auto run` never select it;
-- rate-limit detection and failover work as described above;
-- `import` and `providers update` have nothing built in for it.
-
-`--binary` also works for built-in providers installed in unusual places.
+`--binary` works for providers installed in unusual places.
 
 ## OpenCode specifics
 

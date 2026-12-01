@@ -13,7 +13,7 @@ use toly_core::{AccountId, ChainName, ModelBucket, ProviderKind, SelectionPolicy
 /// How to pick the account: explicit id, fallback chain, or provider routing.
 #[derive(Debug, Args)]
 pub struct Target {
-    /// Provider (`agy`, `claude`, `codex`, `copilot`, `opencode`, `custom`) or account id.
+    /// Provider (`agy`, `claude`, `codex`, `copilot`, `opencode`) or account id.
     /// Optional when `--account` or `--chain` (or `.toly.toml` `fallback_chain`) is used.
     #[arg(
         value_name = "PROVIDER|ACCOUNT",

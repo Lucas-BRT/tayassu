@@ -82,7 +82,6 @@ fn field_value(form: &AddForm, row: Row, here: bool, width: usize) -> String {
                 _ => typed(&form.name, ""),
             }
         }
-        Row::LoginPaths => typed(&form.login_paths, "none"),
         Row::Binary => typed(&form.binary, "the provider's own"),
         Row::SavedLogin => match form.old_login {
             OldLogin::Keep => "keep it (choose another name)",
@@ -119,7 +118,6 @@ const fn hint(row: Row) -> Option<&'static str> {
         Row::Provider | Row::LogIn | Row::Tools => Some("space or arrows change it"),
         Row::Advanced => Some("space shows or hides these"),
         Row::SavedLogin => Some("adding under this name needs the old login deleted"),
-        Row::LoginPaths => Some("paths from your home where the login is kept, comma separated"),
         Row::Share => Some("paths from your home to link, comma separated, never a login"),
         Row::Priority => Some("a lower priority is preferred first"),
         Row::Name | Row::Binary | Row::Label => None,

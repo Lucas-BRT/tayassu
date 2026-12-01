@@ -13,8 +13,8 @@ mod translation;
 
 pub use adapter::{
     AdapterRegistry, AgyAdapter, AllowlistSpec, CLAUDE_CONFIG_DIR_ENV, CODEX_HOME_ENV,
-    COPILOT_HOME_ENV, ClaudeAdapter, CodexAdapter, CopilotAdapter, CustomAdapter,
-    HostMigrationSpec, OpencodeAdapter, ProviderAdapter, ProviderSpec,
+    COPILOT_HOME_ENV, ClaudeAdapter, CodexAdapter, CopilotAdapter, HostMigrationSpec,
+    OpencodeAdapter, ProviderAdapter, ProviderSpec,
 };
 pub use error::ProviderError;
 pub use isolation::{
