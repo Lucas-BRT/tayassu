@@ -229,11 +229,18 @@ Claude or a Gemini one. It is removed when all the windows of either family have
 quota left; a family that is used up stays blocked.
 
 **Unreleased:** toly keeps the model the agent's arguments asked for, and the one
-`--require-quota` adds, with the cooldown. For an OpenCode cooldown on `default`,
-a reading removes it when the integration serving that model reports quota and
-all its windows have some left. The cooldown stays until it ends when you named
-no model, when the model is not in the account's catalog, or when its integration
-reports no quota. A cooldown saved before this change has no model.
+`--require-quota` adds, with the cooldown. When an OpenCode run named none, toly
+finds the session of that run with `opencode session list` and reads the model of
+the message that failed with `opencode session export`. The export holds the
+conversation: toly takes only the model from it and saves and logs nothing else.
+The model stays unknown unless exactly one session of the directory changed
+during the run, for example when you use two at once.
+
+For an OpenCode cooldown on `default`, a reading removes it when the integration
+serving that model reports quota and all its windows have some left. The cooldown
+stays until it ends when the model is unknown or not in the account's catalog, or
+when its integration reports no quota. A cooldown saved before this change has no
+model.
 
 Limits worth knowing: detection reads only standard error, so a limit that a CLI
 shows only on standard output or inside its interactive screen is not seen; a CLI

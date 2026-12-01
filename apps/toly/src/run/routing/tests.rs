@@ -178,6 +178,44 @@ fn a_recorded_limit_keeps_the_model_the_agent_was_asked_for() {
     }
 }
 
+/// A fake `opencode` whose run hits a limit and whose one session, changed far in the
+/// future of the run, says which model failed.
+fn opencode_failing_on(model_id: &str) -> String {
+    let later = i64::MAX;
+    format!(
+        "case \"$1 $2\" in\n\
+         'session list') printf '[{{\"id\":\"ses_a\",\"directory\":\"%s\",\"updated\":{later}}}]' \"$PWD\";;\n\
+         'session export') echo '{{\"messages\":[{{\"finish\":\"error\",\"time\":{{\"created\":{later}}},\"model\":{{\"providerID\":\"openrouter\",\"id\":\"{model_id}\"}}}}]}}';;\n\
+         *) echo 'Error: Rate limit exceeded. Please try again later.' >&2; exit {AGENT_FAILURE_CODE};;\n\
+         esac"
+    )
+}
+
+#[test]
+fn a_limit_of_a_run_naming_no_model_takes_it_from_the_session_that_failed() {
+    let mut host = Host::new(&opencode_failing_on("~vendor/latest"));
+    host.app.config.accounts[0].provider = ProviderKind::Opencode;
+    host.app
+        .config
+        .save_atomic(&host.app.paths.config_file)
+        .expect("save config");
+    let mut request = automatic();
+    request.provider = Some(ProviderKind::Opencode);
+    request.args = vec!["run".to_owned(), "fix it".to_owned()];
+
+    let exit = host.follow(&request, &mut Recorder::default());
+
+    assert_ne!(exit, AgentExit::SUCCESS);
+    let state = RuntimeState::load(&host.app.paths.state_file).expect("load state");
+    let status = state.status_for(&account_id("work")).expect("status");
+    let ran: Vec<_> = status
+        .cooldowns
+        .iter()
+        .map(|entry| entry.ran_model.as_ref().map(ModelBucket::as_str))
+        .collect();
+    assert_eq!(ran, [Some("openrouter/~vendor/latest")]);
+}
+
 #[test]
 fn a_limit_message_of_an_agent_that_succeeded_changes_nothing() {
     let mut host = Host::with_accounts(

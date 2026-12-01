@@ -25,7 +25,7 @@ pub use isolation::{
 pub use migration::{
     DiscoveredAgent, HostDiscovery, MigrationFile, MigrationMode, MigrationSummary,
 };
-pub use provider::{AuthFlow, CredentialTransfer, HostToken, LaunchRules, Provider};
+pub use provider::{AuthFlow, CredentialTransfer, FailedRun, HostToken, LaunchRules, Provider};
 pub use translation::{
     ArgDialect, LaunchIntent, Loss, LossKind, Translation, model_asked_for, resumes_conversation,
     translate,

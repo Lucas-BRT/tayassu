@@ -22,7 +22,7 @@ use toly_core::{
     ProviderKind,
 };
 use toly_providers::process::{account_executable, prepare_profile};
-use toly_providers::{AdapterRegistry, LaunchRules, model_asked_for};
+use toly_providers::{AdapterRegistry, FailedRun, LaunchRules, model_asked_for};
 use toly_store::ProjectConfig;
 use tracing::{debug, info, warn};
 
@@ -314,6 +314,7 @@ impl App {
         }
         let ran_model = model_asked_for(provider, &arguments);
         let arguments = self.with_status_line(&account, &run.cwd, arguments);
+        let started_at = Utc::now();
         let outcome =
             spawn_capturing_stderr(&account, &executable, &env_profile, &self.paths, &arguments)?;
 
@@ -327,6 +328,16 @@ impl App {
         else {
             return Ok(Outcome::Ended(exit));
         };
+        // Arguments that name no model leave the choice to the CLI, which may record it.
+        let ran_model = ran_model.or_else(|| {
+            adapter.launch_rules()?.failed_model(&FailedRun {
+                executable: &executable,
+                profile: &env_profile,
+                directory: &run.cwd,
+                started_at,
+                caller: &Console,
+            })
+        });
         let cooldown = CooldownEntry {
             ran_model,
             ..cooldown

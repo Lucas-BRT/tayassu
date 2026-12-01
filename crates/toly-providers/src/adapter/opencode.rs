@@ -1,11 +1,12 @@
 //! `OpenCode`.
 
 mod dialect;
+mod session;
 
 use crate::adapter::spec::{AllowlistSpec, HostMigrationSpec, ProviderSpec};
 use crate::adapter::{ENV_GNOME_KEYRING_CONTROL, ProviderAdapter};
 use crate::isolation::{JsonKeyMerge, ProfileEnvironment};
-use crate::provider::{AuthFlow, CredentialTransfer, LaunchRules, Provider};
+use crate::provider::{AuthFlow, CredentialTransfer, FailedRun, LaunchRules, Provider};
 use crate::translation::ArgDialect;
 use std::path::Path;
 use toly_core::{AccountConfig, ModelBucket, ProviderKind};
@@ -194,6 +195,10 @@ impl LaunchRules for OpencodeAdapter {
 
     fn host_configuration_name(&self) -> Option<&'static str> {
         Some("OpenCode")
+    }
+
+    fn failed_model(&self, run: &FailedRun<'_>) -> Option<ModelBucket> {
+        session::failed_model(run)
     }
 }
 

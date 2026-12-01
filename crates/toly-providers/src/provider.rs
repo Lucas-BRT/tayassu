@@ -5,7 +5,10 @@
 //! refers to another. These traits describe behaviour; the application runs the processes.
 
 use crate::isolation::ProfileEnvironment;
+use crate::process::Caller;
 use crate::translation::ArgDialect;
+use chrono::{DateTime, Utc};
+use std::path::Path;
 use toly_core::{ModelBucket, ProviderKind};
 
 /// The part of a provider that all of them have.
@@ -67,8 +70,25 @@ pub trait AuthFlow {
     }
 }
 
+/// A run that ended in a detected limit, to ask the CLI about.
+pub struct FailedRun<'a> {
+    pub executable: &'a Path,
+    pub profile: &'a ProfileEnvironment,
+    /// Where the CLI ran.
+    pub directory: &'a Path,
+    /// Taken right before the CLI started.
+    pub started_at: DateTime<Utc>,
+    pub caller: &'a dyn Caller,
+}
+
 /// Departures from the plain launch.
 pub trait LaunchRules {
+    /// The model the failed `run` used, for a CLI that records it and whose arguments
+    /// need not name it.
+    fn failed_model(&self, _run: &FailedRun<'_>) -> Option<ModelBucket> {
+        None
+    }
+
     /// The model that makes the CLI draw on `bucket`, when the bucket calls for one.
     fn model_for_bucket(&self, _bucket: &ModelBucket) -> Option<String> {
         None
