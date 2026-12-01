@@ -42,6 +42,7 @@ cargo run --locked --release -p toly-mascot-preview
 - Toolchain is pinned in `rust-toolchain.toml` (`1.99.1`, `minimal` profile with `rustfmt` and `clippy`).
 - Workspace lints live in root `Cargo.toml` (`clippy::pedantic`, `unsafe_code = "forbid"`); every crate inherits `[lints] workspace = true`.
 - Behaviour lives on the domain type that owns it (methods, `FromStr`, `Display`, `From`/`TryFrom`), not loose free functions over primitives.
+- Use the newtype pattern for a domain value with a rule (format, range, unit) or one that could be swapped with another value of the same primitive type: a private field, checked where the value is created, with serde going through the same check (`AccountId`, `ModelName`, `RelativeLink`, `ChainName`, `RefreshInterval`). A broken value in `config.toml` or `.toly.toml` is refused when read; what toly writes itself, such as `state.json`, is mended instead (`Sessions`).
 - Never leave bare magic literals: declare documented `const` values in the file that uses them and build limit messages from those constants.
 - Use `thiserror` in library crates, `anyhow` with `.context(...)` in binaries, and `tracing` for logging. No `Box<dyn Error>` plumbing and no `println!` logging.
 - Always pass `--locked` to `cargo` commands in hooks and CI.
