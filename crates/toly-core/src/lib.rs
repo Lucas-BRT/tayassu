@@ -21,8 +21,8 @@ pub use model_name::ModelName;
 pub use quota::{
     AGY_PROBE_COOLDOWN_REASON_PREFIX, AccountHealth, AccountStatus, CooldownEntry,
     DEFAULT_FALLBACK_COOLDOWN_SECS, FRESH_WINDOW_MINUTES, KeyBudget, MAX_REMAINING_PERCENT,
-    MIN_REMAINING_PERCENT, ProbeFailure, ProbeFailureKind, QuotaWindow, RemainingPercent, Sessions,
-    StatusLookup, WindowPeriod, WindowState, format_countdown,
+    MIN_REMAINING_PERCENT, ProbeFailure, ProbeFailureKind, QuotaWindow, RESET_LABEL,
+    RemainingPercent, Sessions, StatusLookup, WindowPeriod, WindowState, format_countdown,
 };
 pub use relative_link::RelativeLink;
 pub use router::{AccountRouter, FallbackTarget, SelectionPolicy, Unavailability};

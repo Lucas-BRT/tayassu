@@ -234,7 +234,8 @@ fn cached_window_past_its_reset_is_shown_as_reset_and_routable() {
     env.run_ok(&["probe"]);
 
     let table = env.run_ok(&["ls"]);
-    assert!(table.contains("gemini:reset✓"), "{table}");
+    assert!(table.contains("gemini:reset"), "{table}");
+    assert!(table.is_ascii(), "{table}");
     assert!(table.contains("READY"));
     assert!(!table.contains("EXHAUSTED"));
 

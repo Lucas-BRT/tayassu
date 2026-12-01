@@ -106,7 +106,7 @@ toly ls --json
 | --- | --- |
 | `43%` | Measured less than 15 minutes ago. |
 | `~43%` | Older measurement. |
-| `reset✓` | The recorded reset time has passed, so the quota is presumed restored. |
+| `reset` | The recorded reset time has passed, so the quota is presumed restored. **Unreleased:** tayassu 0.6.1 followed it with a check mark. |
 | `unknown` | The table has no percentage to show. |
 | `(stale)` | The last probe failed; this is the previous value. |
 

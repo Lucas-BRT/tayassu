@@ -21,4 +21,4 @@ pub use health::AccountHealth;
 pub use percent::{MAX_REMAINING_PERCENT, MIN_REMAINING_PERCENT, RemainingPercent};
 pub use sessions::Sessions;
 pub use status::{AccountStatus, StatusLookup};
-pub use window::{FRESH_WINDOW_MINUTES, QuotaWindow, WindowPeriod, WindowState};
+pub use window::{FRESH_WINDOW_MINUTES, QuotaWindow, RESET_LABEL, WindowPeriod, WindowState};
