@@ -82,6 +82,39 @@ fn an_agy_limit_on_the_default_model_clears_when_one_family_has_quota() {
     ));
 }
 
+/// Hours of a hold that outlasts any limit of these tests.
+const LONG_HOLD_HOURS: i64 = 100;
+fn held(bucket: &str, hours: i64, reason: &str) -> CooldownEntry {
+    CooldownEntry {
+        bucket: bucket.parse().expect("bucket"),
+        resets_at: Utc::now() + TimeDelta::hours(hours),
+        reason: reason.to_owned(),
+    }
+}
+
+#[test]
+fn a_detected_limit_leaves_a_hold_set_by_hand() {
+    let mut status = AccountStatus::empty("work".parse().expect("id"));
+    status.set_cooldown(held("default", LONG_HOLD_HOURS, "keep for tomorrow"));
+    for hours in [1, TEST_COOLDOWN_HOURS] {
+        status.set_cooldown(held("default", hours, "detected-rate-limit:claude"));
+    }
+    assert_eq!(status.cooldowns.len(), 2, "one detected limit and the hold");
+
+    status.refresh_probe_windows(
+        vec![weekly("default", HIGH_QUOTA_PCT)],
+        Vec::new(),
+        Utc::now(),
+    );
+    let left: Vec<_> = status.cooldowns.iter().map(|entry| &entry.reason).collect();
+    assert_eq!(left, ["keep for tomorrow"]);
+
+    // A hold set by hand still replaces everything on its bucket.
+    status.set_cooldown(held("default", 1, "detected-rate-limit:claude"));
+    status.set_cooldown(held("default", 1, "manual"));
+    assert_eq!(status.cooldowns.len(), 1);
+}
+
 #[test]
 fn adopting_passive_cooldowns_ignores_probe_cooldowns_and_keeps_the_later_reset() {
     let now = Utc::now();

@@ -25,6 +25,11 @@ pub struct CooldownEntry {
 }
 
 impl CooldownEntry {
+    /// Whether this was read from what a CLI printed, so that a reading may undo it.
+    pub(in crate::quota) fn is_detected(&self) -> bool {
+        self.reason.starts_with(PASSIVE_COOLDOWN_REASON_PREFIX)
+    }
+
     /// Whether this is a limit `agy` printed while it ran on its default model.
     pub(in crate::quota) fn is_on_agy_default_model(&self) -> bool {
         self.bucket == ModelBucket::default_bucket()

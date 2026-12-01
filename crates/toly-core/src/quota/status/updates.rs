@@ -20,17 +20,21 @@ impl AccountStatus {
         self.last_probe_error = None;
     }
 
-    /// Replaces or inserts a cooldown entry for its model bucket.
+    /// Records a cooldown on its model bucket. It takes the place of those on that
+    /// bucket, except that a detected limit only takes the place of detected ones: a
+    /// reading may remove it, which must not lift a hold set by hand.
     pub fn set_cooldown(&mut self, entry: CooldownEntry) {
-        self.cooldowns
-            .retain(|existing| existing.bucket != entry.bucket);
+        let detected = entry.is_detected();
+        self.cooldowns.retain(|existing| {
+            existing.bucket != entry.bucket || (detected && !existing.is_detected())
+        });
         self.cooldowns.push(entry);
     }
 
     /// Copies from `other` the rate limits detected by agent runs, keeping the later reset.
     pub fn adopt_passive_cooldowns(&mut self, other: &Self) {
         for entry in &other.cooldowns {
-            let is_news = entry.reason.starts_with(PASSIVE_COOLDOWN_REASON_PREFIX)
+            let is_news = entry.is_detected()
                 && !self.cooldowns.iter().any(|known| {
                     known.bucket == entry.bucket && known.resets_at >= entry.resets_at
                 });

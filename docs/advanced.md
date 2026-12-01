@@ -441,6 +441,9 @@ toly cooldown set claude-work --minutes 90 --reason "keep for tomorrow"
 toly cooldown clear claude-work
 ```
 
+**Unreleased:** a limit toly detects on the same bucket is recorded next to your
+cooldown instead of replacing it, so a later reading cannot lift yours.
+
 `set` defaults to 300 minutes. `set` and `clear` act on the `default` bucket
 unless you pass `--model`; a `default` cooldown blocks every bucket of the
 account.
