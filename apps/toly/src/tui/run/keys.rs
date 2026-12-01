@@ -1,0 +1,305 @@
+//! What each key and each effect of a screen leads to.
+
+use crate::run::agents::AgentTarget;
+use crate::tui::accounts::AccountsEffect;
+use crate::tui::doctor::DoctorEffect;
+use crate::tui::home::{HomeEffect, OptionsStart};
+use crate::tui::launch::SummaryAction;
+use crate::tui::launch::view::SummaryFrame;
+use crate::tui::maintenance::MaintenanceEffect;
+use crate::tui::options::view::dry_run_rows;
+use crate::tui::options::{DryRunState, OptionsEffect, OptionsState};
+use crate::tui::routing::RoutingEffect;
+use crate::tui::run::Interface;
+use crate::tui::run::screen::{Ended, Manage, Preview, Screen, Shown, Step, launch_of, run_on};
+use crate::tui::settings::SettingsEffect;
+use crate::tui::welcome::WelcomeEffect;
+use crossterm::event::{KeyCode, KeyModifiers};
+use std::time::Duration;
+use toly_core::AccountConfig;
+use toly_core::StatusLookup;
+
+impl Interface {
+    fn open_options(&mut self, start: OptionsStart, shown: Shown<'_>) {
+        let recommended = || shown.routes.first().map(|route| route.target.clone());
+        let (asked, account) = match start {
+            OptionsStart::Recommended => (recommended(), None),
+            OptionsStart::Agent(target) => (Some(target), None),
+            OptionsStart::Account(id) => {
+                let account = shown.data.accounts.iter().find(|a| a.id == id);
+                (account.map(|a| AgentTarget::Provider(a.provider)), Some(id))
+            }
+        };
+        match OptionsState::open(asked.as_ref(), shown.options_data()) {
+            Some(mut options) => {
+                if let Some(account) = account {
+                    options.choose_account(account);
+                }
+                self.options = Some(options);
+                self.screen = Screen::Options;
+            }
+            None => self.home.set_notice("No enabled account to run on yet."),
+        }
+    }
+
+    /// Launches what the options ask for, or says why they cannot.
+    fn launch_options(&mut self, preview: &Preview) -> Step {
+        let Some(options) = &mut self.options else {
+            return Step::Stay;
+        };
+        match preview.launchable() {
+            Ok(request) => Step::Launch(Box::new((options.asked(), request))),
+            Err(reason) => {
+                options.set_notice(reason);
+                self.screen = Screen::Options;
+                Step::Stay
+            }
+        }
+    }
+
+    fn on_options_key(&mut self, code: KeyCode, modifiers: KeyModifiers, shown: Shown<'_>) -> Step {
+        let (Some(options), Some(preview)) = (&mut self.options, shown.preview) else {
+            self.screen = Screen::Home;
+            return Step::Stay;
+        };
+        let on_dry_run = self.screen == Screen::DryRun;
+        let effect = if on_dry_run {
+            self.dry_run.handle_key(code, modifiers)
+        } else {
+            options.handle_key(code, modifiers, shown.options_data())
+        };
+        match effect {
+            OptionsEffect::None => Step::Stay,
+            OptionsEffect::Quit => Step::Quit,
+            OptionsEffect::Back => {
+                self.screen = if on_dry_run {
+                    Screen::Options
+                } else {
+                    Screen::Home
+                };
+                Step::Stay
+            }
+            OptionsEffect::Launch => self.launch_options(preview),
+            OptionsEffect::DryRun => {
+                match (&preview.request, &preview.plan) {
+                    (Ok(request), Ok(plan)) => {
+                        let rows = dry_run_rows(plan, request.require_quota);
+                        self.dry_run = DryRunState::new(rows);
+                        self.screen = Screen::DryRun;
+                    }
+                    (Err(reason), _) | (_, Err(reason)) => options.set_notice(reason.clone()),
+                }
+                Step::Stay
+            }
+        }
+    }
+
+    pub(in crate::tui::run) fn summary<'a>(
+        &'a self,
+        ended: &'a Ended,
+        shown: Shown<'a>,
+        elapsed: Duration,
+    ) -> SummaryFrame<'a> {
+        let account = ended.end.record.last_account();
+        SummaryFrame {
+            state: &ended.choice,
+            end: &ended.end,
+            theme: &self.theme,
+            mascot: self.mascot,
+            status: account.and_then(|id| shown.data.statuses.status_for(id)),
+            checking: shown
+                .probed
+                .zip(account)
+                .is_some_and(|(done, id)| !done.contains(id)),
+            now: shown.data.now,
+            elapsed,
+        }
+    }
+
+    fn on_summary_key(&mut self, code: KeyCode, modifiers: KeyModifiers) -> Step {
+        if modifiers.contains(KeyModifiers::CONTROL) {
+            return if code == KeyCode::Char('c') {
+                Step::Quit
+            } else {
+                Step::Stay
+            };
+        }
+        let Some(ended) = &mut self.ended else {
+            self.screen = Screen::Home;
+            return Step::Stay;
+        };
+        // As on the accounts screens, `q` goes back.
+        let code = if code == KeyCode::Char('q') {
+            KeyCode::Esc
+        } else {
+            code
+        };
+        match ended.choice.handle_key(code, &ended.end) {
+            None => Step::Stay,
+            Some(SummaryAction::Home) => {
+                self.screen = Screen::Home;
+                Step::Stay
+            }
+            Some(SummaryAction::RunAgain) => {
+                Step::Launch(Box::new((ended.end.asked.clone(), ended.request.clone())))
+            }
+            Some(SummaryAction::Accounts(account)) => {
+                self.accounts.open(account);
+                self.screen = Screen::Accounts;
+                Step::Stay
+            }
+        }
+    }
+
+    /// What the event loop is asked for by the accounts screens.
+    fn on_accounts_effect(&mut self, effect: AccountsEffect, accounts: &[AccountConfig]) -> Step {
+        match effect {
+            AccountsEffect::None => Step::Stay,
+            AccountsEffect::Back => {
+                self.screen = Screen::Home;
+                Step::Stay
+            }
+            AccountsEffect::Quit => Step::Quit,
+            AccountsEffect::Probe => {
+                self.accounts.show_progress();
+                Step::Probe
+            }
+            AccountsEffect::Login(account) => Step::Login(account),
+            AccountsEffect::Run(id) => run_on(id, accounts),
+            AccountsEffect::SetEnabled(account, enabled) => {
+                Step::Manage(Manage::SetEnabled(account, enabled))
+            }
+            AccountsEffect::Edit(change) => Step::Manage(Manage::Edit(change)),
+            AccountsEffect::MeasureProfile(account) => {
+                Step::Manage(Manage::MeasureProfile(account))
+            }
+            AccountsEffect::Remove(removal) => Step::Manage(Manage::Remove(removal)),
+            AccountsEffect::PreviewAdd(provider, id) => {
+                Step::Manage(Manage::PreviewAdd(provider, id))
+            }
+            AccountsEffect::ReadImport => Step::Manage(Manage::ReadImport),
+            AccountsEffect::Import(providers) => Step::Manage(Manage::Import(providers)),
+            AccountsEffect::Add(addition) => Step::Add(Box::new(addition)),
+        }
+    }
+
+    /// What the event loop is asked for by the home.
+    fn on_home_effect(&mut self, effect: HomeEffect, shown: Shown<'_>) -> Step {
+        match effect {
+            HomeEffect::None => Step::Stay,
+            HomeEffect::Quit => Step::Quit,
+            HomeEffect::Probe => Step::Probe,
+            HomeEffect::Add => {
+                self.screen = Screen::Accounts;
+                self.accounts.open(None);
+                let effect = self.accounts.start_add();
+                self.on_accounts_effect(effect, shown.data.accounts)
+            }
+            HomeEffect::Maintenance => {
+                self.screen = Screen::Maintenance;
+                self.maintenance.open();
+                Step::Stay
+            }
+            HomeEffect::Doctor => {
+                self.screen = Screen::Doctor;
+                self.doctor.open();
+                Step::Manage(Manage::Check)
+            }
+            HomeEffect::Settings => {
+                self.screen = Screen::Settings;
+                self.settings.open();
+                Step::Manage(Manage::ReadPreferences)
+            }
+            HomeEffect::Routing => {
+                self.screen = Screen::Routing;
+                self.routing.open();
+                Step::Manage(Manage::ReadRouting)
+            }
+            HomeEffect::Import => {
+                self.screen = Screen::Accounts;
+                self.accounts.open(None);
+                let effect = self.accounts.start_import();
+                self.on_accounts_effect(effect, shown.data.accounts)
+            }
+            HomeEffect::Accounts(account) => {
+                self.accounts.open(account);
+                self.screen = Screen::Accounts;
+                Step::Stay
+            }
+            HomeEffect::Run(target) => launch_of(&target),
+            HomeEffect::RunOn(id) => run_on(id, shown.data.accounts),
+            HomeEffect::Options(start) => {
+                self.open_options(start, shown);
+                Step::Stay
+            }
+            HomeEffect::Login(account) => Step::Login(account),
+        }
+    }
+
+    pub(in crate::tui::run) fn on_key(
+        &mut self,
+        code: KeyCode,
+        modifiers: KeyModifiers,
+        shown: Shown<'_>,
+        elapsed: Duration,
+    ) -> Step {
+        match self.screen {
+            Screen::Home => {
+                let animate = self.mascot.motion.animates();
+                let effect = self
+                    .home
+                    .handle_key(code, modifiers, shown.model, elapsed, animate);
+                self.on_home_effect(effect, shown)
+            }
+            Screen::Accounts => {
+                let effect = self.accounts.handle_key(code, modifiers, shown.data);
+                self.on_accounts_effect(effect, shown.data.accounts)
+            }
+            Screen::Options | Screen::DryRun => self.on_options_key(code, modifiers, shown),
+            Screen::Routing => match self.routing.handle_key(code, modifiers) {
+                RoutingEffect::None => Step::Stay,
+                RoutingEffect::Back => {
+                    self.screen = Screen::Home;
+                    Step::Stay
+                }
+                RoutingEffect::Quit => Step::Quit,
+                RoutingEffect::Save(change) => Step::Manage(Manage::Route(change)),
+            },
+            Screen::Settings => match self.settings.handle_key(code, modifiers) {
+                SettingsEffect::None => Step::Stay,
+                SettingsEffect::Back => {
+                    self.screen = Screen::Home;
+                    Step::Stay
+                }
+                SettingsEffect::Quit => Step::Quit,
+                SettingsEffect::Save(change) => Step::Manage(Manage::Prefer(change)),
+            },
+            Screen::Doctor => match self.doctor.handle_key(code, modifiers) {
+                DoctorEffect::None => Step::Stay,
+                DoctorEffect::Back => {
+                    self.screen = Screen::Home;
+                    Step::Stay
+                }
+                DoctorEffect::Quit => Step::Quit,
+                DoctorEffect::Check => Step::Manage(Manage::Check),
+            },
+            Screen::Maintenance => match self.maintenance.handle_key(code, modifiers) {
+                MaintenanceEffect::None => Step::Stay,
+                MaintenanceEffect::Back => {
+                    self.screen = Screen::Home;
+                    Step::Stay
+                }
+                MaintenanceEffect::Quit => Step::Quit,
+                MaintenanceEffect::Check => Step::Manage(Manage::SearchRelease),
+                MaintenanceEffect::ReadPlan => Step::Manage(Manage::ReadUninstallPlan),
+                MaintenanceEffect::Update(tag) => Step::Update(tag),
+            },
+            Screen::Welcome => match self.welcome.handle_key(code, modifiers) {
+                WelcomeEffect::None => Step::Stay,
+                WelcomeEffect::Quit => Step::Quit,
+                effect => Step::Manage(Manage::Welcome(effect)),
+            },
+            Screen::Summary => self.on_summary_key(code, modifiers),
+        }
+    }
+}
