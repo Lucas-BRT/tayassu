@@ -1,4 +1,5 @@
 use super::*;
+use toly_core::ModelBucket;
 
 fn words(args: &[&str]) -> Vec<String> {
     args.iter().map(|arg| (*arg).to_owned()).collect()
@@ -6,6 +7,31 @@ fn words(args: &[&str]) -> Vec<String> {
 
 fn unmapped(_: &str) -> Option<String> {
     None
+}
+
+#[test]
+fn the_model_an_opencode_run_asks_for_is_read_without_its_variant() {
+    for (args, model) in [
+        (
+            &["run", "-m", "opencode-go/kimi", "fix it"][..],
+            Some("opencode-go/kimi"),
+        ),
+        (
+            &["run", "--model=openrouter/meta:free#high", "fix it"][..],
+            Some("openrouter/meta:free"),
+        ),
+        (&["run", "fix it"][..], None),
+        (&["-c"][..], None),
+        // After `--` it is part of the message.
+        (&["run", "--", "-m", "opencode-go/kimi"][..], None),
+    ] {
+        let asked = model_asked_for(ProviderKind::Opencode, &words(args));
+        assert_eq!(asked.as_ref().map(ModelBucket::as_str), model, "{args:?}");
+    }
+    assert_eq!(
+        model_asked_for(ProviderKind::Custom, &words(&["-m", "x"])),
+        None
+    );
 }
 
 fn carried(from: ProviderKind, to: ProviderKind, args: &[&str]) -> Translation {

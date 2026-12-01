@@ -13,7 +13,7 @@ pub(crate) mod parse;
 mod tests;
 
 use crate::AdapterRegistry;
-use toly_core::ProviderKind;
+use toly_core::{ModelBucket, ProviderKind};
 
 /// What the arguments of a run ask for, in no CLI's words.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -117,6 +117,18 @@ pub fn resumes_conversation(provider: ProviderKind, args: &[String]) -> bool {
         let name = arg.split_once('=').map_or(arg.as_str(), |(name, _)| name);
         COMMON_RESUME_FLAGS.contains(&name)
     })
+}
+
+/// The model `args`, written for `provider`, ask its CLI to run, without any variant
+/// after `#`. `None` if they name none, or for a CLI toly does not know.
+#[must_use]
+pub fn model_asked_for(provider: ProviderKind, args: &[String]) -> Option<ModelBucket> {
+    let dialect = AdapterRegistry.adapter_for(provider).arg_dialect()?;
+    let model = dialect.parse(args).0.model?;
+    let name = model
+        .split_once('#')
+        .map_or(model.as_str(), |(name, _)| name);
+    name.parse().ok()
 }
 
 /// Translates `args`, written for `from`, into arguments for `to`. Between accounts of

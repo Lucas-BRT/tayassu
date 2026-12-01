@@ -155,6 +155,30 @@ impl RunObserver for Recorder {
 }
 
 #[test]
+fn a_recorded_limit_keeps_the_model_the_agent_was_asked_for() {
+    for (args, model) in [
+        (vec!["-m", "gpt-test", "fix it"], Some("gpt-test")),
+        (vec!["fix it"], None),
+    ] {
+        let mut host = Host::new(&limited_on("*"));
+        let mut request = automatic();
+        request.args = args.iter().map(|arg| (*arg).to_owned()).collect();
+
+        let exit = host.follow(&request, &mut Recorder::default());
+
+        assert_ne!(exit, AgentExit::SUCCESS);
+        let state = RuntimeState::load(&host.app.paths.state_file).expect("load state");
+        let status = state.status_for(&account_id("work")).expect("status");
+        let ran: Vec<_> = status
+            .cooldowns
+            .iter()
+            .map(|entry| entry.ran_model.as_ref().map(ModelBucket::as_str))
+            .collect();
+        assert_eq!(ran, [model], "{args:?}");
+    }
+}
+
+#[test]
 fn a_limit_message_of_an_agent_that_succeeded_changes_nothing() {
     let mut host = Host::with_accounts(
         &["work", "spare"],

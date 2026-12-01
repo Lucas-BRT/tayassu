@@ -22,7 +22,7 @@ use toly_core::{
     ProviderKind,
 };
 use toly_providers::process::{account_executable, prepare_profile};
-use toly_providers::{AdapterRegistry, LaunchRules};
+use toly_providers::{AdapterRegistry, LaunchRules, model_asked_for};
 use toly_store::ProjectConfig;
 use tracing::{debug, info, warn};
 
@@ -312,6 +312,7 @@ impl App {
         if let Some(rules) = adapter.launch_rules() {
             rules.before_launch(&env_profile, &arguments);
         }
+        let ran_model = model_asked_for(provider, &arguments);
         let arguments = self.with_status_line(&account, &run.cwd, arguments);
         let outcome =
             spawn_capturing_stderr(&account, &executable, &env_profile, &self.paths, &arguments)?;
@@ -325,6 +326,10 @@ impl App {
             adapter.detect_rate_limit(&account, &bucket, &outcome.captured_stderr, Utc::now())
         else {
             return Ok(Outcome::Ended(exit));
+        };
+        let cooldown = CooldownEntry {
+            ran_model,
+            ..cooldown
         };
         self.record_rate_limit(&account.id, cooldown.clone())?;
         observer.rate_limited(&account.id, &cooldown);

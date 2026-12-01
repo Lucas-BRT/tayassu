@@ -27,5 +27,6 @@ pub use migration::{
 };
 pub use provider::{AuthFlow, CredentialTransfer, HostToken, LaunchRules, Provider};
 pub use translation::{
-    ArgDialect, LaunchIntent, Loss, LossKind, Translation, resumes_conversation, translate,
+    ArgDialect, LaunchIntent, Loss, LossKind, Translation, model_asked_for, resumes_conversation,
+    translate,
 };
