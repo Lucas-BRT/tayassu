@@ -175,6 +175,45 @@ mod tests {
     use std::io::Cursor;
 
     #[test]
+    fn a_broken_frame_names_every_cause() {
+        for (wire, framed, expected) in [
+            (
+                "",
+                false,
+                "quota server closed stdout or exceeded the frame limit",
+            ),
+            (
+                "nope\n",
+                false,
+                "invalid quota JSON: expected ident at line 1 column 2",
+            ),
+            ("\r\n", true, "missing Content-Length in quota RPC header"),
+            (
+                "Content-Length: x\r\n\r\n",
+                true,
+                "invalid Content-Length value: invalid digit found in string",
+            ),
+        ] {
+            let error = read_frame(&mut Cursor::new(wire), framed).expect_err(wire);
+            assert_eq!(format!("{:#}", anyhow::Error::from(error)), expected);
+        }
+    }
+
+    #[test]
+    fn a_quota_server_that_cannot_start_names_the_cause() {
+        let error = read_quota(
+            Command::new("/nonexistent/quota-server"),
+            QuotaServer::CodexAppServer,
+        )
+        .expect_err("no server");
+
+        assert_eq!(
+            format!("{:#}", anyhow::Error::from(error)),
+            "failed to start quota server: No such file or directory (os error 2)"
+        );
+    }
+
+    #[test]
     fn reads_framed_json_rpc_responses_including_extra_headers() {
         let expected = json!({"jsonrpc": "2.0", "id": QUOTA_ID, "result": {"quotaSnapshots": {}}});
         let body = serde_json::to_vec(&expected).unwrap();

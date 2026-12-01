@@ -6,9 +6,12 @@ use crate::copilot::CopilotUsage;
 use crate::opencode::OpencodeUsage;
 use chrono::{TimeZone, Utc};
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use tempfile::TempDir;
 use toly_core::{AccountConfig, ProviderKind, RemainingPercent};
+use toly_providers::process::Caller;
 use toly_providers::{CopilotAdapter, ProviderAdapter};
+use toly_store::XdgPaths;
 
 /// Real `agy --print=/usage` output captured on 2026-11-26.
 const AGY_USAGE_FIXTURE: &str = "\
@@ -368,4 +371,69 @@ fn copilot_local_probe_checks_profile_credentials() {
         CopilotUsage.probe_local(&account, &env, Utc::now()),
         Some(Err(UsageError::AuthenticationUnverified { .. }))
     ));
+}
+
+/// Exit status of the CLI that fails.
+const FAILED_EXIT: u8 = 3;
+
+/// A caller that never cancels.
+struct Silent;
+
+impl Caller for Silent {
+    fn cancelled(&self) -> bool {
+        false
+    }
+
+    fn notice(&self, _: &str) {}
+}
+
+/// Why reading a Claude account whose CLI is `executable` fails, with every cause, as
+/// the application records it.
+fn failure_with_cli(dir: &TempDir, executable: &std::path::Path) -> String {
+    let mut account = AccountConfig::new(
+        "work".parse().expect("id"),
+        ProviderKind::Claude,
+        "Work".parse().expect("label"),
+    );
+    account.binary_override = Some(executable.display().to_string());
+    let paths = XdgPaths {
+        home_dir: dir.path().join("home"),
+        config_file: dir.path().join("config.toml"),
+        state_file: dir.path().join("state.json"),
+        profiles_dir: dir.path().join("profiles"),
+    };
+    fs::create_dir_all(&paths.home_dir).expect("home");
+    let error = read_account(&account, &[], &paths, Utc::now(), &Silent).expect_err("no reading");
+    format!("{:#}", anyhow::Error::from(error))
+}
+
+#[test]
+fn a_status_command_that_cannot_start_names_every_cause() {
+    let dir = TempDir::new().expect("temp dir");
+    let missing = dir.path().join("missing");
+
+    assert_eq!(
+        failure_with_cli(&dir, &missing),
+        format!(
+            "failed to run probe '{}' for account 'work': failed to start claude probe: \
+             No such file or directory (os error 2)",
+            missing.display()
+        )
+    );
+}
+
+#[test]
+fn a_status_command_that_fails_reports_how_it_ended() {
+    let dir = TempDir::new().expect("temp dir");
+    let fake = dir.path().join("claude");
+    fs::write(&fake, format!("#!/bin/sh\nexit {FAILED_EXIT}\n")).expect("write fake");
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).expect("chmod");
+
+    assert_eq!(
+        failure_with_cli(&dir, &fake),
+        format!(
+            "probe '{}' exited with exit status: {FAILED_EXIT}",
+            fake.display()
+        )
+    );
 }
