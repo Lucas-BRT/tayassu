@@ -1,5 +1,6 @@
 use crate::atomic::{FileLock, Persistable, StorageFormat};
 use crate::error::StoreError;
+use crate::refresh_interval::RefreshInterval;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -67,41 +68,57 @@ fn is_unset<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
 }
 
-/// Longest a dashboard reading may age before it is read again, per provider, in seconds.
-/// Zero stops the automatic refresh of that provider.
+/// Longest a dashboard reading may age before it is read again, per provider.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RefreshSettings {
     /// Whether the dashboard refreshes by itself at all.
     pub enabled: bool,
-    pub agy: u64,
-    pub claude: u64,
-    pub codex: u64,
-    pub copilot: u64,
-    pub opencode: u64,
+    pub agy: RefreshInterval,
+    pub claude: RefreshInterval,
+    pub codex: RefreshInterval,
+    pub copilot: RefreshInterval,
+    pub opencode: RefreshInterval,
 }
 
 impl RefreshSettings {
     /// Providers publish no safe polling rate, so the default asks rarely.
-    const DEFAULT_SECONDS: u64 = 5 * 60;
+    const DEFAULT: RefreshInterval = RefreshInterval::from_mins(5);
     /// The Claude usage endpoint is reported to reject frequent requests.
-    const CLAUDE_SECONDS: u64 = 10 * 60;
-    /// Shortest interval honoured; smaller values are raised to it.
-    const MIN_SECONDS: u64 = 60;
+    const CLAUDE: RefreshInterval = RefreshInterval::from_mins(10);
 
-    /// How often to refresh an account of `provider`; `None` when it is not refreshed.
+    /// The interval chosen for `provider`, whether or not refreshing is on. A custom CLI
+    /// has no quota to read.
     #[must_use]
-    pub fn interval(&self, provider: ProviderKind) -> Option<Duration> {
-        let seconds = match provider {
+    pub const fn chosen(&self, provider: ProviderKind) -> RefreshInterval {
+        match provider {
             ProviderKind::Agy => self.agy,
             ProviderKind::Claude => self.claude,
             ProviderKind::Codex => self.codex,
             ProviderKind::Copilot => self.copilot,
             ProviderKind::Opencode => self.opencode,
-            // A custom CLI has no quota to read.
-            ProviderKind::Custom => 0,
-        };
-        (self.enabled && seconds > 0).then(|| Duration::from_secs(seconds.max(Self::MIN_SECONDS)))
+            ProviderKind::Custom => RefreshInterval::OFF,
+        }
+    }
+
+    /// Chooses the interval of `provider`; a custom CLI keeps none.
+    pub const fn choose(&mut self, provider: ProviderKind, interval: RefreshInterval) {
+        match provider {
+            ProviderKind::Agy => self.agy = interval,
+            ProviderKind::Claude => self.claude = interval,
+            ProviderKind::Codex => self.codex = interval,
+            ProviderKind::Copilot => self.copilot = interval,
+            ProviderKind::Opencode => self.opencode = interval,
+            ProviderKind::Custom => {}
+        }
+    }
+
+    /// How often to refresh an account of `provider`; `None` when it is not refreshed.
+    #[must_use]
+    pub fn interval(&self, provider: ProviderKind) -> Option<Duration> {
+        self.enabled
+            .then(|| self.chosen(provider).duration())
+            .flatten()
     }
 
     fn is_default(&self) -> bool {
@@ -113,11 +130,11 @@ impl Default for RefreshSettings {
     fn default() -> Self {
         Self {
             enabled: true,
-            agy: Self::DEFAULT_SECONDS,
-            claude: Self::CLAUDE_SECONDS,
-            codex: Self::DEFAULT_SECONDS,
-            copilot: Self::DEFAULT_SECONDS,
-            opencode: Self::DEFAULT_SECONDS,
+            agy: Self::DEFAULT,
+            claude: Self::CLAUDE,
+            codex: Self::DEFAULT,
+            copilot: Self::DEFAULT,
+            opencode: Self::DEFAULT,
         }
     }
 }

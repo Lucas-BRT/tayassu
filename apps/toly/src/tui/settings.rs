@@ -6,14 +6,16 @@ mod view;
 
 use crossterm::event::{KeyCode, KeyModifiers};
 use toly_core::{ProviderKind, SelectionPolicy};
-use toly_store::{AnimationSetting, AppConfig, MascotSetting, RefreshSettings, ThemeSetting};
+use toly_store::{
+    AnimationSetting, AppConfig, MascotSetting, RefreshInterval, RefreshSettings, ThemeSetting,
+};
 
 pub(super) use view::SettingsFrame;
 
 /// Seconds in a minute, the unit the refresh intervals are offered in.
 const MINUTE: u64 = 60;
 /// The refresh intervals offered, in minutes. Zero stops the refresh of a provider.
-const INTERVALS: [u64; 8] = [0, 1, 2, 5, 10, 15, 30, 60];
+const INTERVAL_MINUTES: [u32; 7] = [1, 2, 5, 10, 15, 30, 60];
 /// The providers whose quota is refreshed.
 const REFRESHED: [ProviderKind; 5] = [
     ProviderKind::Agy,
@@ -67,8 +69,8 @@ pub(crate) enum PreferenceChange {
     Mascot(MascotSetting),
     Mouse(bool),
     AutoRefresh(bool),
-    /// Seconds between readings of a provider; zero stops them.
-    Interval(ProviderKind, u64),
+    /// How often a provider is read again.
+    Interval(ProviderKind, RefreshInterval),
     StatuslineBridge(bool),
     UpdateCheck(bool),
 }
@@ -82,35 +84,19 @@ impl PreferenceChange {
             Self::Mascot(mascot) => config.mascot = mascot,
             Self::Mouse(mouse) => config.mouse = mouse,
             Self::AutoRefresh(enabled) => config.refresh.enabled = enabled,
-            Self::Interval(provider, seconds) => {
-                if let Some(interval) = interval_mut(&mut config.refresh, provider) {
-                    *interval = seconds;
-                }
-            }
+            Self::Interval(provider, interval) => config.refresh.choose(provider, interval),
             Self::StatuslineBridge(bridge) => config.statusline_bridge = bridge,
             Self::UpdateCheck(check) => config.update_check = check,
         }
     }
 }
 
-/// The stored interval of `provider`; a custom CLI has none.
-fn interval_mut(refresh: &mut RefreshSettings, provider: ProviderKind) -> Option<&mut u64> {
-    match provider {
-        ProviderKind::Agy => Some(&mut refresh.agy),
-        ProviderKind::Claude => Some(&mut refresh.claude),
-        ProviderKind::Codex => Some(&mut refresh.codex),
-        ProviderKind::Copilot => Some(&mut refresh.copilot),
-        ProviderKind::Opencode => Some(&mut refresh.opencode),
-        ProviderKind::Custom => None,
-    }
-}
-
 /// An interval as the screen writes it.
-fn interval_label(seconds: u64) -> String {
-    match seconds {
+fn interval_label(interval: RefreshInterval) -> String {
+    match interval.as_secs() {
         0 => "off".to_owned(),
-        _ if seconds.is_multiple_of(MINUTE) => format!("every {} min", seconds / MINUTE),
-        _ => format!("every {seconds} s"),
+        seconds if seconds.is_multiple_of(MINUTE) => format!("every {} min", seconds / MINUTE),
+        seconds => format!("every {seconds} s"),
     }
 }
 
@@ -270,14 +256,16 @@ impl Setting {
             .to_vec(),
             Self::AutoRefresh => switch(now.refresh.enabled, PreferenceChange::AutoRefresh),
             Self::Interval(provider) => {
-                let stored = interval_of(now.refresh, provider);
-                let mut seconds = INTERVALS.map(|minutes| minutes * MINUTE).to_vec();
+                let stored = now.refresh.chosen(provider);
+                let mut intervals: Vec<_> = std::iter::once(RefreshInterval::OFF)
+                    .chain(INTERVAL_MINUTES.map(RefreshInterval::from_mins))
+                    .collect();
                 // A value written by hand stays on offer.
-                if !seconds.contains(&stored) {
-                    seconds.push(stored);
-                    seconds.sort_unstable();
+                if !intervals.contains(&stored) {
+                    intervals.push(stored);
+                    intervals.sort_unstable();
                 }
-                seconds
+                intervals
                     .into_iter()
                     .map(|value| {
                         (
@@ -302,10 +290,6 @@ impl Setting {
             .find_map(|(label, _, in_force)| in_force.then_some(label))
             .unwrap_or_default()
     }
-}
-
-fn interval_of(mut refresh: RefreshSettings, provider: ProviderKind) -> u64 {
-    interval_mut(&mut refresh, provider).map_or(0, |seconds| *seconds)
 }
 
 /// The open list of values of one setting.

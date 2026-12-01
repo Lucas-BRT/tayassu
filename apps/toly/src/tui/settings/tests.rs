@@ -2,6 +2,11 @@ use super::*;
 use crate::tui::theme::Theme;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
+use toly_store::RefreshInterval;
+
+fn interval(seconds: u64) -> RefreshInterval {
+    RefreshInterval::from_secs(seconds).expect("interval")
+}
 
 fn opened() -> SettingsState {
     let mut state = SettingsState::default();
@@ -98,14 +103,14 @@ fn only_another_value_is_saved_and_it_reaches_the_configuration() {
     let mut config = AppConfig::default();
     change.apply(&mut config);
     assert_eq!(config.animations, AnimationSetting::Off);
-    PreferenceChange::Interval(ProviderKind::Codex, 0).apply(&mut config);
+    PreferenceChange::Interval(ProviderKind::Codex, RefreshInterval::OFF).apply(&mut config);
     assert_eq!(config.refresh.interval(ProviderKind::Codex), None);
 }
 
 #[test]
 fn an_interval_written_by_hand_stays_on_offer() {
     let mut config = AppConfig::default();
-    config.refresh.agy = 90;
+    config.refresh.agy = interval(90);
     let mut state = SettingsState::default();
     state.show(Preferences::of(&config));
     press(&mut state, KeyCode::Tab);
@@ -120,7 +125,7 @@ fn an_interval_written_by_hand_stays_on_offer() {
     press(&mut state, KeyCode::Down);
     assert_eq!(
         press(&mut state, KeyCode::Enter),
-        SettingsEffect::Save(PreferenceChange::Interval(ProviderKind::Agy, 120))
+        SettingsEffect::Save(PreferenceChange::Interval(ProviderKind::Agy, interval(120)))
     );
 }
 

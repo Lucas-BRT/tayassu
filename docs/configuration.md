@@ -71,8 +71,8 @@ opencode = 0   # never refresh this provider
 | `claude` | `600` | Seconds between readings of a `claude` account. Frequent requests to its usage endpoint may be rejected. |
 | `agy`, `codex`, `copilot`, `opencode` | `300` | The same for these providers. |
 
-`0` turns a provider off, and values from 1 to 59 count as 60. An unknown key in
-this table is an error. Each reading starts the provider CLI, so shorter
+`0` turns a provider off. Any other value is at least `60`: a shorter one is
+refused when the file is read. An unknown key in this table is an error. Each reading starts the provider CLI, so shorter
 intervals use more CPU, battery and network.
 
 ### Account keys

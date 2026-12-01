@@ -103,6 +103,7 @@ fn wait_after(interval: std::time::Duration, failures: u32) -> TimeDelta {
 mod tests {
     use super::*;
     use toly_core::ProviderKind;
+    use toly_store::RefreshInterval;
 
     fn account(id: &str, provider: ProviderKind) -> AccountConfig {
         AccountConfig::new(id.parse().expect("id"), provider, id)
@@ -125,8 +126,8 @@ mod tests {
     /// Round intervals, so that the tests do not depend on the defaults.
     fn settings() -> RefreshSettings {
         RefreshSettings {
-            claude: 600,
-            codex: 60,
+            claude: RefreshInterval::from_mins(10),
+            codex: RefreshInterval::from_mins(1),
             ..RefreshSettings::default()
         }
     }

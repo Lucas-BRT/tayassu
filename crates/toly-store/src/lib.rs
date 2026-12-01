@@ -5,6 +5,7 @@ pub mod config;
 pub mod error;
 pub mod paths;
 pub mod project;
+mod refresh_interval;
 pub mod state;
 
 pub use atomic::{FileLock, Persistable, StorageFormat, create_private_dir_all, write_atomic};
@@ -17,6 +18,7 @@ pub use paths::{
     ENV_HOST_STATE_FILE, LEGACY_APP_DIR_NAME, PROFILES_DIR_NAME, STATE_FILE_NAME, XdgPaths,
 };
 pub use project::{PROJECT_CONFIG_FILE_NAME, ProjectConfig};
+pub use refresh_interval::{InvalidRefreshInterval, RefreshInterval};
 pub use state::{RuntimeState, STATE_SCHEMA_VERSION};
 
 #[cfg(test)]
@@ -34,7 +36,7 @@ mod tests {
     #[test]
     fn refresh_intervals_can_be_set_per_provider_and_turned_off() {
         let config: AppConfig =
-            toml::from_str("[refresh]\nclaude = 900\ncodex = 0\nagy = 1\n").expect("parses");
+            toml::from_str("[refresh]\nclaude = 900\ncodex = 0\nagy = 60\n").expect("parses");
 
         let every = |provider| config.refresh.interval(provider);
         let seconds = std::time::Duration::from_secs;
@@ -45,7 +47,8 @@ mod tests {
         assert_eq!(every(toly_core::ProviderKind::Custom), None);
         let off: AppConfig = toml::from_str("[refresh]\nenabled = false\n").expect("parses");
         assert_eq!(off.refresh.interval(toly_core::ProviderKind::Claude), None);
-        assert!(toml::from_str::<AppConfig>("[refresh]\nclaud = 1\n").is_err());
+        assert!(toml::from_str::<AppConfig>("[refresh]\nclaud = 60\n").is_err());
+        assert!(toml::from_str::<AppConfig>("[refresh]\nagy = 59\n").is_err());
         let written = toml::to_string(&AppConfig::default()).expect("serializes");
         assert!(!written.contains("refresh"), "{written}");
     }
