@@ -3,7 +3,7 @@
 //! The request has no published schema, so only what is understood is read, and a
 //! per-model limit in any other form is an error rather than silently left out.
 
-use super::percent_left;
+use crate::snapshot::percent_left;
 use serde_json::Value;
 use toly_core::{
     MAX_REMAINING_PERCENT, Metric, MetricPeriod, MetricReading, MetricRole, MetricScope,
@@ -23,7 +23,7 @@ const ACCOUNT_LIMIT_KINDS: [&str; 2] = ["session", "weekly_all"];
 
 /// The windows of a `get_usage` answer. An account without plan limits, such as one
 /// paying per request, has none.
-pub(super) fn windows(answer: &Value) -> Result<Vec<QuotaWindow>, &'static str> {
+pub(crate) fn windows(answer: &Value) -> Result<Vec<QuotaWindow>, &'static str> {
     match answer["rate_limits_available"].as_bool() {
         Some(true) => {}
         Some(false) => return Ok(Vec::new()),
@@ -78,7 +78,7 @@ pub(super) fn windows(answer: &Value) -> Result<Vec<QuotaWindow>, &'static str> 
 
 /// Paid usage of a `get_usage` answer, the reserve for when the plan's limits are used
 /// up. Anything not understood leaves it out, which counts as not usable.
-pub(super) fn metrics(answer: &Value) -> Vec<Metric> {
+pub(crate) fn metrics(answer: &Value) -> Vec<Metric> {
     paid_usage(&answer["rate_limits"]).into_iter().collect()
 }
 

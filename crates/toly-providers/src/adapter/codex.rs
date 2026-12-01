@@ -1,14 +1,11 @@
 //! Codex CLI.
 
-use crate::adapter::agy::usage::AGY_AUTH_REQUIRED_MARKER;
+use crate::adapter::ProviderAdapter;
 use crate::adapter::spec::{AllowlistSpec, HostMigrationSpec, ProviderSpec};
-use crate::adapter::{ProbeCommand, ProbeOutput, ProviderAdapter};
-use crate::error::ProviderError;
 use crate::isolation::ProfileEnvironment;
-use crate::provider::{LaunchRules, Provider, QuotaServer, QuotaSource, StructuredReading};
+use crate::provider::{LaunchRules, Provider};
 use crate::translation::ArgDialect;
-use chrono::{DateTime, Utc};
-use toly_core::{AccountConfig, ModelBucket, ProviderKind, QuotaWindow};
+use toly_core::ProviderKind;
 
 /// Native home directory env var supported by `OpenAI` Codex CLI.
 pub const CODEX_HOME_ENV: &str = "CODEX_HOME";
@@ -111,10 +108,6 @@ impl Provider for CodexAdapter {
         CODEX_SPEC.kind
     }
 
-    fn quota_source(&self) -> Option<&dyn QuotaSource> {
-        Some(self)
-    }
-
     fn launch_rules(&self) -> Option<&dyn LaunchRules> {
         Some(self)
     }
@@ -136,53 +129,5 @@ impl LaunchRules for CodexAdapter {
 impl ProviderAdapter for CodexAdapter {
     fn spec(&self) -> &'static ProviderSpec {
         &CODEX_SPEC
-    }
-}
-
-impl QuotaSource for CodexAdapter {
-    fn structured_reading(&self) -> Option<StructuredReading> {
-        Some(StructuredReading::QuotaServer(QuotaServer::CodexAppServer))
-    }
-
-    fn probe_command(&self) -> Option<ProbeCommand> {
-        Some(ProbeCommand {
-            args: vec!["login".to_owned(), "status".to_owned()],
-        })
-    }
-
-    fn parse_usage_output(
-        &self,
-        account: &AccountConfig,
-        raw_output: &str,
-        _now: DateTime<Utc>,
-    ) -> Result<ProbeOutput, ProviderError> {
-        let lowered = raw_output.to_ascii_lowercase();
-        if lowered.contains("not logged in") || lowered.contains(AGY_AUTH_REQUIRED_MARKER) {
-            return Err(ProviderError::AuthenticationRequired {
-                provider: ProviderKind::Codex,
-                account_id: account.id.clone(),
-            });
-        }
-
-        if lowered
-            .lines()
-            .map(str::trim)
-            .any(|line| line == "logged in" || line.starts_with("logged in "))
-        {
-            return Ok(ProbeOutput {
-                windows: vec![QuotaWindow {
-                    window_name: "auth".to_owned(),
-                    bucket: ModelBucket::default_bucket(),
-                    remaining: None,
-                    resets_at: None,
-                }],
-                ..ProbeOutput::default()
-            });
-        }
-
-        Err(ProviderError::ParseUsage {
-            provider: ProviderKind::Codex,
-            reason: "unrecognized `codex login status` output".to_owned(),
-        })
     }
 }

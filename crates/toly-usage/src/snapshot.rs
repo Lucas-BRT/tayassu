@@ -1,11 +1,7 @@
-mod agy;
-mod claude;
 mod codex;
 
-pub use agy::parse_agy_statusline;
-pub use claude::parse_claude_statusline;
-
-use crate::{ProbeOutput, ProviderError};
+use crate::claude::statusline as claude;
+use crate::{ProbeOutput, UsageError};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use toly_core::{MAX_REMAINING_PERCENT, ModelBucket, ProviderKind, QuotaWindow, RemainingPercent};
@@ -18,14 +14,14 @@ use toly_core::{MAX_REMAINING_PERCENT, ModelBucket, ProviderKind, QuotaWindow, R
 pub fn parse_quota_snapshot(
     provider: ProviderKind,
     snapshot: &Value,
-) -> Result<ProbeOutput, ProviderError> {
+) -> Result<ProbeOutput, UsageError> {
     let windows = match provider {
         ProviderKind::Claude => claude::windows(snapshot),
         ProviderKind::Codex => codex_windows(snapshot),
         ProviderKind::Copilot => copilot_windows(snapshot),
         _ => Err("provider has no quota RPC"),
     }
-    .map_err(|reason| ProviderError::ParseUsage {
+    .map_err(|reason| UsageError::ParseUsage {
         provider,
         reason: reason.to_owned(),
     })?;
@@ -158,7 +154,10 @@ fn copilot_windows(snapshot: &Value) -> Result<Vec<QuotaWindow>, &'static str> {
     clippy::cast_sign_loss,
     reason = "the validated remainder fits in u8"
 )]
-fn percent_left(remaining: f64, reported: f64) -> Result<RemainingPercent, &'static str> {
+pub(crate) fn percent_left(
+    remaining: f64,
+    reported: f64,
+) -> Result<RemainingPercent, &'static str> {
     if !(0.0..=f64::from(MAX_REMAINING_PERCENT)).contains(&reported) {
         return Err("percentage outside 0..=100");
     }

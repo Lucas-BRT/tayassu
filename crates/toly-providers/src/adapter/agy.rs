@@ -1,16 +1,11 @@
 //! Antigravity CLI (`agy`).
 
-pub(in crate::adapter) mod usage;
-
 use crate::adapter::spec::{AllowlistSpec, HostMigrationSpec, ProviderSpec};
 use crate::adapter::{ENV_GNOME_KEYRING_CONTROL, ProviderAdapter};
 use crate::isolation::JsonKeyMerge;
-use crate::provider::{AuthFlow, HostToken, LaunchRules, Provider, QuotaSource};
+use crate::provider::{AuthFlow, HostToken, LaunchRules, Provider};
 use crate::translation::ArgDialect;
 use toly_core::{ModelBucket, ProviderKind};
-
-/// Timeout in seconds passed to `agy --print-timeout` during usage probes.
-pub const AGY_PROBE_TIMEOUT_SECS: u64 = 15;
 
 /// Ambient host environment variables cleared before launching an isolated `agy` profile.
 const AGY_STRIPPED_ENV_VARS: &[&str] = &[
@@ -140,10 +135,6 @@ impl Provider for AgyAdapter {
 
     fn kind(&self) -> ProviderKind {
         AGY_SPEC.kind
-    }
-
-    fn quota_source(&self) -> Option<&dyn QuotaSource> {
-        Some(self)
     }
 
     fn auth_flow(&self) -> Option<&dyn AuthFlow> {

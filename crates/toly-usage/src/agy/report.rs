@@ -1,6 +1,6 @@
 //! Quota in the JSON `agy` pipes to its status line.
 
-use super::percent_left;
+use crate::snapshot::percent_left;
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use toly_core::{MAX_REMAINING_PERCENT, ModelBucket, QuotaWindow};

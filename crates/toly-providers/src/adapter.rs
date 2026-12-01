@@ -9,7 +9,7 @@ mod opencode;
 mod rate_limit;
 mod spec;
 
-pub use agy::{AGY_PROBE_TIMEOUT_SECS, AgyAdapter};
+pub use agy::AgyAdapter;
 pub use claude::{CLAUDE_CONFIG_DIR_ENV, ClaudeAdapter};
 pub use codex::{CODEX_HOME_ENV, CodexAdapter};
 pub use copilot::{COPILOT_HOME_ENV, CopilotAdapter};
@@ -31,33 +31,11 @@ use std::io::ErrorKind;
 use std::path::Path;
 use toly_core::{
     AccountConfig, CooldownEntry, DEFAULT_FALLBACK_COOLDOWN_SECS, ModelBucket, ProviderKind,
-    QuotaWindow, Sharing,
+    Sharing,
 };
 
 /// Env var pointing to the desktop GNOME keyring control socket.
 const ENV_GNOME_KEYRING_CONTROL: &str = "GNOME_KEYRING_CONTROL";
-
-/// Command arguments used to probe usage or auth status non-interactively for a provider.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProbeCommand {
-    /// Arguments passed to the account executable.
-    pub args: Vec<String>,
-}
-
-/// Structured result produced by probing a provider's usage or auth state.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ProbeOutput {
-    /// Quota or auth windows reported by the provider.
-    pub windows: Vec<QuotaWindow>,
-    /// Cooldown entries derived from the probe output.
-    pub cooldowns: Vec<CooldownEntry>,
-    /// Discovered model IDs and their shared quota buckets.
-    pub model_buckets: std::collections::BTreeMap<ModelBucket, ModelBucket>,
-    /// Current `OpenRouter` key budget if provided.
-    pub key_budget: Option<toly_core::KeyBudget>,
-    /// What else the provider reported about usage.
-    pub metrics: Vec<toly_core::Metric>,
-}
 
 /// Contract implemented by each AI CLI provider adapter.
 pub trait ProviderAdapter: Provider {

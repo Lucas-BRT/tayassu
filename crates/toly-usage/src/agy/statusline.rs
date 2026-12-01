@@ -3,12 +3,12 @@
 //! `agy` has no command line option for it, so toly edits the profile's settings and
 //! keeps the previous entry to give it back.
 
-use crate::ProviderError;
-use crate::isolation::write_bytes_atomic;
 use serde_json::{Map, Value, json};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use toly_providers::ProviderError;
+use toly_providers::isolation::write_bytes_atomic;
 
 /// Settings file of `agy`, relative to the profile's home.
 const SETTINGS_REL: &str = ".gemini/antigravity-cli/settings.json";

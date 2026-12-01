@@ -1,18 +1,12 @@
 //! `OpenCode`.
 
-use crate::adapter::agy::usage::{slugify, split_table_columns};
 use crate::adapter::spec::{AllowlistSpec, HostMigrationSpec, ProviderSpec};
-use crate::adapter::{ENV_GNOME_KEYRING_CONTROL, ProbeCommand, ProbeOutput, ProviderAdapter};
-use crate::error::ProviderError;
+use crate::adapter::{ENV_GNOME_KEYRING_CONTROL, ProviderAdapter};
 use crate::isolation::{JsonKeyMerge, ProfileEnvironment};
-use crate::provider::{
-    AuthFlow, CredentialTransfer, LaunchRules, Provider, QuotaSource, StructuredReading,
-};
+use crate::provider::{AuthFlow, CredentialTransfer, LaunchRules, Provider};
 use crate::translation::ArgDialect;
-use chrono::{DateTime, Utc};
-use std::collections::BTreeSet;
 use std::path::Path;
-use toly_core::{AccountConfig, ModelBucket, ProviderKind, QuotaWindow};
+use toly_core::{AccountConfig, ModelBucket, ProviderKind};
 
 /// Ambient host environment variables cleared before launching an isolated `opencode` profile.
 const OPENCODE_STRIPPED_ENV_VARS: &[&str] = &[
@@ -167,10 +161,6 @@ impl Provider for OpencodeAdapter {
         OPENCODE_SPEC.kind
     }
 
-    fn quota_source(&self) -> Option<&dyn QuotaSource> {
-        Some(self)
-    }
-
     fn auth_flow(&self) -> Option<&dyn AuthFlow> {
         Some(self)
     }
@@ -225,70 +215,6 @@ impl ProviderAdapter for OpencodeAdapter {
                 .with_removed_env(self.stripped_env_vars_for(account)),
         )
         .with_service_port(opencode_service_port(account.id.as_str()))
-    }
-}
-
-impl QuotaSource for OpencodeAdapter {
-    fn structured_reading(&self) -> Option<StructuredReading> {
-        Some(StructuredReading::ModelCatalog)
-    }
-
-    fn failed_status_may_ask_for_login(&self) -> bool {
-        false
-    }
-
-    fn probe_command(&self) -> Option<ProbeCommand> {
-        Some(ProbeCommand {
-            args: vec!["auth".to_owned(), "list".to_owned()],
-        })
-    }
-
-    fn parse_usage_output(
-        &self,
-        account: &AccountConfig,
-        raw_output: &str,
-        _now: DateTime<Utc>,
-    ) -> Result<ProbeOutput, ProviderError> {
-        let mut windows = Vec::new();
-        let mut seen_buckets = BTreeSet::new();
-
-        for line in raw_output.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let columns = split_table_columns(trimmed);
-            let is_stored = columns
-                .last()
-                .is_some_and(|col| col.eq_ignore_ascii_case("stored"));
-            if !is_stored {
-                continue;
-            }
-            let raw_provider = columns[0];
-            let slug = slugify(raw_provider);
-            if let Ok(bucket) = slug.parse::<ModelBucket>()
-                && seen_buckets.insert(bucket.clone())
-            {
-                windows.push(QuotaWindow {
-                    window_name: "auth".to_owned(),
-                    bucket,
-                    remaining: None,
-                    resets_at: None,
-                });
-            }
-        }
-
-        if windows.is_empty() {
-            return Err(ProviderError::AuthenticationRequired {
-                provider: ProviderKind::Opencode,
-                account_id: account.id.clone(),
-            });
-        }
-
-        Ok(ProbeOutput {
-            windows,
-            ..ProbeOutput::default()
-        })
     }
 }
 

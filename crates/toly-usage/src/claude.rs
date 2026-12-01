@@ -1,7 +1,10 @@
 //! Plan usage of Claude Code: asked for as data, or else read from its usage screen.
 
 mod control;
+pub(crate) mod status;
+pub(crate) mod statusline;
 
+use crate::ProbeOutput;
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
@@ -10,7 +13,6 @@ use std::path::Path;
 use std::sync::mpsc::{RecvTimeoutError, sync_channel};
 use std::time::{Duration, Instant};
 use toly_core::{MAX_REMAINING_PERCENT, ModelBucket, QuotaWindow, RemainingPercent};
-use toly_providers::ProbeOutput;
 
 /// Terminal dimensions that keep labels and reset times on a single rendered line.
 const ROWS: u16 = 60;
@@ -60,7 +62,7 @@ fn requested(
     now: DateTime<Utc>,
 ) -> Result<ProbeOutput> {
     let answer = control::request_usage(executable, profile)?;
-    let output = toly_providers::parse_quota_snapshot(toly_core::ProviderKind::Claude, &answer)?;
+    let output = crate::parse_quota_snapshot(toly_core::ProviderKind::Claude, &answer)?;
     // The CLI can hand out an old reading without saying so; a window that should
     // already have reset gives it away.
     if output.windows.iter().any(|window| window.has_reset_at(now)) {

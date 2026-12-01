@@ -9,9 +9,8 @@ use std::process::{Command as ProcessCommand, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use toly_core::{AccountConfig, AccountId, AccountStatus, ModelBucket, ProbeFailure};
-use toly_providers::{ProbeOutput, ProviderError};
 use toly_store::{RuntimeState, XdgPaths};
-use toly_usage::read_account;
+use toly_usage::{ProbeOutput, UsageError, read_account};
 use tracing::warn;
 
 /// Hint printed when every probe failed for reasons unrelated to credentials.
@@ -444,8 +443,8 @@ fn write_report(out: &mut Option<&mut dyn Write>, lines: &[String]) {
 
 fn classify_failure(err: &anyhow::Error) -> ProbeFailure {
     if matches!(
-        err.downcast_ref::<ProviderError>(),
-        Some(ProviderError::AuthenticationRequired { .. })
+        err.downcast_ref::<UsageError>(),
+        Some(UsageError::AuthenticationRequired { .. })
     ) {
         ProbeFailure::authentication(err.to_string())
     } else {

@@ -1,10 +1,10 @@
+use crate::QuotaServer;
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
-use toly_providers::QuotaServer;
 
 /// Maximum time for the entire quota exchange.
 const DEADLINE: Duration = Duration::from_secs(10);

@@ -9,10 +9,9 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use toly_core::{AccountConfig, AccountId, ModelBucket, ProviderKind, QuotaWindow};
-use toly_providers::{
-    AdapterRegistry, AgyStatusLine, parse_agy_statusline, parse_claude_statusline,
-};
+use toly_providers::AdapterRegistry;
 use toly_store::{AppConfig, RuntimeState, XdgPaths};
+use toly_usage::{AgyStatusLine, parse_agy_statusline, parse_claude_statusline};
 
 /// Hidden command Claude Code and `agy` run as their status line.
 pub(crate) const COMMAND_NAME: &str = "__statusline";

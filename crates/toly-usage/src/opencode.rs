@@ -1,3 +1,7 @@
+use crate::text::{slugify, split_table_columns};
+use crate::{ProbeCommand, ProbeOutput, QuotaSource, StructuredReading, UsageError};
+use std::collections::BTreeSet;
+
 use crate::rpc;
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
@@ -12,7 +16,7 @@ use toly_core::{
     QuotaWindow, RemainingPercent,
 };
 use toly_providers::process::{Caller, account_executable, run_bounded_output};
-use toly_providers::{AdapterRegistry, ProbeOutput, ProfileEnvironment};
+use toly_providers::{AdapterRegistry, ProfileEnvironment};
 use toly_store::XdgPaths;
 
 /// Deadline for each CLI or HTTP query.
@@ -143,9 +147,8 @@ fn linked_copilot(
     }
     let mut command = Command::new(executable);
     profile.apply_to_command(&mut command);
-    let snapshot = rpc::read_quota(command, toly_providers::QuotaServer::CopilotServer)?;
-    let mut windows =
-        toly_providers::parse_quota_snapshot(ProviderKind::Copilot, &snapshot)?.windows;
+    let snapshot = rpc::read_quota(command, crate::QuotaServer::CopilotServer)?;
+    let mut windows = crate::parse_quota_snapshot(ProviderKind::Copilot, &snapshot)?.windows;
     let bucket: ModelBucket = COPILOT.parse()?;
     for window in &mut windows {
         window.bucket = bucket.clone();
@@ -296,6 +299,74 @@ fn opencode_output(
         bail!("OpenCode command failed with {}", output.status);
     }
     Ok(output.stdout)
+}
+
+/// Reads the quota behind the integrations of an `OpenCode` account.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct OpencodeUsage;
+
+impl QuotaSource for OpencodeUsage {
+    fn structured_reading(&self) -> Option<StructuredReading> {
+        Some(StructuredReading::ModelCatalog)
+    }
+
+    fn failed_status_may_ask_for_login(&self) -> bool {
+        false
+    }
+
+    fn probe_command(&self) -> Option<ProbeCommand> {
+        Some(ProbeCommand {
+            args: vec!["auth".to_owned(), "list".to_owned()],
+        })
+    }
+
+    fn parse_usage_output(
+        &self,
+        account: &AccountConfig,
+        raw_output: &str,
+        _now: DateTime<Utc>,
+    ) -> Result<ProbeOutput, UsageError> {
+        let mut windows = Vec::new();
+        let mut seen_buckets = BTreeSet::new();
+
+        for line in raw_output.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let columns = split_table_columns(trimmed);
+            let is_stored = columns
+                .last()
+                .is_some_and(|col| col.eq_ignore_ascii_case("stored"));
+            if !is_stored {
+                continue;
+            }
+            let raw_provider = columns[0];
+            let slug = slugify(raw_provider);
+            if let Ok(bucket) = slug.parse::<ModelBucket>()
+                && seen_buckets.insert(bucket.clone())
+            {
+                windows.push(QuotaWindow {
+                    window_name: "auth".to_owned(),
+                    bucket,
+                    remaining: None,
+                    resets_at: None,
+                });
+            }
+        }
+
+        if windows.is_empty() {
+            return Err(UsageError::AuthenticationRequired {
+                provider: ProviderKind::Opencode,
+                account_id: account.id.clone(),
+            });
+        }
+
+        Ok(ProbeOutput {
+            windows,
+            ..ProbeOutput::default()
+        })
+    }
 }
 
 #[cfg(test)]

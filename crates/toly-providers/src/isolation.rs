@@ -480,7 +480,12 @@ fn acquire_profile_lock(lock_path: &Path) -> Result<fs::File, ProviderError> {
     Ok(file)
 }
 
-pub(crate) fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), ProviderError> {
+/// Replaces the content of `path` with `bytes` in one step, readable by its owner only.
+///
+/// # Errors
+///
+/// Returns [`ProviderError::Io`] if the file cannot be written.
+pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), ProviderError> {
     let io_err = |source| ProviderError::Io {
         path: path.to_path_buf(),
         source,

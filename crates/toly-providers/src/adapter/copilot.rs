@@ -1,19 +1,14 @@
 //! Copilot CLI.
 
 use crate::adapter::spec::{AllowlistSpec, HostMigrationSpec, ProviderSpec};
-use crate::adapter::{ENV_GNOME_KEYRING_CONTROL, ProbeOutput, ProviderAdapter};
-use crate::error::ProviderError;
-use crate::isolation::{JsonKeyMerge, ProfileEnvironment};
-use crate::provider::{Provider, QuotaServer, QuotaSource, StructuredReading};
+use crate::adapter::{ENV_GNOME_KEYRING_CONTROL, ProviderAdapter};
+use crate::isolation::JsonKeyMerge;
+use crate::provider::Provider;
 use crate::translation::ArgDialect;
-use chrono::{DateTime, Utc};
-use toly_core::{AccountConfig, ProviderKind};
+use toly_core::ProviderKind;
 
 /// Native home directory env var supported by GitHub Copilot CLI.
 pub const COPILOT_HOME_ENV: &str = "COPILOT_HOME";
-
-/// Credential/config filenames written under `COPILOT_HOME` after `copilot login`.
-const COPILOT_CREDENTIAL_FILES: &[&str] = &["config.json", "hosts.json"];
 
 /// Ambient host environment variables cleared before launching an isolated `copilot` profile.
 const COPILOT_STRIPPED_ENV_VARS: &[&str] = &[
@@ -108,58 +103,10 @@ impl Provider for CopilotAdapter {
     fn kind(&self) -> ProviderKind {
         COPILOT_SPEC.kind
     }
-
-    fn quota_source(&self) -> Option<&dyn QuotaSource> {
-        Some(self)
-    }
 }
 
 impl ProviderAdapter for CopilotAdapter {
     fn spec(&self) -> &'static ProviderSpec {
         &COPILOT_SPEC
-    }
-}
-
-impl QuotaSource for CopilotAdapter {
-    fn structured_reading(&self) -> Option<StructuredReading> {
-        Some(StructuredReading::QuotaServer(QuotaServer::CopilotServer))
-    }
-
-    fn probes_one_at_a_time(&self) -> bool {
-        true
-    }
-
-    fn probe_local(
-        &self,
-        account: &AccountConfig,
-        env_profile: &ProfileEnvironment,
-        _now: DateTime<Utc>,
-    ) -> Option<Result<ProbeOutput, ProviderError>> {
-        let has_profile_cred = COPILOT_CREDENTIAL_FILES
-            .iter()
-            .any(|name| env_profile.profile_dir.join(name).is_file());
-
-        if has_profile_cred {
-            Some(Err(ProviderError::AuthenticationUnverified {
-                account_id: account.id.clone(),
-            }))
-        } else {
-            Some(Err(ProviderError::AuthenticationRequired {
-                provider: ProviderKind::Copilot,
-                account_id: account.id.clone(),
-            }))
-        }
-    }
-
-    fn parse_usage_output(
-        &self,
-        _account: &AccountConfig,
-        _raw_output: &str,
-        _now: DateTime<Utc>,
-    ) -> Result<ProbeOutput, ProviderError> {
-        // There is no status command: the local reading always answers.
-        Err(ProviderError::ProbeNotImplemented {
-            provider: ProviderKind::Copilot,
-        })
     }
 }

@@ -1,6 +1,7 @@
 //! One reading of one account: which of the ways its provider offers is tried, in order.
 
 use crate::opencode::{self, copilot_probe_mutex};
+use crate::{ProbeOutput, QuotaServer, StructuredReading, UsageError, quota_source};
 use crate::{claude, rpc};
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
@@ -8,10 +9,8 @@ use std::path::Path;
 use std::process::Command as ProcessCommand;
 use std::time::Duration;
 use toly_core::{AccountConfig, ModelBucket};
+use toly_providers::ProfileEnvironment;
 use toly_providers::process::{Caller, account_executable, prepare_profile, run_bounded_output};
-use toly_providers::{
-    AdapterRegistry, ProbeOutput, ProviderError, QuotaServer, QuotaSource, StructuredReading,
-};
 use toly_store::XdgPaths;
 use tracing::warn;
 
@@ -34,10 +33,9 @@ pub fn read_account(
     now: DateTime<Utc>,
     caller: &dyn Caller,
 ) -> Result<ProbeOutput> {
-    let adapter = AdapterRegistry.adapter_for(account.provider);
-    let source = adapter.quota_source();
+    let source = quota_source(account.provider);
     let mutex = source
-        .is_some_and(QuotaSource::probes_one_at_a_time)
+        .is_some_and(crate::QuotaSource::probes_one_at_a_time)
         .then(|| copilot_probe_mutex(&account.id));
     let _lock = mutex.as_ref().map(|mutex| {
         mutex
@@ -49,7 +47,7 @@ pub fn read_account(
 
     let executable = account_executable(account, &paths.home_dir);
     let Some(source) = source else {
-        return Err(ProviderError::ProbeNotImplemented {
+        return Err(UsageError::ProbeNotImplemented {
             provider: account.provider,
         }
         .into());
@@ -100,7 +98,7 @@ pub fn read_account(
 
     let parsed = source.parse_usage_output(account, &combined, now);
     let reported_auth_failure = source.failed_status_may_ask_for_login()
-        && matches!(parsed, Err(ProviderError::AuthenticationRequired { .. }));
+        && matches!(parsed, Err(UsageError::AuthenticationRequired { .. }));
     if !output.status.success() && !reported_auth_failure {
         bail!(
             "probe '{}' exited with {}",
@@ -128,7 +126,7 @@ pub fn read_account(
 fn server_reading(
     account: &AccountConfig,
     executable: &Path,
-    env_profile: &toly_providers::ProfileEnvironment,
+    env_profile: &ProfileEnvironment,
     server: QuotaServer,
 ) -> Result<Option<ProbeOutput>> {
     let mut command = ProcessCommand::new(executable);
@@ -140,7 +138,7 @@ fn server_reading(
             return Ok(None);
         }
     };
-    let mut probe = toly_providers::parse_quota_snapshot(account.provider, &snapshot)?;
+    let mut probe = crate::parse_quota_snapshot(account.provider, &snapshot)?;
     if probe.windows.is_empty() {
         probe.windows.push(toly_core::QuotaWindow {
             window_name: "auth".to_owned(),
@@ -155,7 +153,7 @@ fn server_reading(
 fn probe_process(
     account: &AccountConfig,
     executable: &std::path::Path,
-    env_profile: &toly_providers::ProfileEnvironment,
+    env_profile: &ProfileEnvironment,
     args: &[String],
     caller: &dyn Caller,
 ) -> Result<std::process::Output> {

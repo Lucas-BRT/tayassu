@@ -1,17 +1,22 @@
 //! How the quota of an `agy` account is read.
 
-use crate::adapter::agy::{AGY_PROBE_TIMEOUT_SECS, AgyAdapter};
-use crate::adapter::{ProbeCommand, ProbeOutput};
-use crate::error::ProviderError;
-use crate::provider::QuotaSource;
+pub(crate) mod report;
+pub(crate) mod statusline;
+
+use crate::text::{AUTH_REQUIRED_MARKER, slugify, split_table_columns};
+use crate::{ProbeCommand, ProbeOutput, QuotaSource, UsageError};
 use chrono::{DateTime, Local, NaiveDateTime, Utc};
 use toly_core::{
     AGY_PROBE_COOLDOWN_REASON_PREFIX, AccountConfig, CooldownEntry, ModelBucket, ProviderKind,
     QuotaWindow, RemainingPercent,
 };
 
-/// Substring marker emitted by `agy` when a profile has no stored OAuth credentials.
-pub(in crate::adapter) const AGY_AUTH_REQUIRED_MARKER: &str = "authentication required";
+/// Timeout in seconds passed to `agy --print-timeout` during usage probes.
+pub const AGY_PROBE_TIMEOUT_SECS: u64 = 15;
+
+/// Reads the quota of an `agy` account.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct AgyUsage;
 
 /// Minimum number of whitespace-separated columns in an `agy /usage` quota row.
 const AGY_MIN_ROW_COLUMNS: usize = 3;
@@ -28,8 +33,8 @@ const COLON_TZ_OFFSET_LEN: usize = 6;
 /// Expected length of a compact timezone offset like `-0300`.
 const COMPACT_TZ_OFFSET_LEN: usize = 5;
 
-impl AgyAdapter {
-    fn normalize_bucket(group: &str) -> Result<ModelBucket, ProviderError> {
+impl AgyUsage {
+    fn normalize_bucket(group: &str) -> Result<ModelBucket, UsageError> {
         let lowered = group.trim().to_ascii_lowercase();
         let slug = if lowered.contains("gemini") {
             "gemini".to_owned()
@@ -39,7 +44,7 @@ impl AgyAdapter {
             slugify(group)
         };
 
-        slug.parse().map_err(|err| ProviderError::ParseUsage {
+        slug.parse().map_err(|err| UsageError::ParseUsage {
             provider: ProviderKind::Agy,
             reason: format!("invalid model group '{group}': {err}"),
         })
@@ -71,7 +76,7 @@ impl AgyAdapter {
             || window_col.contains("week")
     }
 
-    fn parse_reset_timestamp(raw: &str) -> Result<DateTime<Utc>, ProviderError> {
+    fn parse_reset_timestamp(raw: &str) -> Result<DateTime<Utc>, UsageError> {
         let trimmed = raw.trim();
         let normalized = normalize_offset_suffix(trimmed);
 
@@ -89,14 +94,14 @@ impl AgyAdapter {
             return Ok(utc_dt);
         }
 
-        Err(ProviderError::ParseUsage {
+        Err(UsageError::ParseUsage {
             provider: ProviderKind::Agy,
             reason: format!("unrecognized reset timestamp '{trimmed}'"),
         })
     }
 }
 
-impl QuotaSource for AgyAdapter {
+impl QuotaSource for AgyUsage {
     fn probe_command(&self) -> Option<ProbeCommand> {
         Some(ProbeCommand {
             args: vec![
@@ -114,12 +119,12 @@ impl QuotaSource for AgyAdapter {
         account: &AccountConfig,
         raw_output: &str,
         now: DateTime<Utc>,
-    ) -> Result<ProbeOutput, ProviderError> {
+    ) -> Result<ProbeOutput, UsageError> {
         if raw_output
             .to_ascii_lowercase()
-            .contains(AGY_AUTH_REQUIRED_MARKER)
+            .contains(AUTH_REQUIRED_MARKER)
         {
-            return Err(ProviderError::AuthenticationRequired {
+            return Err(UsageError::AuthenticationRequired {
                 provider: ProviderKind::Agy,
                 account_id: account.id.clone(),
             });
@@ -170,9 +175,9 @@ impl QuotaSource for AgyAdapter {
     }
 }
 
-impl AgyAdapter {
+impl AgyUsage {
     /// The quota rows of the tab-separated or column-aligned `/usage` text.
-    fn limits_from_text(text: &str) -> Result<Vec<AgyLimit>, ProviderError> {
+    fn limits_from_text(text: &str) -> Result<Vec<AgyLimit>, UsageError> {
         let mut limits = Vec::new();
         for line in text.lines() {
             let trimmed = line.trim();
@@ -236,8 +241,8 @@ struct AgyLimit {
     resets_at: Option<DateTime<Utc>>,
 }
 
-fn agy_parse_error(reason: impl Into<String>) -> ProviderError {
-    ProviderError::ParseUsage {
+fn agy_parse_error(reason: impl Into<String>) -> UsageError {
+    UsageError::ParseUsage {
         provider: ProviderKind::Agy,
         reason: reason.into(),
     }
@@ -256,9 +261,7 @@ fn json_answer(output: &str) -> Option<serde_json::Value> {
 /// The typed limits of a JSON answer; `None` when it has no groups of them, which
 /// leaves its text. A limit that cannot be read fails the whole answer, because leaving
 /// it out could hide an exhausted one.
-fn agy_limits_from_json(
-    answer: &serde_json::Value,
-) -> Result<Option<Vec<AgyLimit>>, ProviderError> {
+fn agy_limits_from_json(answer: &serde_json::Value) -> Result<Option<Vec<AgyLimit>>, UsageError> {
     let Some(groups) = answer["command"]["data"]["groups"].as_array() else {
         return Ok(None);
     };
@@ -267,14 +270,14 @@ fn agy_limits_from_json(
         let name = group["name"]
             .as_str()
             .ok_or_else(|| agy_parse_error("quota group without a name"))?;
-        let bucket = AgyAdapter::normalize_bucket(name)?;
+        let bucket = AgyUsage::normalize_bucket(name)?;
         let entries = group["buckets"]
             .as_array()
             .ok_or_else(|| agy_parse_error("quota group without limits"))?;
         for entry in entries {
             let window_name = entry["name"]
                 .as_str()
-                .map(AgyAdapter::normalize_window_name)
+                .map(AgyUsage::normalize_window_name)
                 .ok_or_else(|| agy_parse_error("quota limit without a name"))?;
             // A disabled limit reports itself as full, so this is checked first.
             let (remaining, resets_at) = if entry["disabled"].as_bool() == Some(true) {
@@ -283,7 +286,7 @@ fn agy_limits_from_json(
                 let resets_at = entry["reset_time"]
                     .as_str()
                     .filter(|time| !time.is_empty())
-                    .map(AgyAdapter::parse_reset_timestamp)
+                    .map(AgyUsage::parse_reset_timestamp)
                     .transpose()?;
                 (
                     Some(percent_of_fraction(&entry["remaining_fraction"])?),
@@ -308,65 +311,13 @@ fn agy_limits_from_json(
     clippy::cast_sign_loss,
     reason = "the validated percentage fits in u8"
 )]
-fn percent_of_fraction(value: &serde_json::Value) -> Result<RemainingPercent, ProviderError> {
+fn percent_of_fraction(value: &serde_json::Value) -> Result<RemainingPercent, UsageError> {
     let fraction = value
         .as_f64()
         .filter(|fraction| (0.0..=1.0).contains(fraction))
         .ok_or_else(|| agy_parse_error("invalid remaining fraction"))?;
     let percent = (fraction * f64::from(toly_core::MAX_REMAINING_PERCENT)).ceil() as u8;
     RemainingPercent::try_from(percent).map_err(|_| agy_parse_error("invalid remaining fraction"))
-}
-
-pub(in crate::adapter) fn slugify(raw: &str) -> String {
-    let mut result = String::with_capacity(raw.len());
-    let mut prev_dash = false;
-    for ch in raw.trim().to_ascii_lowercase().chars() {
-        if ch.is_ascii_alphanumeric() {
-            result.push(ch);
-            prev_dash = false;
-        } else if !prev_dash && !result.is_empty() {
-            result.push('-');
-            prev_dash = true;
-        }
-    }
-    result.trim_end_matches('-').to_owned()
-}
-
-/// Splits a whitespace-aligned table row on runs of two or more ASCII spaces.
-pub(in crate::adapter) fn split_table_columns(line: &str) -> Vec<&str> {
-    if line.contains('\t') {
-        return line
-            .split('\t')
-            .map(str::trim)
-            .filter(|segment| !segment.is_empty())
-            .collect();
-    }
-
-    let mut columns = Vec::new();
-    let bytes = line.as_bytes();
-    let mut start = 0;
-    let mut idx = 0;
-
-    while idx < bytes.len() {
-        if bytes[idx] == b' ' && idx + 1 < bytes.len() && bytes[idx + 1] == b' ' {
-            let segment = line[start..idx].trim();
-            if !segment.is_empty() {
-                columns.push(segment);
-            }
-            while idx < bytes.len() && bytes[idx] == b' ' {
-                idx += 1;
-            }
-            start = idx;
-        } else {
-            idx += 1;
-        }
-    }
-
-    let tail = line[start..].trim();
-    if !tail.is_empty() {
-        columns.push(tail);
-    }
-    columns
 }
 
 /// Expands short timezone offsets (`-03`, `+05`) into `+HHMM` / `-HHMM` for `chrono`.
