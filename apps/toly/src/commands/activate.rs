@@ -1,5 +1,5 @@
 use crate::app::{App, Execute};
-use crate::shell::{DEFAULT_SHELL_PROVIDERS, ShellKind};
+use crate::integrations::shell::{DEFAULT_SHELL_PROVIDERS, ShellKind};
 use anyhow::{Context, Result};
 use clap::Args;
 use std::io::Write;

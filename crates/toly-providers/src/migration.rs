@@ -151,7 +151,11 @@ mod migration_tests {
         let first = dir.path().join("first");
         fs::write(&first, b"credential").expect("write source");
         let missing = dir.path().join("missing");
-        let account = AccountConfig::new("work".parse().expect("id"), ProviderKind::Claude, "work");
+        let account = AccountConfig::new(
+            "work".parse().expect("id"),
+            ProviderKind::Claude,
+            "work".parse().expect("label"),
+        );
         let profile = AdapterRegistry
             .adapter_for(ProviderKind::Claude)
             .build_environment(&account, &dir.path().join("profiles"));
@@ -313,3 +317,6 @@ fn mig_file(
         removable_on_move,
     }
 }
+
+#[cfg(test)]
+mod tests;

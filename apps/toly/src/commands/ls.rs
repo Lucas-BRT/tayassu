@@ -1,6 +1,6 @@
 use crate::app::{App, Execute};
+use crate::integrations::shell::{model_candidates, provider_candidates};
 use crate::render::StatusTable;
-use crate::shell::{model_candidates, provider_candidates};
 use anyhow::{Context, Result};
 use chrono::Utc;
 use clap::Args;

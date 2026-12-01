@@ -241,14 +241,16 @@ impl AccountRouter {
             && requested == &ModelBucket::default_bucket()
             && let Some(status) = status
         {
-            let mut families = status.windows.iter().filter(|window| {
-                matches!(window.bucket.as_str(), "claude" | "gemini")
-                    && window.remaining.is_some()
-                    && window.resets_at.is_none_or(|reset| reset > now)
-            });
-            if let Some(first) = families.next() {
-                return std::iter::once(first)
-                    .chain(families)
+            let families = || {
+                status.windows.iter().filter(|window| {
+                    matches!(window.bucket.as_str(), "claude" | "gemini")
+                        && window.remaining.is_some()
+                })
+            };
+            // With no current reading there is nothing to choose a family by. With one,
+            // a family whose reset has passed competes too: it has quota again.
+            if families().any(|window| !window.has_reset_at(now)) {
+                return families()
                     .map(|window| &window.bucket)
                     .filter(|bucket| self.accepts(Some(status), bucket, now))
                     .max_by_key(|bucket| {
@@ -347,7 +349,7 @@ impl AccountRouter {
         match self.policy {
             SelectionPolicy::Priority => {
                 candidates.sort_by_key(|(account, status, bucket)| {
-                    let active = status.map_or(0, |st| st.active_sessions);
+                    let active = status.map_or(0, |st| st.sessions.count());
                     let remaining = status.and_then(|st| st.quota_rank(bucket, now));
                     (
                         account.priority,
@@ -359,7 +361,7 @@ impl AccountRouter {
             }
             SelectionPolicy::MostQuota => {
                 candidates.sort_by_key(|(account, status, bucket)| {
-                    let active = status.map_or(0, |st| st.active_sessions);
+                    let active = status.map_or(0, |st| st.sessions.count());
                     let remaining = status.and_then(|st| st.quota_rank(bucket, now));
                     (
                         Reverse(remaining),
@@ -371,7 +373,7 @@ impl AccountRouter {
             }
             SelectionPolicy::SoonestReset => {
                 candidates.sort_by_key(|(account, status, bucket)| {
-                    let active = status.map_or(0, |st| st.active_sessions);
+                    let active = status.map_or(0, |st| st.sessions.count());
                     let reset_ts = status
                         .and_then(|st| st.soonest_reset(bucket, now))
                         .map_or(i64::MAX, |dt| dt.timestamp());
@@ -417,3 +419,6 @@ impl AccountRouter {
         Err(CoreError::NoAvailableAccountInChain)
     }
 }
+
+#[cfg(test)]
+mod tests;

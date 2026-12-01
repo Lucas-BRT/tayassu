@@ -8,6 +8,7 @@ integration. Account ids such as `claude-work` are placeholders.
 - [Quota buckets](#quota-buckets)
 - [Fallback chains](#fallback-chains)
 - [Per-project settings](#per-project-settings)
+- [Routing in the dashboard](#routing-in-the-dashboard)
 - [Failover after a rate limit](#failover-after-a-rate-limit)
 - [Requiring measured quota](#requiring-measured-quota)
 - [Automatic routing](#automatic-routing)
@@ -23,11 +24,23 @@ integration. Account ids such as `claude-work` are placeholders.
    is. Cooldowns, quota and the `enabled` flag do not block it.
 2. With a [fallback chain](#fallback-chains), the chain targets are tried in
    order. Resume and project preferences are ignored.
-3. If the agent arguments contain `-c`, `--continue`, `-r`, `--resume` or
-   `--conversation`, toly reuses the account last started in this directory for
-   that provider, even if it is disabled or in cooldown (a warning is logged for
-   a cooldown). With `--require-quota` the command fails instead when that
-   account has no confirmed quota.
+3. If the agent arguments resume a conversation, toly reuses the account last
+   started in this directory for that provider, even if it is disabled or in
+   cooldown (a warning is logged for a cooldown). With `--require-quota` the
+   command fails instead when that account has no confirmed quota. **Unreleased:**
+   resuming is read as each CLI words it:
+
+   | Provider | Resumes with |
+   | --- | --- |
+   | `claude` | `-c`, `--continue`, `-r`, `--resume`, `--from-pr`, `--teleport` |
+   | `codex` | the `resume` and `fork` subcommands, also after `exec` |
+   | `copilot` | `--continue`, `-r`, `--resume` |
+   | `agy` | `-c`, `--continue`, `-r`, `--resume`, `--conversation` |
+   | `opencode` | `-c`, `--continue`, `-s`, `--session` |
+   | `custom` | `-c`, `--continue`, `-r`, `--resume`, `--conversation` |
+
+   Version 0.6.1 and earlier use the last row for every provider, so they also take
+   the `-c` setting option of Codex for a resume.
 4. The account preferred in `.toly.toml` is used if it is enabled and
    eligible.
 5. Otherwise the [policy](#routing-policies) ranks the eligible accounts.
@@ -90,7 +103,8 @@ quota left.
 ## Fallback chains
 
 A chain is an ordered list of `provider:bucket` targets, which may cross
-providers. Define it in `config.toml`; there is no command that edits chains. A
+providers. Define it in `config.toml` or, **Unreleased**, on the
+[routing screen](#routing-in-the-dashboard); there is no command that edits chains. A
 target without `:bucket` means `default`.
 
 ```toml
@@ -107,9 +121,31 @@ toly run --chain coding
 ```
 
 Targets are tried in order. The first one with an eligible account wins, and the
-policy ranks the accounts inside that target. The arguments after `--` are passed
-to whichever CLI wins, so only use arguments that every CLI in the chain
-understands.
+policy ranks the accounts inside that target. **Unreleased:** write the arguments
+after `--` for the CLI of the chain's first target. When the run starts on, or
+[fails over to](#arguments-on-another-provider), another provider, toly rewrites
+them. Version 0.6.1 and earlier pass them as written to whichever CLI wins.
+
+### Built-in chains
+
+**Unreleased:** two chains need no configuration. Each has one target, in the
+`default` bucket, for every provider with an enabled account:
+
+| Chain | Order of the providers |
+| --- | --- |
+| `all-priority` | By the lowest priority number among their enabled accounts. Equal numbers keep the order of the accounts in `config.toml`. |
+| `all-quota` | By the most quota left on one of their accounts at the last reading, an unlimited plan first and a provider without a reading last. Ties keep the order of `all-priority`. |
+
+```bash
+toly run --chain all-quota --dry-run
+toly use --chain all-priority      # default chain of this project
+```
+
+toly does not probe to order them: use [`--require-quota`](#requiring-measured-quota)
+to measure first. The policy still chooses among the accounts of a target. For
+both chains, arguments are taken as written for the first provider of
+`all-priority`, since the order of `all-quota` moves. A chain you configure under
+one of these names replaces the built-in one.
 
 ## Per-project settings
 
@@ -143,6 +179,30 @@ toly searches from the current directory upwards and uses the first
 `.git`. For safety, it also stops at a directory that is writable by everyone or
 not owned by you, and ignores a file with those properties.
 
+## Routing in the dashboard
+
+**Unreleased:** `/routing` on the home opens the routing screen, with two tabs
+(`tab` switches):
+
+- **settings:** this project's policy, saying whether it is its own or the global
+  one, its default chain, the preferred account of each provider, and the global
+  policy. `enter` lists the values; picking one saves it. A project setting can
+  also be cleared, which `toly use` cannot do.
+- **chains:** every chain and its targets, with the present order of the built-in
+  ones. `enter` edits one of yours, `n` creates one and `d` deletes one after
+  asking, starting on cancel. In the editor `a` adds a target after the selected
+  one, `d` removes it, `K` and `J` move it, `enter` saves and `esc` discards.
+  The targets offered are the `default` limit of each provider that has an account
+  and every other limit or model a probe of those accounts showed. A new name has
+  up to 32 letters, digits, hyphens or underscores. Built-in chains cannot be
+  changed. Deleting a chain does not edit the projects that name it; the screen
+  warns only about the current one.
+
+A project change goes to the `.toly.toml` that covers the directory, creating one
+there if there is none. Like `toly use`, it rewrites the file, so comments are
+lost. **Unreleased:** neither writes over a `.toly.toml` that toly ignores: a
+link, a file anybody can write, or one of another user.
+
 ## Failover after a rate limit
 
 Failover is on by default for `toly run`. It happens when all of these are
@@ -162,6 +222,26 @@ continue the failed conversation. The cooldown lasts as long as the message says
 or 5 hours if toly cannot read a duration. The cooldown is recorded even when
 no retry follows.
 
+A later quota reading removes a detected cooldown when the quota windows that
+cover it all have quota left. **Unreleased:** for `agy` on its default model, no
+window covers the cooldown, because toly cannot tell whether that model is a
+Claude or a Gemini one. It is removed when all the windows of either family have
+quota left; a family that is used up stays blocked.
+
+**Unreleased:** toly keeps the model the agent's arguments asked for, and the one
+`--require-quota` adds, with the cooldown. When an OpenCode run named none, toly
+finds the session of that run with `opencode session list` and reads the model of
+the message that failed with `opencode session export`. The export holds the
+conversation: toly takes only the model from it and saves and logs nothing else.
+The model stays unknown unless exactly one session of the directory changed
+during the run, for example when you use two at once.
+
+For an OpenCode cooldown on `default`, a reading removes it when the integration
+serving that model reports quota and all its windows have some left. The cooldown
+stays until it ends when the model is unknown or not in the account's catalog, or
+when its integration reports no quota. A cooldown saved before this change has no
+model.
+
 Limits worth knowing: detection reads only standard error, so a limit that a CLI
 shows only on standard output or inside its interactive screen is not seen; a CLI
 that exits successfully never triggers it; and
@@ -172,6 +252,40 @@ toly run claude --no-failover
 ```
 
 `--no-failover` and `--require-quota` cannot be combined with a named account.
+
+### Arguments on another provider
+
+**Unreleased:** the arguments are taken as written for the provider you named or,
+with a chain, for its first target. When the run starts on another provider or
+fails over to one, they are rewritten. That also holds for the temporary chain of
+`auto run`, whose first provider is the one with the best account priority. A
+named account gets the arguments as you wrote them. Only four things are carried:
+the prompt, answering without the interface (such as `claude -p` or
+`codex exec`), plan mode, and a model, which needs
+[a name configured](configuration.md#model-names-on-other-providers) for the
+target. Without one the model counts as left behind. The interface of OpenCode
+takes no model, so one is carried to it only for `opencode run`.
+
+- When everything is carried, the run goes on as usual; at launch toly prints the
+  rewritten command.
+- When something is not, toly lists each item and what leaving it out does, shows
+  the command, and goes on only if you type `y` and press Enter. It warns when
+  the next CLI may be allowed to do more, because a restriction or an option toly
+  does not know is among them. Without a terminal that account is not launched.
+- Permission and sandbox options are never carried. The next CLI uses its own
+  settings and defaults.
+- Conversations stay with their provider, and the arguments of a `custom` CLI are
+  never carried.
+
+`--dry-run` shows what each other provider of the targets would be given. The
+option names come from Claude Code 2.1.332, Codex CLI 0.172.0, GitHub Copilot CLI
+1.0.117, `agy` 1.5.20 and OpenCode 2.4.2. Only two rewritten commands have been
+run against a real CLI, each with a prompt that starts with `--` after the `--`
+separator. OpenCode 2.4.2 answered `opencode run --model <model> -- <prompt>`.
+Claude Code 2.1.332 read `claude -p --model haiku --permission-mode plan --
+<prompt>` without an argument error, but its login had expired, so no model
+answered. Both runs had extra options that only limited what the test did. The
+interactive forms and the other CLIs have not been run.
 
 ## Requiring measured quota
 
@@ -340,6 +454,9 @@ toly cooldown ls
 toly cooldown set claude-work --minutes 90 --reason "keep for tomorrow"
 toly cooldown clear claude-work
 ```
+
+**Unreleased:** a limit toly detects on the same bucket is recorded next to your
+cooldown instead of replacing it, so a later reading cannot lift yours.
 
 `set` defaults to 300 minutes. `set` and `clear` act on the `default` bucket
 unless you pass `--model`; a `default` cooldown blocks every bucket of the

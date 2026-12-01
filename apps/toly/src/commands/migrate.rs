@@ -1,8 +1,8 @@
 use crate::app::{App, Execute};
-use crate::artifacts::SystemdTimer;
-use crate::legacy::LegacyData;
-use crate::legacy_integrations::{LegacyShellHooks, LegacyTimer};
-use crate::systemd::Systemctl;
+use crate::integrations::artifacts::SystemdTimer;
+use crate::integrations::systemd::Systemctl;
+use crate::legacy::data::LegacyData;
+use crate::legacy::integrations::{LegacyShellHooks, LegacyTimer};
 use anyhow::{Context, Result, bail};
 use std::env;
 use std::io::{self, BufRead, Write};

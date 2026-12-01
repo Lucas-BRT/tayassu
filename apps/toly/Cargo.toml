@@ -23,8 +23,6 @@ clap.workspace = true
 clap_complete.workspace = true
 crossterm.workspace = true
 ratatui.workspace = true
-portable-pty.workspace = true
-vt100.workspace = true
 ureq.workspace = true
 tempfile.workspace = true
 signal-hook.workspace = true
@@ -32,6 +30,7 @@ toly-core.workspace = true
 toly-mascot.workspace = true
 toly-providers.workspace = true
 toly-store.workspace = true
+toly-usage.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 

@@ -2,10 +2,11 @@
 
 use super::theme::Theme;
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Rect};
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
+use toly_mascot::{Appearance, Mascot};
 
 /// Smallest terminal the interface is drawn in.
 pub(super) const MIN_COLUMNS: u16 = 80;
@@ -134,4 +135,49 @@ pub(super) fn panel(title: String, active: bool, theme: &Theme) -> Block<'static
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
         .border_style(if active { theme.accent() } else { theme.line() })
+}
+
+/// A line of a list, marked and styled when it is the selected one.
+pub(super) fn choice_line(theme: &Theme, selected: bool, text: &str) -> Line<'static> {
+    let marker = if selected { "> " } else { "  " };
+    let line = Line::raw(format!("{marker}{text}"));
+    if selected {
+        line.style(theme.selected())
+    } else {
+        line
+    }
+}
+
+/// A rule and, under it, the keys of the screen with what they do.
+pub(super) fn render_footer(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    keys: &[(&str, &str)],
+    theme: &Theme,
+) {
+    let [rule, footer] =
+        Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(area);
+    frame.render_widget(
+        Block::default()
+            .borders(Borders::TOP)
+            .border_style(theme.line()),
+        rule,
+    );
+    let spans: Vec<_> = keys
+        .iter()
+        .flat_map(|(key, action)| {
+            [
+                Span::styled(format!(" {key} "), theme.heading()),
+                Span::raw(format!("{action} ")),
+            ]
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(Line::from(spans)), footer);
+}
+
+/// Whether armadillos are drawn. As text only, the screens say each state themselves,
+/// next to where the drawing would be: the mascot's own word names its posture, which
+/// several states share.
+pub(super) fn draws_armadillos(mascot: Mascot) -> bool {
+    mascot.appearance == Appearance::Armadillo
 }

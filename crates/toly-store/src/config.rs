@@ -1,11 +1,15 @@
 use crate::atomic::{FileLock, Persistable, StorageFormat};
 use crate::error::StoreError;
+use crate::refresh_interval::RefreshInterval;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
-use toly_core::{AccountConfig, AccountId, FallbackTarget, ProviderKind, SelectionPolicy};
+use toly_core::{
+    AccountConfig, AccountId, ChainName, FallbackTarget, ModelName, ProviderKind, SelectionPolicy,
+    Shade,
+};
 
 /// Sibling lock filename for configuration read-modify-write operations.
 const CONFIG_LOCK_FILE_NAME: &str = "config.lock";
@@ -40,41 +44,82 @@ pub enum ThemeSetting {
     Light,
 }
 
-/// Longest a dashboard reading may age before it is read again, per provider, in seconds.
-/// Zero stops the automatic refresh of that provider.
+/// What stands for each account on the terminal interface.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MascotSetting {
+    #[default]
+    Armadillo,
+    /// No drawing, for terminals that do not render it well: the state in words.
+    Text,
+}
+
+/// Whether the first run setup of the terminal interface is still to be offered.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SetupProgress {
+    #[default]
+    Pending,
+    /// It was finished or skipped.
+    Done,
+}
+
+/// Whether `value` needs no line in the file.
+fn is_unset<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
+/// Longest a dashboard reading may age before it is read again, per provider.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RefreshSettings {
     /// Whether the dashboard refreshes by itself at all.
     pub enabled: bool,
-    pub agy: u64,
-    pub claude: u64,
-    pub codex: u64,
-    pub copilot: u64,
-    pub opencode: u64,
+    pub agy: RefreshInterval,
+    pub claude: RefreshInterval,
+    pub codex: RefreshInterval,
+    pub copilot: RefreshInterval,
+    pub opencode: RefreshInterval,
 }
 
 impl RefreshSettings {
     /// Providers publish no safe polling rate, so the default asks rarely.
-    const DEFAULT_SECONDS: u64 = 5 * 60;
+    const DEFAULT: RefreshInterval = RefreshInterval::from_mins(5);
     /// The Claude usage endpoint is reported to reject frequent requests.
-    const CLAUDE_SECONDS: u64 = 10 * 60;
-    /// Shortest interval honoured; smaller values are raised to it.
-    const MIN_SECONDS: u64 = 60;
+    const CLAUDE: RefreshInterval = RefreshInterval::from_mins(10);
 
-    /// How often to refresh an account of `provider`; `None` when it is not refreshed.
+    /// The interval chosen for `provider`, whether or not refreshing is on. A custom CLI
+    /// has no quota to read.
     #[must_use]
-    pub fn interval(&self, provider: ProviderKind) -> Option<Duration> {
-        let seconds = match provider {
+    pub const fn chosen(&self, provider: ProviderKind) -> RefreshInterval {
+        match provider {
             ProviderKind::Agy => self.agy,
             ProviderKind::Claude => self.claude,
             ProviderKind::Codex => self.codex,
             ProviderKind::Copilot => self.copilot,
             ProviderKind::Opencode => self.opencode,
-            // A custom CLI has no quota to read.
-            ProviderKind::Custom => 0,
-        };
-        (self.enabled && seconds > 0).then(|| Duration::from_secs(seconds.max(Self::MIN_SECONDS)))
+            ProviderKind::Custom => RefreshInterval::OFF,
+        }
+    }
+
+    /// Chooses the interval of `provider`; a custom CLI keeps none.
+    pub const fn choose(&mut self, provider: ProviderKind, interval: RefreshInterval) {
+        match provider {
+            ProviderKind::Agy => self.agy = interval,
+            ProviderKind::Claude => self.claude = interval,
+            ProviderKind::Codex => self.codex = interval,
+            ProviderKind::Copilot => self.copilot = interval,
+            ProviderKind::Opencode => self.opencode = interval,
+            ProviderKind::Custom => {}
+        }
+    }
+
+    /// How often to refresh an account of `provider`; `None` when it is not refreshed.
+    #[must_use]
+    pub fn interval(&self, provider: ProviderKind) -> Option<Duration> {
+        self.enabled
+            .then(|| self.chosen(provider).duration())
+            .flatten()
     }
 
     fn is_default(&self) -> bool {
@@ -86,11 +131,11 @@ impl Default for RefreshSettings {
     fn default() -> Self {
         Self {
             enabled: true,
-            agy: Self::DEFAULT_SECONDS,
-            claude: Self::CLAUDE_SECONDS,
-            codex: Self::DEFAULT_SECONDS,
-            copilot: Self::DEFAULT_SECONDS,
-            opencode: Self::DEFAULT_SECONDS,
+            agy: Self::DEFAULT,
+            claude: Self::CLAUDE,
+            codex: Self::DEFAULT,
+            copilot: Self::DEFAULT,
+            opencode: Self::DEFAULT,
         }
     }
 }
@@ -110,6 +155,12 @@ pub struct AppConfig {
     /// Colour theme of the terminal interface.
     #[serde(default)]
     pub theme: ThemeSetting,
+    /// Whether the armadillo is drawn.
+    #[serde(default, skip_serializing_if = "is_unset")]
+    pub mascot: MascotSetting,
+    /// The first run setup of the terminal interface.
+    #[serde(default, skip_serializing_if = "is_unset")]
+    pub setup: SetupProgress,
     /// Whether the terminal interface captures the mouse. Off by default, since capturing
     /// it takes over the terminal's own text selection.
     #[serde(default)]
@@ -123,7 +174,11 @@ pub struct AppConfig {
     pub statusline_bridge: bool,
     /// Named cross-provider fallback chains (e.g. `claude = ["agy:claude", "claude:default"]`).
     #[serde(default)]
-    pub fallback_chains: BTreeMap<String, Vec<FallbackTarget>>,
+    pub fallback_chains: BTreeMap<ChainName, Vec<FallbackTarget>>,
+    /// The names one model has in each CLI, one model per entry, used to carry a model
+    /// over when a run moves to another provider.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub model_equivalents: Vec<BTreeMap<ProviderKind, ModelName>>,
     /// Configured subscription accounts.
     #[serde(default)]
     pub accounts: Vec<AccountConfig>,
@@ -136,10 +191,13 @@ impl Default for AppConfig {
             update_check: true,
             animations: AnimationSetting::default(),
             theme: ThemeSetting::default(),
+            mascot: MascotSetting::default(),
+            setup: SetupProgress::default(),
             mouse: false,
             statusline_bridge: false,
             refresh: RefreshSettings::default(),
             fallback_chains: BTreeMap::new(),
+            model_equivalents: Vec::new(),
             accounts: Vec::new(),
         }
     }
@@ -151,6 +209,21 @@ impl Persistable for AppConfig {
 }
 
 impl AppConfig {
+    /// The name on `to` of the model `from` calls `model`, from the first entry that
+    /// names it on both.
+    #[must_use]
+    pub fn model_equivalent(
+        &self,
+        from: ProviderKind,
+        model: &str,
+        to: ProviderKind,
+    ) -> Option<&ModelName> {
+        self.model_equivalents
+            .iter()
+            .filter(|names| names.get(&from).is_some_and(|name| name.as_str() == model))
+            .find_map(|names| names.get(&to))
+    }
+
     /// Loads `config.toml` from `path`, returning an empty default config if the file does not exist.
     ///
     /// # Errors
@@ -296,7 +369,7 @@ impl AppConfig {
         &self,
         provider: ProviderKind,
         shades_in: impl Fn(ProviderKind) -> usize,
-    ) -> u8 {
+    ) -> Shade {
         let main = self.accounts_by_connection().first().map(|main| &main.id);
         let wearers = |shade: u8| {
             self.accounts
@@ -304,14 +377,16 @@ impl AppConfig {
                 .filter(|account| {
                     Some(&account.id) != main
                         && account.provider == provider
-                        && account.shade == Some(shade)
+                        && account.shade == Some(Shade::new(shade))
                 })
                 .count()
         };
         let shades = u8::try_from(shades_in(provider)).unwrap_or(u8::MAX);
-        (0..shades)
-            .min_by_key(|&shade| wearers(shade))
-            .unwrap_or_default()
+        Shade::new(
+            (0..shades)
+                .min_by_key(|&shade| wearers(shade))
+                .unwrap_or_default(),
+        )
     }
 
     /// Removes an account configuration by `id`. Returns `true` if removed.
@@ -328,3 +403,6 @@ impl AppConfig {
         self.accounts.len() < before
     }
 }
+
+#[cfg(test)]
+mod tests;

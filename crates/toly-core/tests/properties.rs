@@ -46,6 +46,7 @@ proptest! {
             bucket: ModelBucket::default(),
             resets_at: now + TimeDelta::seconds(offset),
             reason: "test".to_owned(),
+ ran_model: None,
         };
         prop_assert_eq!(cooldown.is_active(now), offset > 0);
         prop_assert_eq!(cooldown.remaining(now), (offset > 0).then(|| TimeDelta::seconds(offset)));
@@ -70,12 +71,23 @@ fn identifier_length_boundaries_are_enforced() {
 }
 
 #[test]
+fn an_alias_of_a_model_catalog_is_a_bucket() {
+    // `OpenRouter` names its "latest" aliases with a tilde, as `opencode models` lists them.
+    let alias = "openrouter/~moonshotai/kimi-pro-latest";
+
+    let bucket: ModelBucket = alias.parse().expect("alias");
+
+    assert_eq!(bucket.as_str(), alias);
+}
+
+#[test]
 fn cooldown_expires_at_the_reset_instant() {
     let now = Utc::now();
     let cooldown = CooldownEntry {
         bucket: ModelBucket::default(),
         resets_at: now,
         reason: "test".to_owned(),
+        ran_model: None,
     };
     assert!(!cooldown.is_active(now));
     assert_eq!(cooldown.remaining(now), None);

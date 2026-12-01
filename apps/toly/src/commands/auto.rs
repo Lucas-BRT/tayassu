@@ -1,11 +1,11 @@
 use crate::app::{App, Execute};
-use crate::observer::Unattended;
-use crate::probing::probe_accounts;
-use crate::routing::RunRequest;
-use crate::shell::chain_candidates;
-use crate::systemd::{
-    DEFAULT_PROBE_INTERVAL_MINUTES, SYSTEMD_SERVICE_NAME, SYSTEMD_TIMER_NAME, SystemdUnits,
+use crate::integrations::shell::chain_candidates;
+use crate::integrations::systemd::{
+    DEFAULT_PROBE_INTERVAL, SYSTEMD_SERVICE_NAME, SYSTEMD_TIMER_NAME, SystemdUnits,
 };
+use crate::probing::probe_accounts;
+use crate::run::observer::Unattended;
+use crate::run::routing::RunRequest;
 use anyhow::{Context, Result};
 use clap::{Args, Subcommand};
 use clap_complete::ArgValueCandidates;
@@ -13,7 +13,7 @@ use std::env;
 use std::io::Write;
 use std::path::Path;
 use std::process::Command as ProcessCommand;
-use toly_core::{FallbackTarget, ModelBucket};
+use toly_core::{ChainName, FallbackTarget, ModelBucket};
 use toly_store::ProjectConfig;
 
 /// Automatic routing and background probing.
@@ -29,7 +29,7 @@ enum AutoAction {
     Run {
         /// Override the configured fallback chain.
         #[arg(long, add = ArgValueCandidates::new(chain_candidates))]
-        chain: Option<String>,
+        chain: Option<ChainName>,
         /// Show the selected target using the last recorded quota.
         #[arg(long)]
         dry_run: bool,
@@ -41,15 +41,21 @@ enum AutoAction {
     Probe,
 }
 
+/// The configured chain `auto` runs when it is given none.
+const DEFAULT_CHAIN: &str = "auto";
+
+/// The name of the chain made for one run when there is no configured one.
+const AUTOMATIC_CHAIN: &str = "__automatic";
+
 impl Auto {
-    fn resolve_chain(app: &mut App, chain: Option<String>) -> Result<Option<String>> {
+    fn resolve_chain(app: &mut App, chain: Option<ChainName>) -> Result<Option<ChainName>> {
         let project_chain = ProjectConfig::discover(&env::current_dir()?)?
             .and_then(|(_, config)| config.fallback_chain);
         let chain = chain.or(project_chain).or_else(|| {
             app.config
                 .fallback_chains
-                .contains_key("auto")
-                .then(|| "auto".to_owned())
+                .get_key_value(DEFAULT_CHAIN)
+                .map(|(name, _)| name.clone())
         });
         Ok(chain.or_else(|| {
             let mut accounts: Vec<_> = app
@@ -74,7 +80,7 @@ impl Auto {
             if targets.is_empty() {
                 return None;
             }
-            let name = "__automatic".to_owned();
+            let name: ChainName = AUTOMATIC_CHAIN.parse().expect("a valid chain name");
             app.config.fallback_chains.insert(name.clone(), targets);
             Some(name)
         }))
@@ -130,7 +136,7 @@ impl Auto {
         if !service.exists() && !timer.exists() {
             SystemdUnits::new(
                 env::current_exe().context("failed to resolve current binary")?,
-                DEFAULT_PROBE_INTERVAL_MINUTES,
+                DEFAULT_PROBE_INTERVAL,
             )
             .install_to(&dir)?;
         } else {

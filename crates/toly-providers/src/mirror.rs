@@ -4,6 +4,7 @@
 use crate::isolation::SharedLink;
 use std::fs;
 use std::path::{Path, PathBuf};
+use toly_core::RelativeLink;
 
 /// Roots owned by a harness (union of all adapters). Never mirrored: they hold per-account
 /// credentials or state, so each profile keeps its own copy.
@@ -151,8 +152,11 @@ fn walk(real_home: &Path, rel: &Path, skip: &[PathBuf], out: &mut Vec<SharedLink
         {
             continue;
         }
-        if let Some(text) = child.to_str() {
-            out.push(SharedLink::same(text));
+        if let Some(link) = child
+            .to_str()
+            .and_then(|text| text.parse::<RelativeLink>().ok())
+        {
+            out.push(SharedLink::same(link));
         }
     }
 }

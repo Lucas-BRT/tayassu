@@ -1,6 +1,6 @@
 use crate::app::{App, Execute};
+use crate::integrations::shell::probe_target_candidates;
 use crate::probing::probe_accounts;
-use crate::shell::probe_target_candidates;
 use anyhow::{Result, bail};
 use clap::Args;
 use clap_complete::ArgValueCandidates;

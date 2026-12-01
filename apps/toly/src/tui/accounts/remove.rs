@@ -1,6 +1,8 @@
 //! Removing the account in detail: keep its profile folder, or delete it after its
 //! name is typed.
 
+use crate::tui::accounts::AccountsEffect;
+use crate::tui::accounts::AccountsState;
 use crossterm::event::KeyCode;
 use toly_core::AccountId;
 
@@ -110,5 +112,44 @@ impl RemoveForm {
             account: self.account.clone(),
             purge,
         })
+    }
+}
+
+impl AccountsState {
+    /// A key given to the open removal question, which every key is while it is open.
+    pub(in crate::tui::accounts) fn handle_removal_key(&mut self, code: KeyCode) -> AccountsEffect {
+        let Some(form) = &mut self.removal else {
+            return AccountsEffect::None;
+        };
+        let effect = match form.handle_key(code) {
+            Answered::Open => {
+                self.notice = None;
+                return AccountsEffect::None;
+            }
+            Answered::Refused(why) => {
+                self.notice = Some(why.to_owned());
+                return AccountsEffect::None;
+            }
+            Answered::Cancelled => AccountsEffect::None,
+            Answered::Remove(removal) => AccountsEffect::Remove(removal),
+        };
+        self.removal = None;
+        self.notice = None;
+        effect
+    }
+
+    /// Adds the size of the profile folder to the open removal question.
+    pub(in crate::tui) fn set_profile_size(&mut self, account: &AccountId, size: FolderSize) {
+        if let Some(form) = &mut self.removal
+            && form.account == *account
+        {
+            form.size = Some(size);
+        }
+    }
+
+    /// Leaves the detail of an account that is gone.
+    pub(in crate::tui) fn removed(&mut self) {
+        self.detail = None;
+        self.selected = None;
     }
 }

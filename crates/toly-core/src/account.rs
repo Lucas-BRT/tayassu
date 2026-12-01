@@ -1,4 +1,6 @@
+use crate::account_values::{AccountLabel, DEFAULT_ACCOUNT_PRIORITY, Priority, Shade};
 use crate::error::CoreError;
+use crate::relative_link::RelativeLink;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -13,9 +15,6 @@ pub const MAX_MODEL_BUCKET_LEN: usize = 64;
 
 /// Default model bucket used when no specific sub-model is requested.
 pub const DEFAULT_MODEL_BUCKET: &str = "default";
-
-/// Default account selection priority (lower value = higher preference).
-pub const DEFAULT_ACCOUNT_PRIORITY: u8 = 50;
 
 /// Suffix marking free-tier model variants (e.g. `openrouter/meta:free`).
 const FREE_MODEL_SUFFIX: &str = ":free";
@@ -89,10 +88,11 @@ pub struct ModelBucket(String);
 impl SlugSpec for ModelBucket {
     const MAX_LEN: usize = MAX_MODEL_BUCKET_LEN;
     const ALLOWED_DESC: &'static str =
-        "only ASCII letters, digits, '-', '_', '.', '/', and ':' are allowed";
+        "only ASCII letters, digits, '-', '_', '.', '/', ':' and '~' are allowed";
 
     fn is_valid_byte(byte: u8) -> bool {
-        byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'/' | b':')
+        // `OpenRouter` marks the aliases of its latest models with a tilde.
+        byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'/' | b':' | b'~')
     }
 
     fn invalid_error(value: String, reason: String) -> CoreError {
@@ -125,7 +125,7 @@ impl Default for ModelBucket {
 }
 
 /// Supported AI CLI agent providers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ProviderKind {
     /// Antigravity CLI (`agy`).
@@ -244,10 +244,10 @@ pub struct AccountConfig {
     /// CLI provider this account belongs to.
     pub provider: ProviderKind,
     /// Human-friendly description shown in status output.
-    pub label: String,
+    pub label: AccountLabel,
     /// Selection preference (lower number is preferred first).
-    #[serde(default = "default_priority")]
-    pub priority: u8,
+    #[serde(default)]
+    pub priority: Priority,
     /// Copilot profile that the user confirms matches this `OpenCode` profile's Copilot connection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opencode_copilot_account: Option<AccountId>,
@@ -259,7 +259,7 @@ pub struct AccountConfig {
     pub enabled: bool,
     /// Relative paths under `$HOME` to symlink into a fake-HOME profile (appended to provider defaults).
     #[serde(default)]
-    pub shared_home_links: Vec<String>,
+    pub shared_home_links: Vec<RelativeLink>,
     /// Mirror the real `$HOME` into a fake-HOME profile (except harness-owned roots). Only
     /// applies to [`Sharing::Legacy`] accounts.
     #[serde(default = "default_enabled")]
@@ -274,17 +274,13 @@ pub struct AccountConfig {
     /// Paths relative to `$HOME` where the tool keeps its login. They stay private to the
     /// profile. A `custom` account needs them before the rest of the home is shared.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub login_paths: Vec<String>,
+    pub login_paths: Vec<RelativeLink>,
     /// When the account was registered; `None` for accounts older than this record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connected_at: Option<DateTime<Utc>>,
     /// Which shade of its provider's color family the account's armadillo wears.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub shade: Option<u8>,
-}
-
-const fn default_priority() -> u8 {
-    DEFAULT_ACCOUNT_PRIORITY
+    pub shade: Option<Shade>,
 }
 
 const fn default_enabled() -> bool {
@@ -294,11 +290,11 @@ const fn default_enabled() -> bool {
 impl AccountConfig {
     /// Creates a new enabled account with default priority and no overrides.
     #[must_use]
-    pub fn new(id: AccountId, provider: ProviderKind, label: impl Into<String>) -> Self {
+    pub fn new(id: AccountId, provider: ProviderKind, label: AccountLabel) -> Self {
         Self {
             id,
             provider,
-            label: label.into(),
+            label,
             priority: DEFAULT_ACCOUNT_PRIORITY,
             opencode_copilot_account: None,
             binary_override: None,
@@ -346,3 +342,6 @@ impl AccountConfig {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

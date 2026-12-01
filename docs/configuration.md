@@ -9,6 +9,15 @@ Location: `$XDG_CONFIG_HOME/toly/config.toml`, by default
 you can edit it by hand. Commands that change it rewrite the file, so comments
 are not kept.
 
+**Unreleased:** values are checked as the file is read. If one breaks its rule,
+toly does not start, and the error names the field, the value and the reason.
+For example, `shared_home_links` and `login_paths` take paths relative to your
+home, without `..`, a leading `./` or a leading `/`. A chain name cannot be
+empty, start with `-`, start or end with a space, or have control characters;
+the same applies to `fallback_chain` in `.toly.toml`. A chain created in the
+dashboard keeps to up to 32 letters, digits, hyphens or underscores. An account
+`label` takes any text without control characters.
+
 ```toml
 default_policy = "most-quota"
 update_check = true
@@ -43,7 +52,10 @@ sharing = "allowlist"
 | `animations` | `"auto"` | **Unreleased:** `auto`, `full`, `reduced` or `off`, for the terminal interface; `auto` means reduced over SSH. |
 | `theme` | `"auto"` | **Unreleased:** `auto`, `dark` or `light`. `auto` is light only when the terminal reports a light background in `COLORFGBG`. |
 | `statusline_bridge` | `false` | **Unreleased:** [read quota from the status line](everyday-use.md#quota-from-claude-code-sessions) of the Claude Code and `agy` sessions toly launches. |
+| `mascot` | `armadillo` | **Unreleased.** `text` shows the state of each account in words instead of drawing the armadillo. |
+| `setup` | `pending` | **Unreleased.** `done` once the first run setup of the dashboard was finished or left. |
 | `mouse` | `false` | **Unreleased:** let the mouse wheel move the selection in the dashboard. Capturing the mouse takes over the terminal's own text selection. |
+| `model_equivalents` | none | **Unreleased.** [Names of one model in each CLI](#model-names-on-other-providers). |
 | `fallback_chains` | none | Named lists of `provider:bucket` targets. A chain called `auto` is used by [`auto run`](advanced.md#automatic-routing). |
 
 ### refresh
@@ -63,8 +75,8 @@ opencode = 0   # never refresh this provider
 | `claude` | `600` | Seconds between readings of a `claude` account. Frequent requests to its usage endpoint may be rejected. |
 | `agy`, `codex`, `copilot`, `opencode` | `300` | The same for these providers. |
 
-`0` turns a provider off, and values from 1 to 59 count as 60. An unknown key in
-this table is an error. Each reading starts the provider CLI, so shorter
+`0` turns a provider off. Any other value is at least `60`: a shorter one is
+refused when the file is read. An unknown key in this table is an error. Each reading starts the provider CLI, so shorter
 intervals use more CPU, battery and network.
 
 ### Account keys
@@ -85,6 +97,27 @@ intervals use more CPU, battery and network.
 | `opencode_copilot_account` | none | [Link an OpenCode account to a Copilot account](advanced.md#opencode-specifics). |
 | `connected_at` | set by `add` and `import` | **Unreleased:** when the account was registered. Accounts are ordered by it and the first one is the main one. Accounts without it come first, in file order. |
 | `shade` | assigned by toly | **Unreleased:** colour shade for the planned account mascot; no visible effect yet. |
+
+### Model names on other providers
+
+**Unreleased:** each CLI names models its own way. To keep the model when
+arguments are [rewritten for another provider](advanced.md#arguments-on-another-provider),
+list the names of one model in each CLI, one `[[model_equivalents]]` entry per
+model. Replace the names below with the ones your CLIs accept:
+
+```toml
+[[model_equivalents]]
+claude = "name-in-claude"
+codex = "name-in-codex"
+```
+
+An entry works in both directions and may name any of `agy`, `claude`, `codex`,
+`copilot` and `opencode`. Names must match what you pass, letter for letter.
+When several entries name the model, the first that also names the target is
+used. An empty name, or one that starts with `-` and would be read as an option,
+is refused when the file is read. toly does not check that the target accepts the
+name. This setting is only in `config.toml`, not in `.toly.toml`, and
+there is no command that edits it.
 
 ## .toly.toml
 

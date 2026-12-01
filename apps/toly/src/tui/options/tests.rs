@@ -3,7 +3,7 @@ use super::*;
 use crate::app::App;
 use crate::cli::Cli;
 use crate::commands::Command;
-use crate::decision::{RoutingDecision, RunPlan, Selection, SelectionReason, SkippedAccount};
+use crate::run::decision::{RoutingDecision, RunPlan, Selection, SelectionReason, SkippedAccount};
 use crate::tui::snapshots::{assert_centred, assert_snapshot};
 use crate::tui::theme::Theme;
 use crate::tui::view::render_backdrop;
@@ -35,7 +35,7 @@ fn id(raw: &str) -> AccountId {
 struct Fixture {
     accounts: Vec<AccountConfig>,
     statuses: Vec<AccountStatus>,
-    chains: Vec<String>,
+    chains: Vec<ChainName>,
 }
 
 impl Fixture {
@@ -46,7 +46,9 @@ impl Fixture {
             ("codex-main", ProviderKind::Codex),
         ]
         .into_iter()
-        .map(|(name, provider)| AccountConfig::new(id(name), provider, name))
+        .map(|(name, provider)| {
+            AccountConfig::new(id(name), provider, name.parse().expect("label"))
+        })
         .collect();
         let mut measured = AccountStatus::empty(id("claude-work"));
         for bucket in ["default", MODEL] {
@@ -60,7 +62,7 @@ impl Fixture {
         Self {
             accounts,
             statuses: vec![measured],
-            chains: vec![CHAIN.to_owned()],
+            chains: vec![CHAIN.parse().expect("chain")],
         }
     }
 
@@ -130,7 +132,7 @@ fn the_options_start_on_the_agent_or_chain_that_was_asked() {
         "codex"
     );
     assert_eq!(
-        start(Some(AgentTarget::Chain(CHAIN.to_owned()))).asked(),
+        start(Some(AgentTarget::Chain(CHAIN.parse().expect("chain")))).asked(),
         "chain work"
     );
     let mut disabled = Fixture::new();
@@ -212,7 +214,7 @@ fn a_chain_names_its_own_agents_and_models() {
     fixture.press(&mut state, KeyCode::Left);
 
     let request = state.request().expect("request");
-    assert_eq!(request.chain.as_deref(), Some(CHAIN));
+    assert_eq!(request.chain.as_ref().map(ChainName::as_str), Some(CHAIN));
     assert_eq!((request.provider, request.model.clone()), (None, None));
     assert_eq!(fixture.parsed(&shell_command(&request)), request);
     assert!(state.not_applicable(Field::Agent).is_some());
@@ -304,6 +306,8 @@ fn plan() -> RunPlan {
     let fixture = Fixture::new();
     RunPlan {
         asks_for_paid_usage: false,
+        start: None,
+        handovers: Vec::new(),
         decision: RoutingDecision {
             selection: Selection {
                 account: fixture.accounts[0].clone(),

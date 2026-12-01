@@ -1,14 +1,15 @@
 use crate::app::{App, Execute};
-use crate::shell::account_candidates;
+use crate::integrations::shell::account_candidates;
+use crate::minutes::Minutes;
 use anyhow::{Context, Result};
-use chrono::{TimeDelta, Utc};
+use chrono::Utc;
 use clap::{Args, Subcommand};
 use clap_complete::ArgValueCandidates;
 use std::io::Write;
 use toly_core::{AccountId, CooldownEntry, ModelBucket};
 
 /// Default manual cooldown length in minutes (5 hours).
-pub const DEFAULT_MANUAL_COOLDOWN_MINUTES: u64 = 300;
+pub(crate) const DEFAULT_MANUAL_COOLDOWN: Minutes = Minutes::declared(300);
 
 /// Inspect or edit cooldowns by hand (normally managed by `run` and `probe`).
 #[derive(Debug, Args)]
@@ -28,8 +29,8 @@ enum CooldownAction {
         #[arg(add = ArgValueCandidates::new(account_candidates))]
         id: AccountId,
         /// Cooldown duration in minutes.
-        #[arg(long, default_value_t = DEFAULT_MANUAL_COOLDOWN_MINUTES)]
-        minutes: u64,
+        #[arg(long, default_value_t = DEFAULT_MANUAL_COOLDOWN)]
+        minutes: Minutes,
         /// Model bucket to block (defaults to `default`).
         #[arg(long)]
         model: Option<ModelBucket>,
@@ -78,10 +79,8 @@ impl Execute for Cooldown {
                 reason,
             } => {
                 app.account(&id)?;
-                let resets_at = i64::try_from(minutes)
-                    .ok()
-                    .and_then(TimeDelta::try_minutes)
-                    .and_then(|delta| Utc::now().checked_add_signed(delta))
+                let resets_at = minutes
+                    .after(Utc::now())
                     .context("cooldown duration exceeds supported range")?;
                 let bucket = model.unwrap_or_else(ModelBucket::default_bucket);
                 let bucket_for_lock = bucket.clone();
@@ -93,6 +92,7 @@ impl Execute for Cooldown {
                             bucket: bucket_for_lock,
                             resets_at,
                             reason,
+                            ran_model: None,
                         });
                 })?;
                 writeln!(

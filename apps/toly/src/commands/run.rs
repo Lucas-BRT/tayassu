@@ -1,14 +1,14 @@
 use crate::app::{App, Execute};
-use crate::observer::Unattended;
-use crate::routing::RunRequest;
-use crate::shell::{
+use crate::integrations::shell::{
     chain_candidates, model_candidates, run_account_candidates, run_target_candidates,
 };
+use crate::run::observer::Unattended;
+use crate::run::routing::RunRequest;
 use anyhow::{Result, bail};
 use clap::Args;
 use clap_complete::ArgValueCandidates;
 use std::io::Write;
-use toly_core::{AccountId, ModelBucket, ProviderKind, SelectionPolicy};
+use toly_core::{AccountId, ChainName, ModelBucket, ProviderKind, SelectionPolicy};
 
 /// How to pick the account: explicit id, fallback chain, or provider routing.
 #[derive(Debug, Args)]
@@ -32,7 +32,7 @@ pub struct Target {
     account: Option<AccountId>,
     /// Use a named cross-provider fallback chain from `config.toml`.
     #[arg(long, add = ArgValueCandidates::new(chain_candidates))]
-    chain: Option<String>,
+    chain: Option<ChainName>,
     /// Model bucket to check cooldowns against (defaults to `default`).
     #[arg(long, add = ArgValueCandidates::new(model_candidates))]
     model: Option<ModelBucket>,

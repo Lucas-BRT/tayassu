@@ -1,11 +1,11 @@
 use crate::app::{App, Execute};
-use crate::artifacts::{ManagedArtifact, ShellActivation, SystemdTimer};
-use crate::release::{
+use crate::integrations::artifacts::{ManagedArtifact, ShellActivation, SystemdTimer};
+use crate::integrations::systemd::{Systemctl, SystemdUnits};
+use crate::release::registry::{
     BIN_NAME, CHECKSUMS_ASSET_NAME, GitHubReleases, Release, ReleaseSource, archive_name,
     asset_checksum_name, current_target, current_version, extract_binary, is_cargo_install,
     replace_binary_atomically, verify_sha256,
 };
-use crate::systemd::{Systemctl, SystemdUnits};
 use anyhow::{Context, Result, bail};
 use clap::Args;
 use std::env;
@@ -50,7 +50,7 @@ impl Update {
         let release = self.resolve_release(source)?;
 
         if self.check {
-            if release.version > current {
+            if *release.tag.version() > current {
                 writeln!(
                     out,
                     "Update available: {} (current: v{current})",
@@ -62,7 +62,7 @@ impl Update {
             return Ok(());
         }
 
-        if self.version.is_none() && release.version <= current {
+        if self.version.is_none() && *release.tag.version() <= current {
             writeln!(out, "toly v{current} is already up to date.")?;
             if !self.dry_run {
                 let dir = SystemdTimer::systemd_dir(app)?;
@@ -136,6 +136,16 @@ impl Update {
         Ok(())
     }
 
+    /// The update of the dashboard: to the release the user was shown and confirmed.
+    pub(crate) fn to(tag: String) -> Self {
+        Self {
+            check: false,
+            version: Some(tag),
+            pre: false,
+            dry_run: false,
+        }
+    }
+
     fn resolve_release(&self, source: &dyn ReleaseSource) -> Result<Release> {
         match &self.version {
             Some(tag) => source.by_tag(tag),
@@ -147,12 +157,13 @@ impl Update {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::release::MockReleaseSource;
-    use crate::release::ReleaseAsset;
-    use crate::systemd::{SYSTEMD_SERVICE_NAME, SYSTEMD_TIMER_NAME};
+    use crate::integrations::systemd::{SYSTEMD_SERVICE_NAME, SYSTEMD_TIMER_NAME};
+    use crate::minutes::Minutes;
+    use crate::ops::release::check_latest;
+    use crate::release::registry::MockReleaseSource;
+    use crate::release::registry::ReleaseAsset;
     use flate2::Compression;
     use flate2::write::GzEncoder;
-    use semver::Version;
     use sha2::{Digest, Sha256};
     use std::collections::HashMap;
     use std::fs;
@@ -178,14 +189,21 @@ mod tests {
     }
 
     #[test]
+    fn the_newest_release_is_compared_with_the_running_version() {
+        let newer = check_latest(&fake_registry()).expect("check");
+
+        assert_eq!(newer.latest, "v99.0.0");
+        assert!(newer.is_newer);
+    }
+
+    #[test]
     fn checksum_mismatch_preserves_installed_binary() {
         let dir = tempfile::tempdir().expect("tempdir");
         let exe = dir.path().join("toly");
         fs::write(&exe, b"original").expect("write original");
         let asset = archive_name(current_target().expect("target"));
         let release = Release {
-            tag: "v99.0.0".to_owned(),
-            version: Version::new(99, 0, 0),
+            tag: "v99.0.0".parse().expect("tag"),
             prerelease: false,
             assets: vec![
                 ReleaseAsset {
@@ -237,7 +255,7 @@ mod tests {
     const NEW_BINARY: &[u8] = b"new-binary-v99";
 
     /// Interval a user chose instead of the default, in minutes.
-    const CUSTOM_INTERVAL_MINUTES: u64 = 45;
+    const CUSTOM_INTERVAL_MINUTES: Minutes = Minutes::declared(45);
 
     /// Executable mode of the fake `systemctl` script.
     const SCRIPT_MODE: u32 = 0o755;
@@ -275,8 +293,7 @@ mod tests {
 
         FakeReleaseRegistry {
             releases: vec![Release {
-                tag: "v99.0.0".to_owned(),
-                version: Version::new(99, 0, 0),
+                tag: "v99.0.0".parse().expect("tag"),
                 prerelease: false,
                 assets: vec![
                     ReleaseAsset {

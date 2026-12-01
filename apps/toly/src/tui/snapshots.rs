@@ -28,7 +28,11 @@ const COOLDOWN_MINUTES: i64 = 90;
 
 fn fixture(now: DateTime<Utc>) -> (Vec<AccountConfig>, Vec<AccountStatus>) {
     let account = |id: &str, provider, label: &str| {
-        AccountConfig::new(id.parse().expect("id"), provider, label)
+        AccountConfig::new(
+            id.parse().expect("id"),
+            provider,
+            label.parse().expect("label"),
+        )
     };
     let accounts = vec![
         account("claude-work", ProviderKind::Claude, "Work"),
@@ -47,6 +51,7 @@ fn fixture(now: DateTime<Utc>) -> (Vec<AccountConfig>, Vec<AccountStatus>) {
         bucket: "default".parse().expect("bucket"),
         resets_at: now + TimeDelta::minutes(COOLDOWN_MINUTES),
         reason: "probe".to_owned(),
+        ran_model: None,
     });
     (accounts, vec![ready, cooling])
 }

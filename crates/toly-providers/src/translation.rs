@@ -8,15 +8,12 @@
 //! The option names come from `--help` of Claude Code 2.1.332, Codex CLI 0.172.0, GitHub
 //! Copilot CLI 1.0.117, agy 1.5.20 and `OpenCode` 2.4.2.
 
-mod dialects;
-mod parse;
+pub(crate) mod parse;
 #[cfg(test)]
 mod tests;
 
 use crate::AdapterRegistry;
-use toly_core::ProviderKind;
-
-pub(crate) use dialects::{AGY, CLAUDE, CODEX, COPILOT, OPENCODE};
+use toly_core::{ModelBucket, ProviderKind};
 
 /// What the arguments of a run ask for, in no CLI's words.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -70,6 +67,22 @@ impl Loss {
             kind,
         }
     }
+
+    /// For a target with no way to ask for plan mode. Losing it lets the agent change
+    /// things it was only to plan.
+    pub(crate) fn plan_mode() -> Self {
+        Self::new("plan mode", LossKind::Restricts)
+    }
+
+    /// For a target that only answers headless when given a prompt.
+    pub(crate) fn headless_without_prompt() -> Self {
+        Self::new("headless mode without a prompt", LossKind::Other)
+    }
+}
+
+/// Arguments to be written, from their words.
+pub(crate) fn owned(words: &[&str]) -> Vec<String> {
+    words.iter().map(|word| (*word).to_owned()).collect()
 }
 
 /// The arguments for the target and what they do not carry.
@@ -81,11 +94,41 @@ pub struct Translation {
 
 /// How a CLI words what a run asks for.
 pub trait ArgDialect: Send + Sync {
+    /// Whether `args` resume a conversation of this CLI.
+    fn resumes(&self, args: &[String]) -> bool;
+
     /// Reads `args` as this CLI would.
     fn parse(&self, args: &[String]) -> (LaunchIntent, Vec<Loss>);
 
     /// Writes `intent` for this CLI, naming `model` if one is given.
     fn render(&self, intent: &LaunchIntent, model: Option<&str>) -> Translation;
+}
+
+/// The options taken to resume a conversation of a CLI toly does not know.
+const COMMON_RESUME_FLAGS: &[&str] = &["-c", "--continue", "-r", "--resume", "--conversation"];
+
+/// Whether `args`, written for `provider`, resume a conversation.
+#[must_use]
+pub fn resumes_conversation(provider: ProviderKind, args: &[String]) -> bool {
+    if let Some(dialect) = AdapterRegistry.adapter_for(provider).arg_dialect() {
+        return dialect.resumes(args);
+    }
+    args.iter().any(|arg| {
+        let name = arg.split_once('=').map_or(arg.as_str(), |(name, _)| name);
+        COMMON_RESUME_FLAGS.contains(&name)
+    })
+}
+
+/// The model `args`, written for `provider`, ask its CLI to run, without any variant
+/// after `#`. `None` if they name none, or for a CLI toly does not know.
+#[must_use]
+pub fn model_asked_for(provider: ProviderKind, args: &[String]) -> Option<ModelBucket> {
+    let dialect = AdapterRegistry.adapter_for(provider).arg_dialect()?;
+    let model = dialect.parse(args).0.model?;
+    let name = model
+        .split_once('#')
+        .map_or(model.as_str(), |(name, _)| name);
+    name.parse().ok()
 }
 
 /// Translates `args`, written for `from`, into arguments for `to`. Between accounts of

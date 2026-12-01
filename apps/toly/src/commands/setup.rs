@@ -1,7 +1,10 @@
 use crate::app::{App, Execute};
-use crate::artifacts::{ManagedArtifact, ShellActivation, ShellCompletion, SystemdTimer};
-use crate::systemd::DEFAULT_PROBE_INTERVAL_MINUTES;
-use crate::systemd::SYSTEMD_TIMER_NAME;
+use crate::integrations::artifacts::{
+    ManagedArtifact, ShellActivation, ShellCompletion, SystemdTimer,
+};
+use crate::integrations::systemd::DEFAULT_PROBE_INTERVAL;
+use crate::integrations::systemd::SYSTEMD_TIMER_NAME;
+use crate::minutes::Minutes;
 use anyhow::Result;
 use clap::{Args, Subcommand};
 use std::io::Write;
@@ -13,12 +16,8 @@ pub struct Setup {
     #[command(subcommand)]
     action: Option<SetupAction>,
     /// Background probe interval in minutes.
-    #[arg(
-        long,
-        default_value_t = DEFAULT_PROBE_INTERVAL_MINUTES,
-        value_parser = clap::value_parser!(u64).range(1..)
-    )]
-    interval_minutes: u64,
+    #[arg(long, default_value_t = DEFAULT_PROBE_INTERVAL)]
+    interval_minutes: Minutes,
     /// Skip installing the systemd probe timer.
     #[arg(long)]
     no_systemd: bool,
@@ -43,7 +42,7 @@ impl Execute for Setup {
             steps.push(Box::new(ShellCompletion));
         } else if !self.no_systemd {
             steps.push(Box::new(SystemdTimer {
-                interval_minutes: self.interval_minutes,
+                interval: self.interval_minutes,
             }));
         }
         for step in steps {

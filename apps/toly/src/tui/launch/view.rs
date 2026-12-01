@@ -3,6 +3,7 @@
 use super::{FAILOVER_DELAY, Limit, Outcome, SessionEnd, SummaryState};
 use crate::tui::quota::{span, windows_left};
 use crate::tui::theme::Theme;
+use crate::tui::view::draws_armadillos;
 use crate::tui::view::{FRAMED_ROWS, framed, stage};
 use chrono::{DateTime, Utc};
 use ratatui::Frame;
@@ -54,6 +55,9 @@ fn sprite(
         SpriteSize::Main => MAIN_COLUMNS,
         SpriteSize::Companion => COMPANION_COLUMNS,
     };
+    if !draws_armadillos(mascot) {
+        return;
+    }
     let area = Rect::new(x, y, columns, SPRITE_ROWS).intersection(frame.area());
     frame.render_widget(
         mascot.widget(&Armadillo::new(size, posture), coat, elapsed),

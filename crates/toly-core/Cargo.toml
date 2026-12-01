@@ -12,6 +12,7 @@ toly-macros.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+serde_json.workspace = true
 proptest.workspace = true
 
 [lints]

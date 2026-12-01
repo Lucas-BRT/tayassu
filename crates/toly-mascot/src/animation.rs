@@ -257,11 +257,12 @@ impl Armadillo {
     fn rolling_moment(&self, age: Duration) -> Moment {
         let ticks = age.as_nanos() / ROLL_TICK.as_nanos();
         let ticked = ROLL_TICK.saturating_mul(u32::try_from(ticks).unwrap_or(u32::MAX));
-        let ahead = 1.0 - ticked.as_secs_f64() / ROLL_IN_TRAVEL.as_secs_f64();
-        let distance = (f64::from(ROLL_HALF_COLUMNS) * ahead * ahead).round();
-        // `ahead` is within 0 to 1, so the distance is within the whole roll.
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let distance = distance as u8;
+        // The whole roll times the square of the share of time still ahead, rounded.
+        let whole = ROLL_IN_TRAVEL.as_nanos().pow(2);
+        let ahead = ROLL_IN_TRAVEL.saturating_sub(ticked).as_nanos().pow(2);
+        let distance = (2 * u128::from(ROLL_HALF_COLUMNS) * ahead + whole) / (2 * whole);
+        // No more than the whole time is ahead, so the distance is within the roll.
+        let distance = u8::try_from(distance).unwrap_or(ROLL_HALF_COLUMNS);
         Moment {
             pose: Pose::Roll(ROLL_FRAMES - 1 - distance % ROLL_FRAMES),
             column: u16::from(u8::midpoint(self.size.rest_half_columns(), distance)),

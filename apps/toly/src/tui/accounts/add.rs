@@ -1,9 +1,14 @@
 //! The one screen that adds an account: every field has a default, so that choosing a
 //! provider and pressing `enter` is enough.
 
-use crate::commands::add::NewAccount;
+use crate::ops::account::NewAccount;
+use crate::tui::accounts::AccountsEffect;
+use crate::tui::accounts::AccountsState;
 use crossterm::event::KeyCode;
-use toly_core::{AccountId, DEFAULT_ACCOUNT_PRIORITY, ProviderKind};
+use toly_core::{
+    AccountId, AccountLabel, CoreError, DEFAULT_ACCOUNT_PRIORITY, Priority, ProviderKind,
+    RelativeLink,
+};
 use toly_providers::AdapterRegistry;
 
 /// Providers in the order the form offers them, the first one at the start.
@@ -135,11 +140,11 @@ impl Default for AddForm {
 }
 
 /// The paths typed into one field.
-fn paths(text: &str) -> Vec<String> {
+fn paths(text: &str) -> Result<Vec<RelativeLink>, CoreError> {
     text.split(PATH_SEPARATOR)
         .map(str::trim)
         .filter(|path| !path.is_empty())
-        .map(str::to_owned)
+        .map(str::parse)
         .collect()
 }
 
@@ -297,7 +302,7 @@ impl AddForm {
             Ok(id) => id,
             Err(why) => return Filled::Refused(why),
         };
-        let Ok(priority) = self.priority.parse::<u8>() else {
+        let Ok(priority) = self.priority.parse::<Priority>() else {
             return Filled::Refused("The priority is a number from 0 to 255.".to_owned());
         };
         if self.saved_login() && self.old_login == OldLogin::Keep {
@@ -306,30 +311,91 @@ impl AddForm {
                     .to_owned(),
             );
         }
+        let Ok(label) = self.label.parse::<AccountLabel>() else {
+            return Filled::Refused("A label cannot have control characters.".to_owned());
+        };
         let custom = self.provider == ProviderKind::Custom;
         let binary = self.binary.trim();
+        // What was typed for another provider is left behind.
+        let share = if self.can_share() {
+            paths(&self.share)
+        } else {
+            Ok(Vec::new())
+        };
+        let login_paths = if custom {
+            paths(&self.login_paths)
+        } else {
+            Ok(Vec::new())
+        };
+        let (share, login_paths) = match share.and_then(|share| Ok((share, login_paths?))) {
+            Ok(typed) => typed,
+            Err(why) => return Filled::Refused(why.to_string()),
+        };
         Filled::Submitted(Addition {
             account: NewAccount {
                 provider: self.provider,
                 id,
-                label: self.label.clone(),
+                label,
                 priority,
                 binary: (!binary.is_empty()).then(|| binary.to_owned()),
-                // What was typed for another provider is left behind.
-                share: if self.can_share() {
-                    paths(&self.share)
-                } else {
-                    Vec::new()
-                },
+                share,
                 isolate_tools: self.isolate_tools,
-                login_paths: if custom {
-                    paths(&self.login_paths)
-                } else {
-                    Vec::new()
-                },
+                login_paths,
                 replace_login: self.old_login == OldLogin::Delete,
             },
             log_in: self.log_in,
         })
+    }
+}
+
+impl AccountsState {
+    /// Opens the form that adds an account.
+    pub(in crate::tui) fn start_add(&mut self) -> AccountsEffect {
+        self.detail = None;
+        self.notice = None;
+        let form = AddForm::default();
+        let provider = form.provider;
+        self.add = Some(form);
+        AccountsEffect::PreviewAdd(provider, None)
+    }
+
+    /// A key given to the open add form, which every key is while it is open.
+    pub(in crate::tui::accounts) fn handle_add_key(&mut self, code: KeyCode) -> AccountsEffect {
+        let Some(form) = &mut self.add else {
+            return AccountsEffect::None;
+        };
+        let filled = form.handle_key(code);
+        if filled != Filled::Open {
+            self.notice = None;
+        }
+        match filled {
+            Filled::Open => AccountsEffect::None,
+            // A name that cannot be used previews as no name.
+            Filled::Renamed => {
+                AccountsEffect::PreviewAdd(form.provider, form.typed_id().unwrap_or_default())
+            }
+            Filled::Refused(why) => {
+                self.notice = Some(why);
+                AccountsEffect::None
+            }
+            Filled::Cancelled => {
+                self.add = None;
+                AccountsEffect::None
+            }
+            Filled::Submitted(addition) => AccountsEffect::Add(addition),
+        }
+    }
+
+    /// Adds what the host knows to the open add form.
+    pub(in crate::tui) fn set_add_preview(&mut self, preview: AddPreview) {
+        if let Some(form) = &mut self.add {
+            form.preview = Some(preview);
+        }
+    }
+
+    /// Closes the add form and shows the account it added.
+    pub(in crate::tui) fn added(&mut self, account: AccountId) {
+        self.add = None;
+        self.open_detail(account);
     }
 }

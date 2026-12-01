@@ -1,9 +1,7 @@
 use crate::app::{App, Execute};
-use crate::artifacts::{
-    BinaryFile, ManagedArtifact, ShellActivation, ShellCompletion, SystemdTimer, UserData,
-};
-use crate::session::ActiveSessions;
-use crate::systemd::DEFAULT_PROBE_INTERVAL_MINUTES;
+use crate::integrations::artifacts::ManagedArtifact;
+use crate::ops::uninstall::artifacts;
+use crate::run::session::ActiveSessions;
 use anyhow::{Context, Result, bail, ensure};
 use clap::Args;
 use std::io::{self, BufRead, Write};
@@ -27,21 +25,6 @@ pub struct Uninstall {
 }
 
 impl Uninstall {
-    fn artifacts(&self) -> Vec<Box<dyn ManagedArtifact>> {
-        let mut items: Vec<Box<dyn ManagedArtifact>> = vec![
-            Box::new(ShellActivation),
-            Box::new(ShellCompletion),
-            Box::new(SystemdTimer {
-                interval_minutes: DEFAULT_PROBE_INTERVAL_MINUTES,
-            }),
-            Box::new(BinaryFile),
-        ];
-        if self.purge {
-            items.push(Box::new(UserData));
-        }
-        items
-    }
-
     /// Fails, naming each affected account, if any `toly run` session is live.
     fn refuse_live_sessions(mut state: RuntimeState) -> Result<()> {
         let active: Vec<_> = ActiveSessions::in_state(&mut state)
@@ -90,7 +73,7 @@ impl Uninstall {
 
 impl Execute for Uninstall {
     fn execute(self, app: &mut App, out: &mut dyn Write) -> Result<()> {
-        let artifacts = self.artifacts();
+        let artifacts = artifacts(self.purge);
         let mut plan = Vec::new();
         for artifact in &artifacts {
             for item in artifact.planned_removals(app)? {

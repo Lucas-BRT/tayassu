@@ -28,6 +28,7 @@ CI also runs `shellcheck` on the installer and packaging scripts, and
 | `crates/toly-mascot` | Armadillo mascot for the planned terminal interface. The application only reads its number of shades per provider; it does not draw it yet. |
 | `crates/toly-providers` | Provider adapters, their optional capabilities, and Linux profile isolation. |
 | `crates/toly-store` | Configuration, state and XDG paths. |
+| `crates/toly-usage` | Reading how much of each account's plan is left. |
 | `tools` | Packaging, installer tests and asset generators. |
 | `tools/mascot-preview` | Developer-only preview of the mascot, never shipped. See [AGENTS.md](../AGENTS.md#mascot-preview) to run it. |
 
@@ -54,6 +55,14 @@ The README animation is generated, not edited by hand. It needs Python 3 and
 ```bash
 tools/generate-mascot-gif.py
 ```
+
+## CI
+
+CI runs for pushes to `develop` and `main` and for pull requests against them.
+A draft pull request skips its jobs; marking it ready runs them. GitHub counts a
+skipped job as a passed required check, so before merging, wait until the run that
+started when the pull request became ready has finished. A branch pushed without a
+pull request runs nothing.
 
 ## Releases
 

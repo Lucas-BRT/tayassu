@@ -3,7 +3,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
 use toly_core::AccountConfig;
-use toly_providers::{AdapterRegistry, HostDiscovery, validate_relative_link};
+use toly_providers::{AdapterRegistry, HostDiscovery};
 use toly_store::XdgPaths;
 
 /// Sensitive credential paths (relative to `state_root`) checked for overly permissive Unix modes.
@@ -17,6 +17,15 @@ const SENSITIVE_CRED_FILES: &[&str] = &[
     ".gemini/antigravity-cli/antigravity-oauth-token",
     ".config/antigravity/plugin-secrets.json",
 ];
+
+/// What the dashboard suggests about each kind of finding that does not say.
+const LEGACY_SHARING_ADVICE: &str = "To separate its login, remove the account and add it again.";
+const MISSING_BINARY_ADVICE: &str =
+    "Install the CLI, or add the account again with --binary naming where it is.";
+const NEW_PROFILE_ADVICE: &str =
+    "toly creates it when the account is next probed, run or signed in.";
+const ORPHAN_ADVICE: &str =
+    "It may hold a login. Keep it, or delete it yourself once you are sure.";
 
 /// Warning for accounts created before login separation was the default.
 const LEGACY_SHARING_WARNING: &str = "created without `sharing = \"allowlist\"`: it may use or overwrite logins from your real home; nothing changes until you recreate it (see docs/safety.md)";
@@ -45,6 +54,9 @@ pub struct CheckItem {
     pub subject: String,
     /// Human-readable finding.
     pub message: String,
+    /// What can be done about it, when the finding itself does not say. Only the
+    /// dashboard shows it.
+    pub advice: Option<&'static str>,
 }
 
 /// Aggregated health diagnostics for all configured `toly` accounts and profiles.
@@ -86,10 +98,12 @@ impl DoctorReport {
                     &subject,
                     format!("binary '{exe}' not found or not executable"),
                 );
+                report.advise(MISSING_BINARY_ADVICE);
             }
 
             if account.sharing.is_legacy() {
                 report.push(CheckLevel::Warn, &subject, LEGACY_SHARING_WARNING);
+                report.advise(LEGACY_SHARING_ADVICE);
             }
 
             let adapter = AdapterRegistry.adapter_for(account.provider);
@@ -97,12 +111,6 @@ impl DoctorReport {
             let state_root = env_profile.state_root();
 
             for link in env_profile.all_shared_links() {
-                if let Err(err) = validate_relative_link(&link.source_rel)
-                    .and_then(|_| validate_relative_link(&link.dest_rel))
-                {
-                    report.push(CheckLevel::Error, &subject, err.to_string());
-                    continue;
-                }
                 if env_profile.profile_dir.is_dir() {
                     let link_path = state_root.join(&link.dest_rel);
                     if link_path.symlink_metadata().is_ok() && !link_path.exists() {
@@ -124,6 +132,7 @@ impl DoctorReport {
                         env_profile.profile_dir.display()
                     ),
                 );
+                report.advise(NEW_PROFILE_ADVICE);
                 continue;
             }
 
@@ -182,7 +191,21 @@ impl DoctorReport {
             level,
             subject: subject.into(),
             message: message.into(),
+            advice: None,
         });
+    }
+
+    /// Suggests what to do about the finding just added.
+    fn advise(&mut self, advice: &'static str) {
+        if let Some(finding) = self.items.last_mut() {
+            finding.advice = Some(advice);
+        }
+    }
+
+    /// The findings, in the order of the checks.
+    #[must_use]
+    pub fn into_items(self) -> Vec<CheckItem> {
+        self.items
     }
 }
 
@@ -253,5 +276,6 @@ fn check_orphaned_profiles(
                 orphan.display()
             ),
         );
+        report.advise(ORPHAN_ADVICE);
     }
 }

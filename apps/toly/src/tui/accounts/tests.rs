@@ -1,14 +1,16 @@
 use super::detail::sharing_lines;
 use super::*;
-use crate::commands::add::NewAccount;
-use crate::commands::import::{ImportCandidate, ImportSource};
+use crate::ops::account::NewAccount;
+use crate::ops::import::{ImportCandidate, ImportSource};
 use crate::tui::quota::{quota_view_lines, summarize_buckets};
 use crate::tui::theme::Theme;
 use chrono::TimeDelta;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use std::collections::HashSet;
-use toly_core::{CooldownEntry, ProbeFailure, QuotaWindow, RemainingPercent, Sharing};
+use toly_core::{
+    CooldownEntry, Priority, ProbeFailure, QuotaWindow, RelativeLink, RemainingPercent, Sharing,
+};
 
 /// Models in the catalog fixture, three pages of them.
 const MODELS: usize = QUOTA_PAGE_SIZE * 3;
@@ -30,7 +32,11 @@ impl World {
     }
 
     fn account(mut self, id: &str, provider: ProviderKind) -> Self {
-        let account = AccountConfig::new(id.parse().expect("id"), provider, id);
+        let account = AccountConfig::new(
+            id.parse().expect("id"),
+            provider,
+            id.parse().expect("label"),
+        );
         let mut status = AccountStatus::empty(account.id.clone());
         status.last_probed_at = Some(self.now);
         self.accounts.push(account);
@@ -121,8 +127,8 @@ fn ready_and_logged_out() -> World {
         .account("zeta", ProviderKind::Codex)
         .window("300m", "default", Some(47))
         .account("alpha", ProviderKind::Claude);
-    world.accounts[0].priority = 30;
-    world.accounts[1].priority = 10;
+    world.accounts[0].priority = Priority::new(30);
+    world.accounts[1].priority = Priority::new(10);
     world
         .status()
         .set_probe_failure(ProbeFailure::authentication("alpha is not logged in"));
@@ -177,6 +183,7 @@ fn the_selection_follows_its_account_when_the_order_changes() {
         bucket: ModelBucket::default_bucket(),
         resets_at,
         reason: "probe".to_owned(),
+        ran_model: None,
     });
     assert_eq!(world.order(&state), ["zeta", "alpha"]);
     assert_eq!(
@@ -239,6 +246,7 @@ fn the_strip_keeps_every_bucket_cooldown_and_budget() {
         bucket: "claude".parse().expect("bucket"),
         resets_at: now + TimeDelta::minutes(90),
         reason: "probe".to_owned(),
+        ran_model: None,
     });
     world.status().key_budget = Some(toly_core::KeyBudget {
         remaining_usd: "12.50".to_owned(),
@@ -414,7 +422,13 @@ fn a_long_list_scrolls_to_keep_the_selection_in_view() {
 
 #[test]
 fn the_detail_says_what_an_account_shares() {
-    let account = |provider| AccountConfig::new("a".parse().expect("id"), provider, "A");
+    let account = |provider| {
+        AccountConfig::new(
+            "a".parse().expect("id"),
+            provider,
+            "A".parse().expect("label"),
+        )
+    };
     let mut shared = account(ProviderKind::Claude);
     shared.sharing = Sharing::Allowlist;
     assert_eq!(
@@ -430,18 +444,21 @@ fn the_detail_says_what_an_account_shares() {
     let mut custom = account(ProviderKind::Custom);
     custom.sharing = Sharing::Allowlist;
     assert!(sharing_lines(&custom)[0].contains("the home is not shared"));
-    custom.login_paths = vec![".tool/auth".to_owned()];
+    custom.login_paths = vec![RelativeLink::declared(".tool/auth")];
     let lines = sharing_lines(&custom);
     assert_eq!(lines[1], "logins   .tool/auth");
     assert!(lines[2].starts_with("limit"));
 
     // Many paths go on further lines, none of which is wider than the screen.
     custom.login_paths = (0..6)
-        .map(|i| format!(".config/tool-{i}/auth.json"))
+        .map(|i| format!(".config/tool-{i}/auth.json").parse().expect("link"))
         .collect();
     let lines = sharing_lines(&custom);
     for path in &custom.login_paths {
-        assert!(lines.iter().any(|line| line.contains(path)), "{lines:?}");
+        assert!(
+            lines.iter().any(|line| line.contains(path.as_str())),
+            "{lines:?}"
+        );
     }
     assert!(lines.iter().all(|line| line.len() <= 75), "{lines:?}");
 }
@@ -460,6 +477,7 @@ fn paging_a_crowded_detail_skips_no_line() {
             bucket: bucket.parse().expect("bucket"),
             resets_at,
             reason: "probe".to_owned(),
+            ran_model: None,
         });
     }
     world
@@ -513,7 +531,7 @@ fn editing_in_the_detail_saves_only_what_changed() {
         saved,
         AccountsEffect::Edit(AccountChange {
             account: "alpha".parse().expect("id"),
-            label: Some("alpha qejk?".to_owned()),
+            label: Some("alpha qejk?".to_owned().parse().expect("label")),
             priority: None,
         })
     );
@@ -560,7 +578,7 @@ fn an_invalid_priority_keeps_the_form_open_and_escape_discards_it() {
 #[test]
 fn saving_without_a_change_does_nothing_and_a_long_label_keeps_its_end_in_view() {
     let mut world = ready_and_logged_out();
-    world.accounts[1].label = format!("{}end", "long ".repeat(30));
+    world.accounts[1].label = format!("{}end", "long ".repeat(30)).parse().expect("label");
     let mut state = AccountsState::default();
     world.press(&mut state, KeyCode::Enter);
     world.press(&mut state, KeyCode::Char('e'));
@@ -698,7 +716,7 @@ fn choosing_a_provider_and_enter_is_enough_to_add_an_account() {
             account: NewAccount {
                 provider: ProviderKind::Codex,
                 id: None,
-                label: String::new(),
+                label: String::new().parse().expect("label"),
                 priority: toly_core::DEFAULT_ACCOUNT_PRIORITY,
                 binary: None,
                 share: Vec::new(),
@@ -805,11 +823,17 @@ fn a_custom_account_asks_for_its_login_paths_and_advanced_values_are_typed() {
     let addition = added(world.press(&mut state, KeyCode::Enter));
 
     assert!(!addition.log_in);
-    assert_eq!(addition.account.login_paths, [".mine/token", ".mine/key"]);
+    assert_eq!(
+        addition.account.login_paths,
+        [".mine/token", ".mine/key"].map(RelativeLink::declared)
+    );
     assert_eq!(addition.account.binary.as_deref(), Some("mycli"));
-    assert_eq!(addition.account.label, "Mine");
-    assert_eq!(addition.account.priority, 7);
-    assert_eq!(addition.account.share, ["notes"]);
+    assert_eq!(addition.account.label, "Mine".parse().expect("label"));
+    assert_eq!(addition.account.priority, Priority::new(7));
+    assert_eq!(
+        addition.account.share,
+        ["notes"].map(RelativeLink::declared)
+    );
     assert!(addition.account.isolate_tools);
 }
 

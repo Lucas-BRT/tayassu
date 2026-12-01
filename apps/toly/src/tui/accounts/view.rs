@@ -2,11 +2,11 @@
 
 use super::{AccountsData, AccountsState};
 use crate::tui::theme::Theme;
-use crate::tui::view::{panel, render_keys};
+use crate::tui::view::{panel, render_footer, render_keys};
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
+use ratatui::text::Line;
+use ratatui::widgets::{Paragraph, Wrap};
 use std::collections::HashSet;
 use toly_core::AccountId;
 
@@ -157,25 +157,4 @@ impl AccountsFrame<'_> {
         );
         frame.render_widget(paragraph, padded);
     }
-}
-
-fn render_footer(frame: &mut Frame<'_>, area: Rect, keys: &[(&str, &str)], theme: &Theme) {
-    let [rule, footer] =
-        Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(area);
-    frame.render_widget(
-        Block::default()
-            .borders(Borders::TOP)
-            .border_style(theme.line()),
-        rule,
-    );
-    let spans: Vec<_> = keys
-        .iter()
-        .flat_map(|(key, action)| {
-            [
-                Span::styled(format!(" {key} "), theme.heading()),
-                Span::raw(format!("{action} ")),
-            ]
-        })
-        .collect();
-    frame.render_widget(Paragraph::new(Line::from(spans)), footer);
 }

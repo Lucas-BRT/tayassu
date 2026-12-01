@@ -19,10 +19,12 @@ const TERM_VAR: &str = "TERM";
 /// Suffix of terminfo names for direct (24-bit) color.
 const DIRECT_COLOR_SUFFIX: &str = "-direct";
 
-/// Share of white mixed into a companion color to light its plates.
-const PLATE_LIGHTENING: f64 = 0.38;
-/// Share of black mixed into a companion color to shade its grooves.
-const GROOVE_DARKENING: f64 = 0.55;
+/// Percentage of white mixed into a companion color to light its plates.
+const PLATE_LIGHTENING: u8 = 38;
+/// Percentage of black mixed into a companion color to shade its grooves.
+const GROOVE_DARKENING: u8 = 55;
+/// The whole of a mix, as a percentage.
+const FULL_SHARE: u16 = 100;
 /// White, mixed into plates.
 const WHITE: Rgb = Rgb::new(0xff, 0xff, 0xff);
 /// Black, mixed into grooves.
@@ -90,14 +92,14 @@ impl Rgb {
             + square(self.blue, other.blue)
     }
 
-    /// Moves `share` (0 to 1) of the way towards `other`.
-    fn mix(self, other: Self, share: f64) -> Self {
+    /// Moves `percent` (at most [`FULL_SHARE`]) of the way towards `other`, rounding
+    /// halves up.
+    fn mix(self, other: Self, percent: u8) -> Self {
+        let share = u16::from(percent).min(FULL_SHARE);
         let channel = |from: u8, to: u8| {
-            let mixed = f64::from(from) * (1.0 - share) + f64::from(to) * share;
+            let sum = u16::from(from) * (FULL_SHARE - share) + u16::from(to) * share;
             // A weighted mean of two channels stays within a channel.
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let mixed = mixed.round() as u8;
-            mixed
+            u8::try_from((sum + FULL_SHARE / 2) / FULL_SHARE).unwrap_or(u8::MAX)
         };
         Self::new(
             channel(self.red, other.red),

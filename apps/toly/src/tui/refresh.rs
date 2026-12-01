@@ -32,6 +32,11 @@ impl Schedule {
         }
     }
 
+    /// Follows other settings from now on, keeping what was done about each account.
+    pub(super) fn follow(&mut self, settings: RefreshSettings) {
+        self.settings = settings;
+    }
+
     /// The enabled accounts to read at `now`, which are then running.
     ///
     /// An account is due when both its last reading and the last attempt on it are older
@@ -98,9 +103,14 @@ fn wait_after(interval: std::time::Duration, failures: u32) -> TimeDelta {
 mod tests {
     use super::*;
     use toly_core::ProviderKind;
+    use toly_store::RefreshInterval;
 
     fn account(id: &str, provider: ProviderKind) -> AccountConfig {
-        AccountConfig::new(id.parse().expect("id"), provider, id)
+        AccountConfig::new(
+            id.parse().expect("id"),
+            provider,
+            id.parse().expect("label"),
+        )
     }
 
     fn read_at(account: &AccountConfig, at: DateTime<Utc>) -> AccountStatus {
@@ -120,8 +130,8 @@ mod tests {
     /// Round intervals, so that the tests do not depend on the defaults.
     fn settings() -> RefreshSettings {
         RefreshSettings {
-            claude: 600,
-            codex: 60,
+            claude: RefreshInterval::from_mins(10),
+            codex: RefreshInterval::from_mins(1),
             ..RefreshSettings::default()
         }
     }

@@ -1,8 +1,9 @@
 use super::model::{Action, MAX_SUGGESTIONS};
 use super::*;
-use crate::agents::{AgentRoute, AgentTarget};
-use crate::decision::{Selection, SelectionReason};
+use crate::run::agents::{AgentRoute, AgentTarget};
+use crate::run::decision::{Selection, SelectionReason};
 use crate::tui::snapshots::{assert_centred, assert_snapshot};
+use crate::tui::testing::rows_drawn;
 use crate::tui::theme::Theme;
 use crate::tui::view::render_backdrop;
 use chrono::{DateTime, TimeDelta, Utc};
@@ -45,7 +46,11 @@ struct World {
 impl World {
     /// Adds an account connected a day ago, after those already added.
     fn account(mut self, id: &str, provider: ProviderKind) -> Self {
-        let mut account = AccountConfig::new(id.parse().expect("id"), provider, id);
+        let mut account = AccountConfig::new(
+            id.parse().expect("id"),
+            provider,
+            id.parse().expect("label"),
+        );
         let order = i64::try_from(self.accounts.len()).expect("count");
         account.connected_at = Some(now() - TimeDelta::days(1) + TimeDelta::seconds(order));
         self.statuses.push(AccountStatus::empty(account.id.clone()));
@@ -81,6 +86,7 @@ impl World {
             bucket: ModelBucket::default_bucket(),
             resets_at: now() + TimeDelta::hours(1),
             reason: "probe".to_owned(),
+            ran_model: None,
         });
         self
     }
@@ -163,32 +169,22 @@ fn type_text(home: &mut HomeState, model: &HomeModel, text: &str) {
 
 fn screen(home: &HomeState, model: &HomeModel) -> String {
     let theme = Theme::default();
-    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("test terminal");
-    terminal
-        .draw(|frame| {
-            assert!(render_backdrop(frame, &theme));
-            HomeFrame {
-                state: home,
-                model,
-                theme: &theme,
-                mascot: Mascot::new(Motion::Off, ColorMode::TrueColor),
-                project: PROJECT,
-                status: None,
-                elapsed: Duration::ZERO,
-            }
-            .render(frame, frame.area());
-        })
-        .expect("draw");
-    let lines: Vec<String> = terminal
-        .backend()
-        .buffer()
-        .content()
-        .chunks(80)
-        .map(|row| {
-            let line: String = row.iter().map(ratatui::buffer::Cell::symbol).collect();
-            line.trim_end().to_owned()
-        })
-        .collect();
+    let lines: Vec<String> = rows_drawn(|frame| {
+        assert!(render_backdrop(frame, &theme));
+        HomeFrame {
+            state: home,
+            model,
+            theme: &theme,
+            mascot: Mascot::new(Motion::Off, ColorMode::TrueColor),
+            project: PROJECT,
+            status: None,
+            elapsed: Duration::ZERO,
+        }
+        .render(frame, frame.area());
+    })
+    .into_iter()
+    .map(|row| row.trim_end().to_owned())
+    .collect();
     format!("{}\n", lines.join("\n"))
 }
 
@@ -590,13 +586,13 @@ fn the_palette_completes_runs_and_names_the_command_for_what_is_missing() {
     assert_eq!(model.search("/").len(), 14);
     assert_snapshot("home-palette", &screen(&home, &model));
 
-    type_text(&mut home, &model, "doc");
+    type_text(&mut home, &model, "setu");
     press(&mut home, &model, KeyCode::Tab);
-    assert_eq!(home.query, "/doctor");
+    assert_eq!(home.query, "/setup");
     assert_eq!(press(&mut home, &model, KeyCode::Enter), HomeEffect::None);
     assert_eq!(
         home.notice.as_deref(),
-        Some("Not in the interface yet. Run: toly doctor")
+        Some("Not in the interface yet. Run: toly setup --help")
     );
 
     type_text(&mut home, &model, "/run");
@@ -698,5 +694,49 @@ fn the_home_stays_in_the_middle_of_a_large_terminal() {
                 .render(frame, frame.area());
             });
         }
+    }
+}
+
+#[test]
+fn as_text_only_nothing_stands_in_for_the_armadillos() {
+    let model = two_accounts().model();
+    let theme = Theme::default();
+    let rows = |appearance| -> Vec<String> {
+        let mut mascot = Mascot::new(Motion::Off, ColorMode::TrueColor);
+        mascot.appearance = appearance;
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("test terminal");
+        terminal
+            .draw(|frame| {
+                HomeFrame {
+                    state: &HomeState::default(),
+                    model: &model,
+                    theme: &theme,
+                    mascot,
+                    project: PROJECT,
+                    status: None,
+                    elapsed: Duration::ZERO,
+                }
+                .render(frame, frame.area());
+            })
+            .expect("draw");
+        terminal
+            .backend()
+            .buffer()
+            .content()
+            .chunks(80)
+            .map(|row| row.iter().map(ratatui::buffer::Cell::symbol).collect())
+            .collect()
+    };
+    let drawn = rows(toly_mascot::Appearance::Armadillo);
+    let text = rows(toly_mascot::Appearance::TextOnly);
+
+    // Where the armadillos were is empty, and every other row is as it was.
+    let sprite_rows: Vec<usize> = (0..drawn.len())
+        .filter(|&at| drawn[at] != text[at])
+        .collect();
+    assert_ne!(sprite_rows, [] as [usize; 0]);
+    for at in sprite_rows {
+        let inside: String = text[at].chars().skip(1).take(78).collect();
+        assert_eq!(inside.trim(), "", "row {at}");
     }
 }

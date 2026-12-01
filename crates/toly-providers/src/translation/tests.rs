@@ -1,4 +1,5 @@
 use super::*;
+use toly_core::ModelBucket;
 
 fn words(args: &[&str]) -> Vec<String> {
     args.iter().map(|arg| (*arg).to_owned()).collect()
@@ -6,6 +7,31 @@ fn words(args: &[&str]) -> Vec<String> {
 
 fn unmapped(_: &str) -> Option<String> {
     None
+}
+
+#[test]
+fn the_model_an_opencode_run_asks_for_is_read_without_its_variant() {
+    for (args, model) in [
+        (
+            &["run", "-m", "opencode-go/kimi", "fix it"][..],
+            Some("opencode-go/kimi"),
+        ),
+        (
+            &["run", "--model=openrouter/meta:free#high", "fix it"][..],
+            Some("openrouter/meta:free"),
+        ),
+        (&["run", "fix it"][..], None),
+        (&["-c"][..], None),
+        // After `--` it is part of the message.
+        (&["run", "--", "-m", "opencode-go/kimi"][..], None),
+    ] {
+        let asked = model_asked_for(ProviderKind::Opencode, &words(args));
+        assert_eq!(asked.as_ref().map(ModelBucket::as_str), model, "{args:?}");
+    }
+    assert_eq!(
+        model_asked_for(ProviderKind::Custom, &words(&["-m", "x"])),
+        None
+    );
 }
 
 fn carried(from: ProviderKind, to: ProviderKind, args: &[&str]) -> Translation {
@@ -286,4 +312,36 @@ fn what_cannot_be_asked_for_is_said() {
     let custom = carried(ProviderKind::Claude, ProviderKind::Custom, &["-p", "x"]);
     assert_eq!(custom.args, Vec::<String>::new());
     assert_eq!(lost(&custom), [("-p x", LossKind::Unknown)]);
+}
+
+#[test]
+fn each_cli_says_in_its_own_words_that_it_resumes() {
+    let resumes = |provider, args: &[&str]| resumes_conversation(provider, &words(args));
+    for (provider, args) in [
+        (ProviderKind::Claude, vec!["-c"]),
+        (ProviderKind::Claude, vec!["--resume=abc"]),
+        (ProviderKind::Codex, vec!["resume", "--last"]),
+        (ProviderKind::Codex, vec!["-c", "model=x", "fork"]),
+        (ProviderKind::Codex, vec!["exec", "resume", "abc"]),
+        (ProviderKind::Copilot, vec!["--continue"]),
+        (ProviderKind::Agy, vec!["--conversation", "abc"]),
+        (ProviderKind::Opencode, vec!["-s", "abc"]),
+        (ProviderKind::Opencode, vec!["run", "-c", "more"]),
+        (ProviderKind::Custom, vec!["--resume"]),
+    ] {
+        assert!(resumes(provider, &args), "{provider} {args:?}");
+    }
+    for (provider, args) in [
+        // A setting of Codex, not "continue".
+        (ProviderKind::Codex, vec!["-c", "model=x"]),
+        (ProviderKind::Codex, vec!["-c=model=x", "hello"]),
+        (ProviderKind::Claude, vec!["--session-id", "abc"]),
+        // After `--` and as a value these are text.
+        (ProviderKind::Claude, vec!["--", "--continue"]),
+        (ProviderKind::Agy, vec!["--print", "-c"]),
+        (ProviderKind::Copilot, vec!["-p", "resume"]),
+        (ProviderKind::Claude, vec![]),
+    ] {
+        assert!(!resumes(provider, &args), "{provider} {args:?}");
+    }
 }

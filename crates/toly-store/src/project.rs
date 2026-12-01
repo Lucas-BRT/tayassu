@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use toly_core::ChainName;
 use toly_core::{AccountId, ProviderKind, SelectionPolicy};
 
 /// Per-repository policy filename discovered upward from the working directory.
@@ -24,7 +25,7 @@ pub struct ProjectConfig {
     pub default_policy: Option<SelectionPolicy>,
     /// Optional default fallback chain name for this repository.
     #[serde(default)]
-    pub fallback_chain: Option<String>,
+    pub fallback_chain: Option<ChainName>,
     /// Preferred account id per provider (e.g. `claude = "claude-work"`).
     #[serde(default)]
     pub preferred_accounts: BTreeMap<String, AccountId>,

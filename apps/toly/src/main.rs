@@ -1,50 +1,40 @@
-mod agents;
 mod app;
-mod artifacts;
-mod claude_usage;
 mod cli;
 mod commands;
-mod decision;
 mod doctor;
 mod folder_size;
+mod integrations;
+#[cfg(test)]
+mod layers;
 mod legacy;
-mod legacy_integrations;
+mod minutes;
 mod notice;
-mod observer;
-mod opencode_usage;
-mod paid_usage;
+mod ops;
 mod probing;
-mod quota_rpc;
 mod release;
 mod render;
-mod routing;
-mod session;
-mod shell;
-mod spawn;
-mod statusline;
-mod systemd;
+mod run;
 mod tui;
-mod update_notifier;
 
 use anyhow::{Context, Result, bail};
 use app::{App, Execute};
-use artifacts::SystemdTimer;
 use chrono::Utc;
 use clap::{CommandFactory, Parser};
 use clap_complete::CompleteEnv;
 use cli::Cli;
 use commands::Command;
-use legacy::LegacyData;
-use session::{INTERRUPTS, install_ctrlc_handler, prune_all_sessions};
-use shell::COMPLETION_ENV;
-use spawn::SIGINT_EXIT_CODE;
+use integrations::artifacts::SystemdTimer;
+use integrations::shell::COMPLETION_ENV;
+use integrations::systemd::{Systemctl, SystemdUnits};
+use legacy::data::LegacyData;
+use release::notifier::UpdateNotifier;
+use run::session::{INTERRUPTS, install_ctrlc_handler, prune_all_sessions};
+use run::spawn::SIGINT_EXIT_CODE;
 use std::env;
 use std::io::{self, IsTerminal};
 use std::process;
-use systemd::{Systemctl, SystemdUnits};
 use toly_store::{RuntimeState, XdgPaths};
 use tracing_subscriber::EnvFilter;
-use update_notifier::UpdateNotifier;
 
 /// Variable that names the kind of terminal.
 const TERM_VAR: &str = "TERM";
@@ -157,6 +147,6 @@ fn init_tracing() {
         EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(DEFAULT_LOG_FILTER));
     tracing_subscriber::fmt()
         .with_env_filter(filter)
-        .with_writer(tui::log_writer)
+        .with_writer(notice::log_writer)
         .init();
 }

@@ -317,6 +317,9 @@ runs toly, for that session only. No file of yours is changed.
   it moved forward: the limit reset since, or more of it is used. The periodic
   probe stays, and is delayed only when the reading covers every limit recorded
   for the account.
+- A reading removes a [detected cooldown](advanced.md#failover-after-a-rate-limit) only
+  when it includes every window the cooldown is judged by and at least one of
+  them moved forward.
 - Claude Code runs a status line only in trusted folders and in interactive
   sessions, and not at all with `disableAllHooks`. Sessions started without
   `toly run` report nothing.
@@ -401,6 +404,52 @@ binary; label, priority, binary and extra paths are under "advanced". The accoun
 is signed in right after, unless you set "log in" to "later". It does what
 `toly add` does: when the name has a login left from a removed account, nothing is
 added until you pick another name or change the "old login" line to delete it.
+
+## First run of the dashboard
+
+**Unreleased:** when no account is configured, `toly dash` opens a setup of three
+steps: whether the armadillo looks right (answering no uses text instead), the
+import checklist and a summary. `s` skips a step and `esc`
+leaves the setup. Finishing or leaving it is remembered, so it does not open
+again; quitting with `Ctrl-C` is not. It never opens when there is an account.
+
+## Settings in the dashboard
+
+**Unreleased:** `/settings` on the home opens the global preferences, in four tabs
+(`tab` or the left and right arrows switch). `enter` lists the values of the
+selected one; picking another saves it to `config.toml`.
+
+| Tab | Settings |
+| --- | --- |
+| interface | animations, theme, mouse, whether the armadillo is drawn |
+| quota | automatic refresh, the interval of each provider, the status line bridge |
+| updates | checking for new versions |
+| routing | the default policy |
+
+Theme, animations, mouse and refresh apply at once. The check for new versions
+applies the next time toly starts. Environment variables such as `NO_COLOR` still
+count. The screen also says when accounts still
+[share as when they were added](safety.md#what-is-shared).
+
+## Doctor in the dashboard
+
+**Unreleased:** `/doctor` on the home runs the checks of
+[`toly doctor`](commands.md#doctor) and lists what they find, errors first, then
+warnings. Under the list the selected finding is shown in full, with what can be
+done about it when there is a sure answer. `r` checks again. The screen changes
+nothing.
+
+## Update and uninstall in the dashboard
+
+**Unreleased:** `/update` or `/uninstall` on the home opens one screen. It looks
+for a newer release only when you ask, in the background. When there is one,
+"update now" asks first, starting on "Cancel", and installs the release it showed
+the way [`toly update`](commands.md#update) does. If the program was replaced the
+dashboard closes, so start `toly` again.
+
+The dashboard does not uninstall. It lists what `toly uninstall` would remove,
+and what `--purge` would delete besides; to uninstall, run the command. Agent CLIs
+are updated with `toly providers update`.
 
 ## Pause, edit or remove an account
 

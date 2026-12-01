@@ -118,7 +118,7 @@ impl<'a> StatusTable<'a> {
                 || "never".to_owned(),
                 |time| time.format("%Y-%m-%d %H:%M:%S").to_string(),
             );
-            let sessions = status.map_or(0, |st| st.active_sessions);
+            let sessions = status.map_or(0, |st| st.sessions.count());
 
             writeln!(
                 writer,
@@ -225,7 +225,7 @@ mod tests {
         let account = AccountConfig::new(
             "claude-work".parse().expect("id"),
             ProviderKind::Claude,
-            "Work",
+            "Work".parse().expect("label"),
         );
         let mut status = AccountStatus::empty(account.id.clone());
         status.last_probed_at = Some(now);
@@ -248,12 +248,12 @@ mod tests {
         let ready = AccountConfig::new(
             "agy-pro".parse().expect("id"),
             ProviderKind::Agy,
-            "Personal Pro",
+            "Personal Pro".parse().expect("label"),
         );
         let cooling = AccountConfig::new(
             "agy-student".parse().expect("id"),
             ProviderKind::Agy,
-            "Student",
+            "Student".parse().expect("label"),
         );
 
         let mut cooling_status = AccountStatus::empty(cooling.id.clone());
@@ -269,6 +269,7 @@ mod tests {
             bucket: ModelBucket::default_bucket(),
             resets_at: now + TimeDelta::minutes(TEST_COOLDOWN_MINUTES),
             reason: "manual".to_owned(),
+            ran_model: None,
         });
 
         let accounts = [ready, cooling];

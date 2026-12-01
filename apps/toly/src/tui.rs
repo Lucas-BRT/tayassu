@@ -1,25 +1,34 @@
 //! The `toly dash` terminal interface.
 
 mod accounts;
+mod doctor;
 mod home;
 mod launch;
+mod maintenance;
 mod options;
 mod probe;
 mod quota;
 mod refresh;
+mod routing;
 mod run;
+mod settings;
 #[cfg(test)]
 mod snapshots;
 mod terminal;
 #[cfg(test)]
+mod testing;
+#[cfg(test)]
 mod tests;
 mod theme;
 mod view;
+mod welcome;
 
 pub(crate) use accounts::{AddPreview, FolderSize};
+pub(crate) use maintenance::UpdateOutcome;
 pub(crate) use probe::ProbeJob;
-pub(crate) use run::{Host, Surroundings, UiOptions, run};
-pub(crate) use terminal::log_writer;
+pub(crate) use routing::{ChainSummary, Preference, RoutingChange, RoutingView};
+pub(crate) use run::{Host, ReleaseCheckJob, Surroundings, UiOptions, run};
+pub(crate) use settings::{PreferenceChange, Preferences};
 
 /// Poll interval in milliseconds for live cooldown countdown ticks in the TUI.
 pub(super) const EVENT_POLL_MS: u64 = 500;

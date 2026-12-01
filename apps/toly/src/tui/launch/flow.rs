@@ -2,11 +2,12 @@
 
 use super::view::{FailoverFrame, HandoffFrame};
 use super::{FAILOVER_DELAY, Limit, SessionEnd, SessionRecord, seconds_left, stops_failover};
-use crate::decision::Selection;
-use crate::observer::{NoFailover, RunObserver};
-use crate::paid_usage::PaidQuestion;
-use crate::routing::RunRequest;
-use crate::session::INTERRUPTS;
+use crate::run::decision::Selection;
+use crate::run::handover::HandoverQuestion;
+use crate::run::observer::{NoFailover, RunObserver};
+use crate::run::paid_usage::PaidQuestion;
+use crate::run::routing::RunRequest;
+use crate::run::session::INTERRUPTS;
 use crate::tui::run::Host;
 use crate::tui::terminal::TerminalGuard;
 use crate::tui::theme::Theme;
@@ -160,6 +161,13 @@ impl RunObserver for Following<'_> {
             self.record.stopped = true;
         }
         Ok(go)
+    }
+
+    /// Nothing is counted down: leaving the questions at no keeps the run where it is.
+    fn confirm_handover(&mut self, question: &HandoverQuestion) -> Result<bool> {
+        take_back(self.guard)?;
+        self.guard.release();
+        question.ask()
     }
 
     /// The question is asked on the shell screen, which the run has anyway.
