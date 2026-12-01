@@ -5,7 +5,7 @@ use crate::quota::cooldown::{
     AGY_PROBE_COOLDOWN_REASON_PREFIX, CooldownEntry, PASSIVE_COOLDOWN_REASON_PREFIX,
 };
 use crate::quota::failure::ProbeFailure;
-use crate::quota::status::{AccountStatus, bucket_covers};
+use crate::quota::status::{AGY_MODEL_FAMILIES, AccountStatus, bucket_covers};
 use crate::quota::window::QuotaWindow;
 use chrono::{DateTime, Utc};
 
@@ -118,12 +118,28 @@ impl AccountStatus {
     }
 
     /// Removes passively detected cooldowns contradicted by fresh windows that still show quota.
+    ///
+    /// No `agy` window covers its default model, which a limit may have been recorded
+    /// on. That one is contradicted once any model family has quota in all its windows,
+    /// as the account is only exhausted when every family is. A family that is spent
+    /// stays held by its own windows.
     pub fn clear_contradicted_passive_cooldowns(&mut self) {
         let windows = &self.windows;
         let model_buckets = &self.model_buckets;
+        let agy_has_quota = AGY_MODEL_FAMILIES.into_iter().any(|family| {
+            let mut readings = windows
+                .iter()
+                .filter(|window| window.bucket.as_str() == family)
+                .filter_map(|window| window.remaining)
+                .peekable();
+            readings.peek().is_some() && readings.all(|remaining| !remaining.is_exhausted())
+        });
         self.cooldowns.retain(|entry| {
             if !entry.reason.starts_with(PASSIVE_COOLDOWN_REASON_PREFIX) {
                 return true;
+            }
+            if agy_has_quota && entry.is_on_agy_default_model() {
+                return false;
             }
             let covering = windows
                 .iter()

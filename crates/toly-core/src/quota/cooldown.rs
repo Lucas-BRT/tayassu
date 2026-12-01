@@ -1,6 +1,6 @@
 //! Time during which an account is not used.
 
-use crate::account::ModelBucket;
+use crate::account::{ModelBucket, ProviderKind};
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -25,6 +25,17 @@ pub struct CooldownEntry {
 }
 
 impl CooldownEntry {
+    /// Whether this is a limit `agy` printed while it ran on its default model.
+    pub(in crate::quota) fn is_on_agy_default_model(&self) -> bool {
+        self.bucket == ModelBucket::default_bucket()
+            && self
+                .reason
+                .strip_prefix(PASSIVE_COOLDOWN_REASON_PREFIX)
+                .and_then(|rest| rest.strip_prefix(':'))
+                .and_then(|provider| provider.parse().ok())
+                == Some(ProviderKind::Agy)
+    }
+
     /// Returns `true` if the cooldown is still active at `now`.
     #[must_use]
     pub fn is_active(&self, now: DateTime<Utc>) -> bool {

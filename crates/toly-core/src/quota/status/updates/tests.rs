@@ -28,6 +28,60 @@ fn passive_cooldown_on_mapped_model_clears_when_scope_has_quota() {
     assert_eq!(status.cooldowns, []);
 }
 
+/// A reading of one window of `bucket` with `remaining` percent left.
+fn weekly(bucket: &str, remaining: u8) -> QuotaWindow {
+    QuotaWindow {
+        window_name: "weekly".to_owned(),
+        bucket: bucket.parse().expect("bucket"),
+        remaining: Some(RemainingPercent::try_from(remaining).expect("pct")),
+        resets_at: None,
+    }
+}
+
+/// Whether a limit `provider` printed on the default model survives a reading of
+/// `windows`.
+fn default_limit_survives(provider: &str, windows: Vec<QuotaWindow>) -> bool {
+    let now = Utc::now();
+    let mut status = AccountStatus::empty("work".parse().expect("id"));
+    status.set_cooldown(CooldownEntry {
+        bucket: ModelBucket::default_bucket(),
+        resets_at: now + TimeDelta::hours(TEST_COOLDOWN_HOURS),
+        reason: format!("detected-rate-limit:{provider}"),
+    });
+    status.refresh_probe_windows(windows, Vec::new(), now);
+    !status.cooldowns.is_empty()
+}
+
+#[test]
+fn an_agy_limit_on_the_default_model_clears_when_one_family_has_quota() {
+    let spent = MIN_REMAINING_PERCENT;
+    let left = HIGH_QUOTA_PCT;
+
+    assert!(!default_limit_survives(
+        "agy",
+        vec![weekly("gemini", left), weekly("claude", spent)]
+    ));
+    assert!(default_limit_survives(
+        "agy",
+        vec![weekly("gemini", spent), weekly("claude", spent)]
+    ));
+    // One spent window is enough to hold its family back.
+    assert!(default_limit_survives(
+        "agy",
+        vec![
+            weekly("gemini", left),
+            weekly("gemini", spent),
+            weekly("claude", spent)
+        ]
+    ));
+    assert!(default_limit_survives("agy", Vec::new()));
+    // The families are agy's: quota elsewhere says nothing about another CLI's default.
+    assert!(default_limit_survives(
+        "opencode",
+        vec![weekly("gemini", left)]
+    ));
+}
+
 #[test]
 fn adopting_passive_cooldowns_ignores_probe_cooldowns_and_keeps_the_later_reset() {
     let now = Utc::now();

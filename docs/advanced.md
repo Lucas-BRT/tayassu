@@ -222,6 +222,12 @@ continue the failed conversation. The cooldown lasts as long as the message says
 or 5 hours if toly cannot read a duration. The cooldown is recorded even when
 no retry follows.
 
+A later quota reading removes a detected cooldown when the quota windows that
+cover it all have quota left. **Unreleased:** for `agy` on its default model, no
+window covers the cooldown, because toly cannot tell whether that model is a
+Claude or a Gemini one. It is removed when all the windows of either family have
+quota left; a family that is used up stays blocked.
+
 Limits worth knowing: detection reads only standard error, so a limit that a CLI
 shows only on standard output or inside its interactive screen is not seen; a CLI
 that exits successfully never triggers it; and

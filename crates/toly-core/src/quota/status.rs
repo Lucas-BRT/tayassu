@@ -64,6 +64,10 @@ pub struct AccountStatus {
     pub sessions: Sessions,
 }
 
+/// The model families of `agy`, each with limits of its own. Its default model belongs
+/// to one of them, and nothing tells which.
+pub(in crate::quota) const AGY_MODEL_FAMILIES: [&str; 2] = ["claude", "gemini"];
+
 pub(in crate::quota) fn bucket_covers(
     model_buckets: &BTreeMap<ModelBucket, ModelBucket>,
     scope: &ModelBucket,
@@ -116,7 +120,7 @@ impl AccountStatus {
             !st.is_available(bucket, now)
                 || (account.provider == crate::ProviderKind::Agy
                     && bucket == &ModelBucket::default_bucket()
-                    && ["claude", "gemini"].into_iter().all(|family| {
+                    && AGY_MODEL_FAMILIES.into_iter().all(|family| {
                         family
                             .parse::<ModelBucket>()
                             .is_ok_and(|family| !st.is_available(&family, now))
