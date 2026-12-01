@@ -6,8 +6,10 @@ use flate2::read::GzDecoder;
 use semver::Version;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use std::fmt;
 use std::io::Read;
 use std::path::Path;
+use std::str::FromStr;
 use std::time::Duration;
 use std::{env, fs};
 use tar::Archive;
@@ -37,6 +39,9 @@ const HTTP_TIMEOUT_SECS: u64 = 10;
 /// Maximum bytes accepted from the GitHub Releases JSON metadata endpoint (4 MiB).
 const MAX_METADATA_BYTES: u64 = 4 * 1024 * 1024;
 
+/// What may precede the version in a tag.
+const VERSION_PREFIX: char = 'v';
+
 /// Maximum bytes accepted when downloading or extracting a release binary archive (128 MiB).
 const MAX_RELEASE_BYTES: u64 = 128 * 1024 * 1024;
 
@@ -49,13 +54,52 @@ pub struct ReleaseAsset {
     pub download_url: String,
 }
 
+/// The tag of a release: a version, with or without a leading `v`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ReleaseTag {
+    text: String,
+    version: Version,
+}
+
+impl ReleaseTag {
+    /// The version the tag names.
+    pub(crate) fn version(&self) -> &Version {
+        &self.version
+    }
+
+    /// Whether `asked`, with or without a leading `v`, names this release.
+    pub(crate) fn is_named(&self, asked: &str) -> bool {
+        without_prefix(asked) == without_prefix(&self.text)
+    }
+}
+
+/// `tag` without the `v` that may precede its version.
+fn without_prefix(tag: &str) -> &str {
+    tag.strip_prefix(VERSION_PREFIX).unwrap_or(tag)
+}
+
+impl FromStr for ReleaseTag {
+    type Err = semver::Error;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        Ok(Self {
+            version: Version::parse(without_prefix(raw))?,
+            text: raw.to_owned(),
+        })
+    }
+}
+
+impl fmt::Display for ReleaseTag {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.pad(&self.text)
+    }
+}
+
 /// A parsed release entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Release {
-    /// Git tag (e.g. `v0.2.0`).
-    pub tag: String,
-    /// Parsed semver version (without leading `v`).
-    pub version: Version,
+    /// Git tag (e.g. `v0.2.0`), which holds the version of the release.
+    pub(crate) tag: ReleaseTag,
     /// Whether GitHub marked this release as a pre-release.
     pub prerelease: bool,
     /// Attached release assets.
@@ -87,8 +131,8 @@ pub trait ReleaseSource {
     fn latest(&self, include_pre: bool) -> Result<Release> {
         self.fetch_releases()?
             .into_iter()
-            .filter(|rel| include_pre || (!rel.prerelease && rel.version.pre.is_empty()))
-            .max_by(|a, b| a.version.cmp(&b.version))
+            .filter(|rel| include_pre || (!rel.prerelease && rel.tag.version().pre.is_empty()))
+            .max_by(|a, b| a.tag.version().cmp(b.tag.version()))
             .context("no matching release found")
     }
 
@@ -98,10 +142,9 @@ pub trait ReleaseSource {
     ///
     /// Returns an error if no release matches `tag`.
     fn by_tag(&self, tag: &str) -> Result<Release> {
-        let normalized = tag.strip_prefix('v').unwrap_or(tag);
         self.fetch_releases()?
             .into_iter()
-            .find(|rel| rel.tag == tag || rel.tag.strip_prefix('v') == Some(normalized))
+            .find(|rel| rel.tag.is_named(tag))
             .with_context(|| format!("release '{tag}' not found"))
     }
 }
@@ -220,13 +263,11 @@ impl ReleaseSource for GitHubReleases {
             if item.draft {
                 continue;
             }
-            let ver_str = item.tag_name.strip_prefix('v').unwrap_or(&item.tag_name);
-            let Ok(version) = Version::parse(ver_str) else {
+            let Ok(tag) = item.tag_name.parse() else {
                 continue;
             };
             parsed.push(Release {
-                tag: item.tag_name,
-                version,
+                tag,
                 prerelease: item.prerelease,
                 assets: item
                     .assets
@@ -417,8 +458,7 @@ mod tests {
 
     fn rel(tag: &str, prerelease: bool) -> Release {
         Release {
-            tag: tag.to_owned(),
-            version: Version::parse(tag.strip_prefix('v').unwrap_or(tag)).expect("ver"),
+            tag: tag.parse().expect("tag"),
             prerelease,
             assets: Vec::new(),
         }
@@ -457,9 +497,15 @@ mod tests {
             rel("v0.2.0", false),
             rel("v0.3.0-rc.1", true),
         ]);
-        assert_eq!(src.latest(false).expect("stable").tag, "v0.2.0");
-        assert_eq!(src.latest(true).expect("pre").tag, "v0.3.0-rc.1");
-        assert_eq!(src.by_tag("0.1.0").expect("by_tag").tag, "v0.1.0");
+        assert_eq!(src.latest(false).expect("stable").tag.to_string(), "v0.2.0");
+        assert_eq!(
+            src.latest(true).expect("pre").tag.to_string(),
+            "v0.3.0-rc.1"
+        );
+        assert_eq!(
+            src.by_tag("0.1.0").expect("by_tag").tag.to_string(),
+            "v0.1.0"
+        );
     }
 
     #[test]

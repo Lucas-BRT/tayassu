@@ -180,8 +180,8 @@ impl UpdateNotifier {
         UpdateCheckCache::update_file_locked(&cache_path, |cache| {
             cache.checked_at = Some(now);
             cache.spawned_at = None;
-            cache.latest_tag = release.tag;
-            cache.latest_version = release.version.to_string();
+            cache.latest_tag = release.tag.to_string();
+            cache.latest_version = release.tag.version().to_string();
         })
         .with_context(|| format!("failed to save {}", cache_path.display()))?;
         Ok(())
@@ -216,8 +216,7 @@ mod tests {
         let state_file = dir.path().join("state.json");
         let now = Utc::now();
         let newer = Release {
-            tag: "v99.0.0".to_owned(),
-            version: Version::parse("99.0.0").expect("ver"),
+            tag: "v99.0.0".parse().expect("tag"),
             prerelease: false,
             assets: Vec::new(),
         };

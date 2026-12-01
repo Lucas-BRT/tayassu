@@ -51,7 +51,7 @@ impl Update {
         let release = self.resolve_release(source)?;
 
         if self.check {
-            if release.version > current {
+            if *release.tag.version() > current {
                 writeln!(
                     out,
                     "Update available: {} (current: v{current})",
@@ -63,7 +63,7 @@ impl Update {
             return Ok(());
         }
 
-        if self.version.is_none() && release.version <= current {
+        if self.version.is_none() && *release.tag.version() <= current {
             writeln!(out, "toly v{current} is already up to date.")?;
             if !self.dry_run {
                 let dir = SystemdTimer::systemd_dir(app)?;
@@ -159,8 +159,8 @@ impl Update {
 pub(crate) fn check_latest(source: &dyn ReleaseSource) -> Result<ReleaseCheck> {
     let release = source.latest(false)?;
     Ok(ReleaseCheck {
-        is_newer: release.version > current_version()?,
-        latest: release.tag,
+        is_newer: *release.tag.version() > current_version()?,
+        latest: release.tag.to_string(),
     })
 }
 
@@ -173,7 +173,6 @@ mod tests {
     use crate::systemd::{SYSTEMD_SERVICE_NAME, SYSTEMD_TIMER_NAME};
     use flate2::Compression;
     use flate2::write::GzEncoder;
-    use semver::Version;
     use sha2::{Digest, Sha256};
     use std::collections::HashMap;
     use std::fs;
@@ -213,8 +212,7 @@ mod tests {
         fs::write(&exe, b"original").expect("write original");
         let asset = archive_name(current_target().expect("target"));
         let release = Release {
-            tag: "v99.0.0".to_owned(),
-            version: Version::new(99, 0, 0),
+            tag: "v99.0.0".parse().expect("tag"),
             prerelease: false,
             assets: vec![
                 ReleaseAsset {
@@ -304,8 +302,7 @@ mod tests {
 
         FakeReleaseRegistry {
             releases: vec![Release {
-                tag: "v99.0.0".to_owned(),
-                version: Version::new(99, 0, 0),
+                tag: "v99.0.0".parse().expect("tag"),
                 prerelease: false,
                 assets: vec![
                     ReleaseAsset {
