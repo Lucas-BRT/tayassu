@@ -3,6 +3,7 @@
 mod atomic;
 pub mod config;
 pub mod error;
+pub mod logs;
 pub mod paths;
 pub mod project;
 mod refresh_interval;
@@ -16,6 +17,7 @@ pub use config::{
     ThemeSetting, resolve_autocompact_mode,
 };
 pub use error::StoreError;
+pub use logs::{ExternalizedLog, externalize_sanitized_log};
 pub use paths::{
     APP_DIR_NAME, CONFIG_FILE_NAME, ENV_HOST_CONFIG_FILE, ENV_HOST_HOME, ENV_HOST_PROFILES_DIR,
     ENV_HOST_STATE_FILE, LEGACY_APP_DIR_NAME, PROFILES_DIR_NAME, STATE_FILE_NAME, XdgPaths,

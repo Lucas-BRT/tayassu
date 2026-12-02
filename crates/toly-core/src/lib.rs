@@ -3,6 +3,7 @@
 pub mod account;
 mod account_values;
 mod chain_name;
+pub mod context;
 pub mod error;
 mod model_name;
 pub mod quota;
@@ -18,6 +19,9 @@ pub use account::{
 };
 pub use account_values::{AccountLabel, DEFAULT_ACCOUNT_PRIORITY, Priority, Shade};
 pub use chain_name::ChainName;
+pub use context::{
+    DEFAULT_MAX_INLINE_LOG_LINES, PromptZones, SanitizedOutput, sanitize_check_output,
+};
 pub use error::CoreError;
 pub use model_name::ModelName;
 pub use quota::{
