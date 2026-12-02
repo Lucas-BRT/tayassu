@@ -169,6 +169,11 @@ impl crate::provider::CompactionControl for CodexAdapter {
                     }
                 }
             }
+            if session::is_session_active(request.profile, request.session_id) {
+                return Ok(crate::provider::CompactionOutcome::NotSupported {
+                    reason: "Codex session is active in another process without a control socket",
+                });
+            }
             compact::compact_via_stdio(request)
         }
         #[cfg(not(unix))]
@@ -219,12 +224,16 @@ impl ProviderAdapter for CodexAdapter {
 
 #[cfg(all(test, unix))]
 mod tests {
+    use super::CodexAdapter;
     use super::compact::compact_over_socket;
+    use crate::isolation::{IsolationStrategy, ProfileEnvironment};
     use crate::process::Caller;
-    use crate::provider::CompactionOutcome;
+    use crate::provider::{CompactionOutcome, CompactionRequest, Provider};
     use serde_json::{Value, json};
+    use std::fs;
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixListener;
+    use std::path::Path;
     use std::thread;
     use toly_core::SessionId;
 
@@ -308,6 +317,34 @@ mod tests {
         let sid = SessionId::parse("ses-123").expect("id");
         let outcome = compact_over_socket(&sock_path, &sid, &NoopCaller).expect("compact");
         server.join().expect("server");
+        assert!(matches!(outcome, CompactionOutcome::NotSupported { .. }));
+    }
+
+    #[test]
+    fn trigger_compaction_skips_stdio_when_writer_lock_exists() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let locks_dir = dir.path().join("thread-writer-locks");
+        fs::create_dir_all(&locks_dir).expect("locks dir");
+        fs::write(locks_dir.join("ses-active.lock"), "").expect("lock");
+
+        let profile = ProfileEnvironment::new(
+            dir.path().to_path_buf(),
+            IsolationStrategy::NativeEnvVar {
+                var_name: "CODEX_HOME",
+            },
+        );
+        let sid = SessionId::parse("ses-active").expect("id");
+        let adapter = CodexAdapter;
+        let outcome = adapter
+            .compaction_control()
+            .expect("compaction_control")
+            .trigger_compaction(&CompactionRequest {
+                executable: Path::new("/nonexistent/codex"),
+                profile: &profile,
+                session_id: &sid,
+                caller: &NoopCaller,
+            })
+            .expect("active session returns outcome instead of spawning");
         assert!(matches!(outcome, CompactionOutcome::NotSupported { .. }));
     }
 }

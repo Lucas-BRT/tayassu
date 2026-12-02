@@ -1,5 +1,7 @@
 //! Reading saved and active Codex sessions from `CODEX_HOME`.
 
+#[cfg(unix)]
+use crate::isolation::ProfileEnvironment;
 use crate::process_scan::scan_profile_activity;
 use crate::provider::{ProviderSession, SessionQuery, SessionState};
 use crate::session_util::{clean_title, finalize_sessions, matches_directory, mtime_utc};
@@ -17,6 +19,19 @@ const SESSION_INDEX_FILE: &str = "session_index.jsonl";
 const SESSIONS_DIR: &str = "sessions";
 /// Directory holding active writer lock files (`<session-id>.lock`).
 const WRITER_LOCKS_DIR: &str = "thread-writer-locks";
+
+/// Reports whether `session_id` holds a writer lock or explicit live `--resume` process in `profile`.
+#[cfg(unix)]
+pub(super) fn is_session_active(profile: &ProfileEnvironment, session_id: &SessionId) -> bool {
+    let lock_path = profile
+        .state_root()
+        .join(WRITER_LOCKS_DIR)
+        .join(format!("{}.lock", session_id.as_str()));
+    lock_path.is_file()
+        || scan_profile_activity(ProviderKind::Codex, profile, false)
+            .explicit_ids
+            .contains(session_id)
+}
 
 #[derive(Deserialize)]
 struct IndexEntry {
