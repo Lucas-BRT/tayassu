@@ -207,15 +207,19 @@ and [from agy sessions](everyday-use.md#quota-from-agy-sessions).
 ratio and context occupancy to the status line, tuned by
 `statusline-telemetry-detail` (`compact`, `standard`, `full`) and
 `statusline-telemetry-style` (`inherit`, `percent`, `ascii`, `blocks`, `compact`).
+`statusline-compact-warning` (`on`/`off`) adds a manual-compaction warning
+when the analytical BRT criterion recommends compacting.
 
 ## telemetry
 
-`toly telemetry [--account <ID>] [--sessions] [--session <PREFIX>] [--limit <N>] [--json]`
+`toly telemetry [--account <ID>] [--sessions] [--session <PREFIX>] [--history] [--report] [--limit <N>] [--json]`
 
 Reads local token, cache-hit, context-occupancy, and compaction telemetry
 across accounts (`--sessions` lists per-session totals; `--session <PREFIX>`
 prints turn-by-turn history and BRT compaction advice when `autocompact` is
-`observe` or `adaptive`).
+`observe` or `adaptive`; `--history` shows stored history in `telemetry.json`;
+`--report` compares theoretical vs. observed windows, session turn medians,
+and BRT compaction triggers per model).
 
 ## cooldown
 
