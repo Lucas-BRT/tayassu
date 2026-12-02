@@ -287,6 +287,19 @@ impl tui::Host for DashHost<'_> {
             crate::ops::telemetry::default_max_sessions(),
         )
     }
+
+    fn telemetry_job(&self) -> tui::TelemetryJob {
+        let config = self.app.config.clone();
+        let paths = self.app.paths.clone();
+        Box::new(move || {
+            crate::ops::telemetry::collect_telemetry_for(
+                &config,
+                &paths,
+                None,
+                crate::ops::telemetry::default_max_sessions(),
+            )
+        })
+    }
 }
 
 impl DashHost<'_> {

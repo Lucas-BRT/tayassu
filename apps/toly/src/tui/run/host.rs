@@ -183,6 +183,11 @@ pub(crate) trait Host {
         let _ = account;
         Vec::new()
     }
+
+    /// Background collection of all accounts' local telemetry summaries.
+    fn telemetry_job(&self) -> TelemetryJob {
+        Box::new(Vec::new)
+    }
 }
 
 /// A search for the newest release.
@@ -190,6 +195,9 @@ pub(crate) type ReleaseCheckJob = Box<dyn FnOnce() -> Result<ReleaseCheck> + Sen
 
 /// Background scan of resumable sessions.
 pub(crate) type SessionsJob = Box<dyn FnOnce() -> SessionScanReport + Send>;
+
+/// Background scan of local telemetry summaries.
+pub(crate) type TelemetryJob = Box<dyn FnOnce() -> Vec<AccountTelemetrySummary> + Send>;
 
 /// What the interface shows around its screens. Only a change of routing settings
 /// alters it while it is open.

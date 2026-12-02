@@ -30,7 +30,8 @@ pub(crate) use maintenance::UpdateOutcome;
 pub(crate) use probe::ProbeJob;
 pub(crate) use routing::{ChainSummary, Preference, RoutingChange, RoutingView};
 pub(crate) use run::{
-    Host, InitialSessions, ReleaseCheckJob, SessionsJob, Surroundings, UiOptions, run_with_sessions,
+    Host, InitialSessions, ReleaseCheckJob, SessionsJob, Surroundings, TelemetryJob, UiOptions,
+    run_with_sessions,
 };
 pub(crate) use settings::{PreferenceChange, Preferences};
 

@@ -131,6 +131,11 @@ impl AccountsState {
         self.show_telemetry = enabled;
     }
 
+    /// Whether the side-by-side telemetry panel is enabled in detail view.
+    pub(in crate::tui) const fn shows_telemetry_panel(&self) -> bool {
+        self.show_telemetry
+    }
+
     /// Opens the list, or the detail of `account` when one is named.
     pub(in crate::tui) fn open(&mut self, account: Option<AccountId>) {
         self.progress = false;

@@ -14,7 +14,7 @@ mod sessions;
 mod tests;
 
 pub(crate) use appearance::UiOptions;
-pub(crate) use host::{Host, ReleaseCheckJob, SessionsJob, Surroundings};
+pub(crate) use host::{Host, ReleaseCheckJob, SessionsJob, Surroundings, TelemetryJob};
 
 use crate::ops::release::ReleaseCheck;
 use crate::ops::sessions::{SessionFilter, SessionScanReport};
@@ -39,11 +39,14 @@ use anyhow::Result;
 use chrono::Utc;
 use crossterm::event;
 use std::collections::BTreeMap;
-use std::sync::mpsc::Receiver;
-use std::time::Instant;
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::{Duration, Instant};
 use toly_core::{AccountConfig, AccountId, AccountTelemetrySummary};
 use toly_mascot::Mascot;
 use toly_store::RuntimeState;
+
+/// Cadence for background telemetry polling while viewing Telemetry or Account Details.
+const TELEMETRY_POLL_INTERVAL: Duration = Duration::from_secs(3);
 
 /// The open screen and what each screen remembers.
 struct Interface {
@@ -59,6 +62,8 @@ struct Interface {
     sessions: SessionsState,
     sessions_job: Option<Receiver<SessionScanReport>>,
     telemetry: TelemetryState,
+    telemetry_job: Option<Receiver<(Option<AccountId>, Vec<AccountTelemetrySummary>)>>,
+    telemetry_refreshed_at: Option<Instant>,
     account_telemetry: BTreeMap<AccountId, AccountTelemetrySummary>,
     cwd: std::path::PathBuf,
     welcome: WelcomeState,
@@ -100,6 +105,8 @@ impl Interface {
             sessions: SessionsState::default(),
             sessions_job: None,
             telemetry: TelemetryState::default(),
+            telemetry_job: None,
+            telemetry_refreshed_at: None,
             account_telemetry: BTreeMap::new(),
             cwd,
             searching: None,
@@ -124,11 +131,63 @@ impl Interface {
             self.telemetry.set_autocompact(prefs.autocompact);
         }
         let summaries = host.account_telemetry(None);
+        self.apply_telemetry_summaries(summaries, focus);
+        self.telemetry_refreshed_at = Some(Instant::now());
+    }
+
+    fn apply_telemetry_summaries(
+        &mut self,
+        summaries: Vec<AccountTelemetrySummary>,
+        focus: Option<&AccountId>,
+    ) {
         for item in &summaries {
             self.account_telemetry
                 .insert(item.account_id.clone(), item.clone());
         }
         self.telemetry.set_summaries(summaries, focus);
+    }
+
+    fn start_telemetry_job(&mut self, host: &impl Host, focus: Option<AccountId>) {
+        if self.telemetry_job.is_some() {
+            return;
+        }
+        let job = host.telemetry_job();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send((focus, job()));
+        });
+        self.telemetry_job = Some(rx);
+    }
+
+    fn receive_telemetry(&mut self) {
+        let Some(rx) = &self.telemetry_job else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok((focus, summaries)) => {
+                self.apply_telemetry_summaries(summaries, focus.as_ref());
+                self.telemetry_refreshed_at = Some(Instant::now());
+                self.telemetry_job = None;
+            }
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => {
+                self.telemetry_job = None;
+            }
+        }
+    }
+
+    fn maybe_refresh_telemetry(&mut self, host: &impl Host) {
+        let active = self.screen == Screen::Telemetry
+            || (self.screen == Screen::Accounts && self.accounts.shows_telemetry_panel());
+        if !active || self.telemetry_job.is_some() {
+            return;
+        }
+        if self
+            .telemetry_refreshed_at
+            .is_none_or(|ts| ts.elapsed() >= TELEMETRY_POLL_INTERVAL)
+        {
+            self.start_telemetry_job(host, None);
+        }
     }
 
     fn receive_sessions(&mut self) {
@@ -190,6 +249,8 @@ pub(crate) fn run_with_sessions(
         }
         interface.receive_release();
         interface.receive_sessions();
+        interface.receive_telemetry();
+        interface.maybe_refresh_telemetry(host);
         interface.restyle(&mut guard, &mut feed)?;
         interface.describe(host, &mut surroundings);
         feed.sync(runtime_state, &mut interface.status);

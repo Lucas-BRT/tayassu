@@ -137,6 +137,19 @@ impl Host for Probing {
     ) -> crate::tui::run::host::SessionsJob {
         Box::new(crate::ops::sessions::SessionScanReport::default)
     }
+    fn telemetry_job(&self) -> TelemetryJob {
+        let accounts = self.accounts.clone();
+        Box::new(move || {
+            accounts
+                .into_iter()
+                .map(|acc| {
+                    let mut sum = AccountTelemetrySummary::empty(acc.id, acc.provider);
+                    sum.turns = 7;
+                    sum
+                })
+                .collect()
+        })
+    }
 }
 
 #[test]
@@ -228,5 +241,50 @@ fn the_import_notice_names_the_accounts_still_to_sign_in() {
     assert_eq!(
         import_notice(&[imported("claude-host", false), imported("agy-host", true)]),
         "Imported claude-host, agy-host. Log in: agy-host."
+    );
+}
+
+#[test]
+fn live_telemetry_refresh_polls_host_while_telemetry_screen_is_open() {
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().expect("temp dir");
+    let id: AccountId = "claude-main".parse().expect("id");
+    let host = Probing {
+        accounts: vec![AccountConfig::new(
+            id.clone(),
+            ProviderKind::Claude,
+            "Claude".parse().expect("label"),
+        )],
+        state_file: dir.path().join("state.json"),
+        asked: Arc::default(),
+    };
+    let options = UiOptions::resolve(&toly_store::AppConfig::default(), |_| None);
+    let mut interface = Interface::new(options, std::path::PathBuf::from("."));
+    interface.telemetry_refreshed_at = Instant::now().checked_sub(Duration::from_secs(10));
+
+    // Idle on Home: does not poll telemetry unnecessarily.
+    interface.screen = Screen::Home;
+    interface.maybe_refresh_telemetry(&host);
+    assert!(interface.telemetry_job.is_none());
+
+    // Open Telemetry screen: spawns background refresh and receives updated summaries.
+    interface.screen = Screen::Telemetry;
+    interface.maybe_refresh_telemetry(&host);
+    assert!(interface.telemetry_job.is_some());
+    for _ in 0..200 {
+        interface.receive_telemetry();
+        if interface.telemetry_job.is_none() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(interface.telemetry_job.is_none());
+    assert_eq!(
+        interface
+            .account_telemetry
+            .get(&id)
+            .map(|summary| summary.turns),
+        Some(7)
     );
 }
