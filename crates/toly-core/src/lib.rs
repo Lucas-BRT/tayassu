@@ -31,7 +31,7 @@ pub use router::{AccountRouter, FallbackTarget, SelectionPolicy, Unavailability}
 pub use session::{MAX_SESSION_ID_LEN, ResumeMode, SessionId};
 pub use telemetry::{
     AccountTelemetrySummary, AutocompactMode, ContextOccupancy, CostBasis, SessionTelemetrySummary,
-    TokenUsage, TurnRecord, TurnTiming,
+    SessionTurnPoint, TokenUsage, TurnRecord, TurnTiming,
 };
 pub use usage::{
     Metric, MetricPeriod, MetricReading, MetricRole, MetricScope, Money, PaidUsageOffer,

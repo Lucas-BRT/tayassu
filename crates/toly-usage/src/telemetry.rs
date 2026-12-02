@@ -167,17 +167,22 @@ pub fn parse_claude_transcript_bytes(
             output,
             reasoning_output,
         };
-        summary.usage.add_assign(&turn_usage);
-        summary.turns = summary.turns.saturating_add(1);
-        summary.latest_context = Some(ContextOccupancy {
-            context_tokens: turn_usage.total_input(),
-            context_window: None,
-        });
-        if let Some(model) = msg.get("model").and_then(Value::as_str) {
-            summary.model = Some(model.to_owned());
+        let model_name = msg.get("model").and_then(Value::as_str);
+        if model_name == Some("<synthetic>") && turn_usage.total_input() == 0 {
+            continue;
         }
-        if let Some(ts) = obj.get("timestamp").and_then(parse_timestamp) {
-            summary.last_activity = Some(ts);
+        let ts = obj.get("timestamp").and_then(parse_timestamp);
+        let ctx_tokens = turn_usage.total_input();
+        let ctx = (ctx_tokens > 0).then_some(ContextOccupancy {
+            context_tokens: ctx_tokens,
+            context_window: claude_context_window(
+                model_name.or(summary.model.as_deref()),
+                ctx_tokens,
+            ),
+        });
+        summary.record_turn(ts, turn_usage, ctx);
+        if let Some(model) = model_name {
+            summary.model = Some(model.to_owned());
         }
     }
 
@@ -265,16 +270,16 @@ pub fn parse_codex_rollout_bytes(
             output,
             reasoning_output,
         };
-        summary.usage.add_assign(&turn_usage);
-        summary.turns = summary.turns.saturating_add(1);
         let window = info.get("model_context_window").and_then(Value::as_u64);
-        summary.latest_context = Some(ContextOccupancy {
-            context_tokens: input_total,
-            context_window: window,
-        });
-        if let Some(ts) = obj.get("timestamp").and_then(parse_timestamp) {
-            summary.last_activity = Some(ts);
-        }
+        let ts = obj.get("timestamp").and_then(parse_timestamp);
+        summary.record_turn(
+            ts,
+            turn_usage,
+            Some(ContextOccupancy {
+                context_tokens: input_total,
+                context_window: window,
+            }),
+        );
     }
 
     (summary.turns > 0).then_some(summary)
@@ -317,17 +322,17 @@ pub fn parse_agy_transcript_bytes(
             output,
             reasoning_output: 0,
         };
-        summary.usage.add_assign(&turn_usage);
-        summary.turns = summary.turns.saturating_add(1);
-        summary.latest_context = Some(ContextOccupancy {
-            context_tokens: input.saturating_add(cache_read),
-            context_window: None,
-        });
+        let ts = obj.get("created_at").and_then(parse_timestamp);
+        summary.record_turn(
+            ts,
+            turn_usage,
+            Some(ContextOccupancy {
+                context_tokens: input.saturating_add(cache_read),
+                context_window: None,
+            }),
+        );
         if let Some(model) = obj.get("model").and_then(Value::as_str) {
             summary.model = Some(model.to_owned());
-        }
-        if let Some(ts) = obj.get("created_at").and_then(parse_timestamp) {
-            summary.last_activity = Some(ts);
         }
     }
 
@@ -377,13 +382,7 @@ pub fn parse_opencode_export_bytes(
             output,
             reasoning_output: reasoning,
         };
-        summary.usage.add_assign(&turn_usage);
-        summary.turns = summary.turns.saturating_add(1);
-        summary.latest_context = Some(ContextOccupancy {
-            context_tokens: turn_usage.total_input(),
-            context_window: None,
-        });
-
+        let mut ts = None;
         if let Some(cost) = msg.get("cost").and_then(Value::as_f64) {
             cost_sum += cost;
             has_cost = true;
@@ -406,9 +405,17 @@ pub fn parse_opencode_export_bytes(
                 .or_else(|| time.get("created"))
                 .and_then(Value::as_i64)
             {
-                summary.last_activity = DateTime::from_timestamp_millis(ms);
+                ts = DateTime::from_timestamp_millis(ms);
             }
         }
+        summary.record_turn(
+            ts,
+            turn_usage,
+            Some(ContextOccupancy {
+                context_tokens: turn_usage.total_input(),
+                context_window: None,
+            }),
+        );
     }
 
     if summary.turns == 0 {
@@ -419,6 +426,22 @@ pub fn parse_opencode_export_bytes(
         .filter(|_| ttft_count > 0);
     summary.reported_cost_usd = has_cost.then_some(cost_sum);
     Some(summary)
+}
+
+/// Standard Claude context window size (200k tokens).
+const CLAUDE_STANDARD_CONTEXT_WINDOW: u64 = 200_000;
+/// Extended Claude 1M context window size.
+const CLAUDE_EXTENDED_CONTEXT_WINDOW: u64 = 1_000_000;
+
+fn claude_context_window(model: Option<&str>, context_tokens: u64) -> Option<u64> {
+    if context_tokens > CLAUDE_STANDARD_CONTEXT_WINDOW || model.is_some_and(|m| m.contains("[1m]"))
+    {
+        return Some(CLAUDE_EXTENDED_CONTEXT_WINDOW);
+    }
+    if model.is_some_and(|m| m.starts_with("claude-")) {
+        return Some(CLAUDE_STANDARD_CONTEXT_WINDOW);
+    }
+    None
 }
 
 fn parse_timestamp(value: &Value) -> Option<DateTime<Utc>> {
@@ -531,6 +554,10 @@ mod tests {
         assert_eq!(parsed.usage.output, 695);
         assert_eq!(parsed.usage.reasoning_output, 82);
         assert_eq!(parsed.model.as_deref(), Some("claude-sonnet-5-5"));
+        assert_eq!(
+            parsed.latest_context.and_then(|c| c.context_window),
+            Some(200_000)
+        );
     }
 
     #[test]
