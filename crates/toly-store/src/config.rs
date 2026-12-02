@@ -4,7 +4,9 @@ use crate::refresh_interval::RefreshInterval;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::fmt;
 use std::path::Path;
+use std::str::FromStr;
 use std::time::Duration;
 use toly_core::{
     AccountConfig, AccountId, ChainName, FallbackTarget, ModelName, ProviderKind, SelectionPolicy,
@@ -62,6 +64,204 @@ pub enum SetupProgress {
     Pending,
     /// It was finished or skipped.
     Done,
+}
+
+/// Whether the status line shows quota remaining or quota used.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StatuslineDirection {
+    #[default]
+    Remaining,
+    Used,
+}
+
+impl StatuslineDirection {
+    /// Canonical lowercase identifier.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Remaining => "remaining",
+            Self::Used => "used",
+        }
+    }
+}
+
+impl fmt::Display for StatuslineDirection {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl FromStr for StatuslineDirection {
+    type Err = String;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "remaining" => Ok(Self::Remaining),
+            "used" => Ok(Self::Used),
+            _ => Err(format!(
+                "invalid statusline direction '{raw}'; expected remaining or used"
+            )),
+        }
+    }
+}
+
+/// How each quota window is rendered in the status line.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StatuslineStyle {
+    #[default]
+    Percent,
+    Ascii,
+    Blocks,
+    Compact,
+}
+
+impl StatuslineStyle {
+    /// Canonical lowercase identifier.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Percent => "percent",
+            Self::Ascii => "ascii",
+            Self::Blocks => "blocks",
+            Self::Compact => "compact",
+        }
+    }
+}
+
+impl fmt::Display for StatuslineStyle {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl FromStr for StatuslineStyle {
+    type Err = String;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "percent" => Ok(Self::Percent),
+            "ascii" => Ok(Self::Ascii),
+            "blocks" => Ok(Self::Blocks),
+            "compact" => Ok(Self::Compact),
+            _ => Err(format!(
+                "invalid statusline style '{raw}'; expected percent, ascii, blocks or compact"
+            )),
+        }
+    }
+}
+
+/// How colors are chosen for the status line indicator.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StatuslineColor {
+    #[default]
+    Mascot,
+    Theme,
+    Fixed,
+    None,
+}
+
+impl StatuslineColor {
+    /// Canonical lowercase identifier.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Mascot => "mascot",
+            Self::Theme => "theme",
+            Self::Fixed => "fixed",
+            Self::None => "none",
+        }
+    }
+}
+
+impl fmt::Display for StatuslineColor {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl FromStr for StatuslineColor {
+    type Err = String;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "mascot" => Ok(Self::Mascot),
+            "theme" => Ok(Self::Theme),
+            "fixed" => Ok(Self::Fixed),
+            "none" => Ok(Self::None),
+            _ => Err(format!(
+                "invalid statusline color '{raw}'; expected mascot, theme, fixed or none"
+            )),
+        }
+    }
+}
+
+/// Which providers receive `toly`'s status line integration when enabled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct StatuslineProviders {
+    pub agy: bool,
+    pub claude: bool,
+    pub codex: bool,
+    pub opencode: bool,
+}
+
+impl Default for StatuslineProviders {
+    fn default() -> Self {
+        Self {
+            agy: true,
+            claude: true,
+            codex: true,
+            opencode: true,
+        }
+    }
+}
+
+impl StatuslineProviders {
+    /// Whether `provider` is enabled in the status line configuration.
+    #[must_use]
+    pub const fn enabled_for(self, provider: ProviderKind) -> bool {
+        match provider {
+            ProviderKind::Agy => self.agy,
+            ProviderKind::Claude => self.claude,
+            ProviderKind::Codex => self.codex,
+            ProviderKind::Opencode => self.opencode,
+            ProviderKind::Copilot | ProviderKind::Custom => false,
+        }
+    }
+
+    /// Enables or disables `provider` in the status line configuration.
+    pub const fn set(&mut self, provider: ProviderKind, enabled: bool) {
+        match provider {
+            ProviderKind::Agy => self.agy = enabled,
+            ProviderKind::Claude => self.claude = enabled,
+            ProviderKind::Codex => self.codex = enabled,
+            ProviderKind::Opencode => self.opencode = enabled,
+            ProviderKind::Copilot | ProviderKind::Custom => {}
+        }
+    }
+}
+
+/// Appearance and per-provider toggles of `toly`'s status line bridge.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct StatuslineSettings {
+    pub enabled: bool,
+    pub direction: StatuslineDirection,
+    pub style: StatuslineStyle,
+    pub color: StatuslineColor,
+    pub show_reset: bool,
+    pub providers: StatuslineProviders,
+}
+
+impl StatuslineSettings {
+    /// Whether the status line bridge is active for `provider`.
+    #[must_use]
+    pub const fn enabled_for(self, provider: ProviderKind) -> bool {
+        self.enabled && self.providers.enabled_for(provider)
+    }
 }
 
 /// Whether `value` needs no line in the file.
@@ -172,6 +372,9 @@ pub struct AppConfig {
     /// by default, since it replaces the status line command for those sessions.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub statusline_bridge: bool,
+    /// Visual style, colors and per-provider toggles for the status line indicator.
+    #[serde(default, skip_serializing_if = "is_unset")]
+    pub statusline: StatuslineSettings,
     /// Named cross-provider fallback chains (e.g. `claude = ["agy:claude", "claude:default"]`).
     #[serde(default)]
     pub fallback_chains: BTreeMap<ChainName, Vec<FallbackTarget>>,
@@ -195,6 +398,7 @@ impl Default for AppConfig {
             setup: SetupProgress::default(),
             mouse: false,
             statusline_bridge: false,
+            statusline: StatuslineSettings::default(),
             refresh: RefreshSettings::default(),
             fallback_chains: BTreeMap::new(),
             model_equivalents: Vec::new(),
@@ -209,6 +413,22 @@ impl Persistable for AppConfig {
 }
 
 impl AppConfig {
+    /// Effective status line settings, honouring legacy `statusline_bridge = true`.
+    #[must_use]
+    pub const fn effective_statusline(&self) -> StatuslineSettings {
+        StatuslineSettings {
+            enabled: self.statusline.enabled || self.statusline_bridge,
+            ..self.statusline
+        }
+    }
+
+    /// Enables or disables the status line bridge across both `statusline` and legacy
+    /// `statusline_bridge`.
+    pub const fn set_statusline_enabled(&mut self, enabled: bool) {
+        self.statusline.enabled = enabled;
+        self.statusline_bridge = enabled;
+    }
+
     /// The name on `to` of the model `from` calls `model`, from the first entry that
     /// names it on both.
     #[must_use]

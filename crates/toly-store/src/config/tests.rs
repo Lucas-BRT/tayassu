@@ -269,3 +269,45 @@ fn a_stored_path_that_leaves_the_home_stops_the_configuration_from_loading() {
         }
     }
 }
+
+#[test]
+fn statusline_settings_round_trip_and_honor_legacy_bridge_flag() {
+    let default_toml = toml::to_string_pretty(&AppConfig::default()).expect("serialize");
+    assert!(!default_toml.contains("[statusline]"), "{default_toml}");
+
+    let legacy: AppConfig = toml::from_str("statusline_bridge = true\n").expect("legacy");
+    let effective = legacy.effective_statusline();
+    assert!(effective.enabled);
+    assert!(effective.enabled_for(ProviderKind::Codex));
+    assert!(effective.enabled_for(ProviderKind::Opencode));
+    assert!(!effective.enabled_for(ProviderKind::Copilot));
+
+    let custom: AppConfig = toml::from_str(
+        r#"
+[statusline]
+enabled = true
+direction = "used"
+style = "blocks"
+color = "mascot"
+show_reset = true
+
+[statusline.providers]
+codex = false
+"#,
+    )
+    .expect("custom");
+    let effective = custom.effective_statusline();
+    assert_eq!(effective.direction, StatuslineDirection::Used);
+    assert_eq!(effective.style, StatuslineStyle::Blocks);
+    assert_eq!(effective.color, StatuslineColor::Mascot);
+    assert!(effective.show_reset);
+    assert!(effective.enabled_for(ProviderKind::Claude));
+    assert!(!effective.enabled_for(ProviderKind::Codex));
+
+    let serialized = toml::to_string_pretty(&custom).expect("serialize");
+    assert_eq!(
+        toml::from_str::<AppConfig>(&serialized).expect("reload"),
+        custom
+    );
+    assert!(toml::from_str::<AppConfig>("[statusline]\nstyle = \"sparkline\"").is_err());
+}
