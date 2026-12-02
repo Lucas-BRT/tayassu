@@ -195,13 +195,14 @@ fn enter_runs_the_recommended_agent_when_an_account_is_ready() {
         labels(&model),
         [
             "Run claude on claude-work",
+            "Browse sessions",
             "Run another agent...",
             "Probe quotas",
             "Accounts"
         ]
     );
     assert_eq!(model.suggestions[0].detail, "5h 72% left, week 72% left");
-    assert_eq!(model.suggestions[2].detail, "checked 12m ago");
+    assert_eq!(model.suggestions[3].detail, "checked 12m ago");
     assert_eq!(
         press(&mut HomeState::default(), &model, KeyCode::Enter),
         HomeEffect::Run(AgentTarget::Provider(ProviderKind::Claude))
@@ -290,7 +291,10 @@ fn with_nothing_ready_the_first_line_is_a_probe() {
         .cooling()
         .route(ProviderKind::Claude, None);
     let model = world.model();
-    assert_eq!(labels(&model), ["Probe quotas", "Accounts"]);
+    assert_eq!(
+        labels(&model),
+        ["Probe quotas", "Browse sessions", "Accounts"]
+    );
     assert_eq!(
         model.alert.as_deref(),
         Some("No account is ready right now.")
