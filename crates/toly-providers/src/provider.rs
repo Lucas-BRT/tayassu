@@ -33,6 +33,44 @@ pub trait Provider: Send + Sync {
     fn session_catalog(&self) -> Option<&dyn SessionCatalog> {
         None
     }
+
+    /// Optional external compaction trigger for adaptive session management.
+    fn compaction_control(&self) -> Option<&dyn CompactionControl> {
+        None
+    }
+}
+
+/// Parameters for triggering compaction on an existing provider session.
+pub struct CompactionRequest<'a> {
+    pub executable: &'a Path,
+    pub profile: &'a ProfileEnvironment,
+    pub session_id: &'a SessionId,
+    pub caller: &'a dyn Caller,
+}
+
+/// Outcome of requesting external compaction on a provider session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompactionOutcome {
+    /// Compaction was accepted/triggered by the provider interface.
+    Triggered,
+    /// Provider or current session state does not support external compaction.
+    NotSupported { reason: &'static str },
+}
+
+/// Optional capability for triggering context compaction at a safe boundary.
+pub trait CompactionControl: Send + Sync {
+    /// Whether this provider exposes a non-interactive compaction interface.
+    fn supports_external_compaction(&self) -> bool;
+
+    /// Requests compaction for `request.session_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProviderError`] if invoking the provider's compaction interface fails.
+    fn trigger_compaction(
+        &self,
+        request: &CompactionRequest<'_>,
+    ) -> Result<CompactionOutcome, ProviderError>;
 }
 
 /// Parameters for listing resumable sessions of one account profile.

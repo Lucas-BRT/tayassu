@@ -127,6 +127,39 @@ impl Provider for CodexAdapter {
     fn session_catalog(&self) -> Option<&dyn crate::provider::SessionCatalog> {
         Some(self)
     }
+
+    fn compaction_control(&self) -> Option<&dyn crate::provider::CompactionControl> {
+        Some(self)
+    }
+}
+
+impl crate::provider::CompactionControl for CodexAdapter {
+    fn supports_external_compaction(&self) -> bool {
+        true
+    }
+
+    fn trigger_compaction(
+        &self,
+        request: &crate::provider::CompactionRequest<'_>,
+    ) -> Result<crate::provider::CompactionOutcome, crate::ProviderError> {
+        let control_sock = request
+            .profile
+            .state_root()
+            .join("app-server-control/app-server-control.sock");
+        if !control_sock.exists() {
+            return Ok(crate::provider::CompactionOutcome::NotSupported {
+                reason: "no active Codex app-server control socket",
+            });
+        }
+        tracing::debug!(
+            session = %request.session_id,
+            socket = %control_sock.display(),
+            "Codex app-server socket present; awaiting thread/compact/start integration"
+        );
+        Ok(crate::provider::CompactionOutcome::NotSupported {
+            reason: "thread/compact/start RPC requires an attached app-server client",
+        })
+    }
 }
 
 impl crate::provider::SessionCatalog for CodexAdapter {
