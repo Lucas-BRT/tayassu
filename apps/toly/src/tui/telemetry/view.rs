@@ -3,13 +3,17 @@
 use super::{TelemetryFocus, TelemetryState};
 use crate::tui::theme::Theme;
 use crate::tui::view::{panel, render_footer, render_keys};
+use chrono::Utc;
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::Style;
 use ratatui::symbols::Marker;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Axis, Block, Borders, Chart, Dataset, GraphType, Padding, Paragraph, Wrap};
-use toly_core::{AccountTelemetrySummary, ContextOccupancy, SessionTurnPoint, TokenUsage};
+use toly_core::{
+    AccountTelemetrySummary, BrtConfig, CompactionDecision, ContextOccupancy,
+    DEFAULT_BRT_REMAINING_TURNS, SessionTurnPoint, TokenUsage,
+};
 
 /// Rows of the footer rule and key hint bar.
 const BOTTOM_ROWS: u16 = 2;
@@ -467,7 +471,7 @@ impl TelemetryFrame<'_> {
             .filter(|p| p.compacted)
             .count();
         let eq_cost = summary_usage.equivalent_cost_units();
-        let header_line = Line::from(vec![
+        let mut header_spans = vec![
             Span::styled(format!("[{scope_label}]  "), self.theme.accent()),
             Span::raw(format!(
                 "hit {}  ctx {}  cmp {compactions}  eq {}",
@@ -475,7 +479,11 @@ impl TelemetryFrame<'_> {
                 format_context(summary_ctx),
                 compact_tokens(eq_cost as u64),
             )),
-        ]);
+        ];
+        if let Some(span) = self.brt_header_span(account) {
+            header_spans.push(span);
+        }
+        let header_line = Line::from(header_spans);
         frame.render_widget(Paragraph::new(header_line), header_area);
 
         if timelines.is_empty() {
@@ -502,6 +510,41 @@ impl TelemetryFrame<'_> {
         }
 
         self.render_timeline_breakdown(frame, breakdown_area, &summary_usage, avg_ttft, cost_usd);
+    }
+
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn brt_header_span(&self, account: &AccountTelemetrySummary) -> Option<Span<'static>> {
+        let session = match self.state.focus {
+            TelemetryFocus::Sessions => self.state.selected_session_summary(),
+            TelemetryFocus::Accounts => account.recent_sessions.first(),
+        }?;
+        let decision = session.evaluate_brt(
+            Utc::now(),
+            DEFAULT_BRT_REMAINING_TURNS,
+            &BrtConfig::default(),
+        )?;
+        Some(match decision {
+            CompactionDecision::Compact {
+                expected_delta_units,
+                break_even_turns,
+                cache_cold,
+            } => {
+                let tag = if cache_cold { "cold" } else { "warm" };
+                Span::styled(
+                    format!(
+                        "  brt: compact (+{}, N*={break_even_turns:.1}, {tag})",
+                        compact_tokens(expected_delta_units.max(0.0) as u64)
+                    ),
+                    self.theme.leaf(),
+                )
+            }
+            CompactionDecision::Defer {
+                break_even_turns, ..
+            } => {
+                let be = break_even_turns.map_or_else(|| "-".to_owned(), |n| format!("{n:.1}"));
+                Span::styled(format!("  brt: defer (N*={be})"), self.theme.muted())
+            }
+        })
     }
 
     fn render_timeline_charts(

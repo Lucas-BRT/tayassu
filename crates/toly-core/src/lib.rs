@@ -30,8 +30,9 @@ pub use relative_link::RelativeLink;
 pub use router::{AccountRouter, FallbackTarget, SelectionPolicy, Unavailability};
 pub use session::{MAX_SESSION_ID_LEN, ResumeMode, SessionId};
 pub use telemetry::{
-    AccountTelemetrySummary, AutocompactMode, ContextOccupancy, CostBasis, SessionTelemetrySummary,
-    SessionTurnPoint, TokenUsage, TurnRecord, TurnTiming,
+    AccountTelemetrySummary, AutocompactMode, BrtConfig, BrtInput, CompactionDecision,
+    ContextOccupancy, CostBasis, DEFAULT_BRT_REMAINING_TURNS, DeferReason, SessionTelemetrySummary,
+    SessionTurnPoint, TokenUsage, TurnRecord, TurnTiming, evaluate_compaction,
 };
 pub use usage::{
     Metric, MetricPeriod, MetricReading, MetricRole, MetricScope, Money, PaidUsageOffer,

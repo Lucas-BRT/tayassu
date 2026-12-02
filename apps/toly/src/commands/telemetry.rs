@@ -3,9 +3,10 @@
 use crate::app::{App, Execute};
 use crate::ops::telemetry::{collect_telemetry, default_max_sessions};
 use anyhow::Result;
+use chrono::Utc;
 use clap::Args;
 use std::io::Write;
-use toly_core::AccountId;
+use toly_core::{AccountId, BrtConfig, CompactionDecision, DEFAULT_BRT_REMAINING_TURNS};
 
 /// Inspect local token, cache, and context telemetry across accounts.
 #[derive(Debug, Args)]
@@ -129,13 +130,23 @@ fn print_session_turns(
 ) -> Result<()> {
     for item in summaries {
         for ses in &item.recent_sessions {
+            let brt = match ses.evaluate_brt(
+                Utc::now(),
+                DEFAULT_BRT_REMAINING_TURNS,
+                &BrtConfig::default(),
+            ) {
+                Some(CompactionDecision::Compact { .. }) => "compact",
+                Some(CompactionDecision::Defer { .. }) => "defer",
+                None => "-",
+            };
             writeln!(
                 out,
-                "Account: {}  Session: {}  Model: {}  Compactions: {}",
+                "Account: {}  Session: {}  Model: {}  Compactions: {}  BRT: {}",
                 item.account_id,
                 ses.session_id,
                 ses.model.as_deref().unwrap_or("-"),
-                ses.compaction_count()
+                ses.compaction_count(),
+                brt,
             )?;
             writeln!(
                 out,
