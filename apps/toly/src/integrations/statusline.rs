@@ -107,6 +107,17 @@ pub(crate) fn agy_profile_line(paths: &XdgPaths, account: &AccountConfig) -> Agy
     AgyStatusLine::new(&profile.profile_dir, &profile.state_root(), COMMAND_NAME)
 }
 
+/// The TUI status line plugin manager of an `OpenCode` account's profile.
+pub(crate) fn opencode_profile_line(
+    paths: &XdgPaths,
+    account: &AccountConfig,
+) -> toly_usage::OpencodeStatusLine {
+    let profile = AdapterRegistry
+        .adapter_for(account.provider)
+        .build_environment(account, &paths.profiles_dir);
+    toly_usage::OpencodeStatusLine::new(&profile.profile_dir, &profile.state_root())
+}
+
 /// What one status line call reported, and the command the user wants shown.
 struct Report {
     windows: Vec<QuotaWindow>,

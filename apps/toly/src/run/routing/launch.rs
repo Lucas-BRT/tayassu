@@ -402,6 +402,9 @@ impl App {
             }),
             ProviderKind::Agy => self.set_agy_status_line(account, enabled).map(|()| None),
             ProviderKind::Codex => self.set_codex_status_line(account, enabled).map(|()| None),
+            ProviderKind::Opencode => self
+                .set_opencode_status_line(account, enabled)
+                .map(|()| None),
             _ => return arguments,
         };
         match added {
@@ -438,6 +441,26 @@ impl App {
             let toly = toly.to_str().context("the toly path is not valid UTF-8")?;
             if !line.install(toly, &[statusline::CODEX_COMMAND_NAME, account.id.as_str()])? {
                 debug!(account = %account.id, "codex settings left alone");
+            }
+        } else {
+            line.restore()?;
+        }
+        Ok(())
+    }
+
+    /// `OpenCode` loads TUI plugins from `.config/opencode/cli.json`, so the profile gets
+    /// `toly`'s hybrid plugin while enabled and restores `cli.json` when disabled.
+    fn set_opencode_status_line(&self, account: &AccountConfig, enabled: bool) -> Result<()> {
+        let line = statusline::opencode_profile_line(&self.paths, account);
+        if enabled {
+            let toly = toly_executable()?;
+            if !line.install(
+                &toly,
+                &account.id,
+                &self.paths.config_file,
+                &self.paths.state_file,
+            )? {
+                debug!(account = %account.id, "opencode cli.json left alone");
             }
         } else {
             line.restore()?;
