@@ -58,6 +58,10 @@ fn main() -> Result<()> {
     if let Some(Command::StatuslineCodex(statusline)) = &cli.command {
         return statusline.run();
     }
+    // OpenCode's TUI plugin polls this JSON payload, so skip app loading and update checks.
+    if let Some(Command::StatuslineJson(statusline)) = &cli.command {
+        return statusline.run(&mut io::stdout());
+    }
     // Before anything is loaded or written, so that no empty setup is created next to the
     // old one.
     require_migrated_data(cli.command.as_ref())?;

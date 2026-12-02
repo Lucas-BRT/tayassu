@@ -388,18 +388,20 @@ impl App {
         cwd: &Path,
         arguments: Vec<String>,
     ) -> Vec<String> {
+        let enabled = self
+            .config
+            .effective_statusline()
+            .enabled_for(account.provider);
         let added = match account.provider {
-            ProviderKind::Claude if self.config.statusline_bridge => toly_executable()
-                .and_then(|toly| {
-                    let added =
-                        statusline::add_bridge(&toly, &self.paths, account, cwd, &arguments)?;
-                    if added.is_none() {
-                        debug!(account = %account.id, "own --settings given; status line left alone");
-                    }
-                    Ok(added)
-                }),
-            ProviderKind::Agy => self.set_agy_status_line(account).map(|()| None),
-            ProviderKind::Codex => self.set_codex_status_line(account).map(|()| None),
+            ProviderKind::Claude if enabled => toly_executable().and_then(|toly| {
+                let added = statusline::add_bridge(&toly, &self.paths, account, cwd, &arguments)?;
+                if added.is_none() {
+                    debug!(account = %account.id, "own --settings given; status line left alone");
+                }
+                Ok(added)
+            }),
+            ProviderKind::Agy => self.set_agy_status_line(account, enabled).map(|()| None),
+            ProviderKind::Codex => self.set_codex_status_line(account, enabled).map(|()| None),
             _ => return arguments,
         };
         match added {
@@ -414,9 +416,9 @@ impl App {
 
     /// `agy` only takes a status line from its settings, so the profile gets the
     /// bridge while the user wants it and its own entry back afterwards.
-    fn set_agy_status_line(&self, account: &AccountConfig) -> Result<()> {
+    fn set_agy_status_line(&self, account: &AccountConfig, enabled: bool) -> Result<()> {
         let line = statusline::agy_profile_line(&self.paths, account);
-        if !self.config.statusline_bridge {
+        if !enabled {
             line.restore()?;
         } else if !line.install(&statusline::bridge_command(
             &toly_executable()?,
@@ -429,9 +431,9 @@ impl App {
 
     /// Codex reads its status line MCP provider from `config.toml`, so the profile gets
     /// `toly_statusline` while the bridge is enabled and its previous choice back afterwards.
-    fn set_codex_status_line(&self, account: &AccountConfig) -> Result<()> {
+    fn set_codex_status_line(&self, account: &AccountConfig, enabled: bool) -> Result<()> {
         let line = statusline::codex_profile_line(&self.paths, account);
-        if self.config.statusline_bridge {
+        if enabled {
             let toly = toly_executable()?;
             let toly = toly.to_str().context("the toly path is not valid UTF-8")?;
             if !line.install(toly, &[statusline::CODEX_COMMAND_NAME, account.id.as_str()])? {

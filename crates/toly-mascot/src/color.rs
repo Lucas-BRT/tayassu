@@ -85,6 +85,24 @@ impl Rgb {
         Self { red, green, blue }
     }
 
+    /// Red channel.
+    #[must_use]
+    pub const fn red(self) -> u8 {
+        self.red
+    }
+
+    /// Green channel.
+    #[must_use]
+    pub const fn green(self) -> u8 {
+        self.green
+    }
+
+    /// Blue channel.
+    #[must_use]
+    pub const fn blue(self) -> u8 {
+        self.blue
+    }
+
     pub(crate) fn distance_squared(self, other: Self) -> u32 {
         let square = |a: u8, b: u8| u32::from(a.abs_diff(b)).pow(2);
         square(self.red, other.red)

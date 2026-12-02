@@ -201,6 +201,7 @@ impl FromStr for StatuslineColor {
 /// Which providers receive `toly`'s status line integration when enabled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct StatuslineProviders {
     pub agy: bool,
     pub claude: bool,

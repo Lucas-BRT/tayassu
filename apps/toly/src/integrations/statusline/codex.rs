@@ -1,11 +1,13 @@
 //! Minimal stdio MCP server powering Codex CLI's `tui_extensions_statusline`.
 
-use super::{quota_segments, record};
+use super::format::{StatusLineModel, account_coat_rgb};
+use super::record;
 use anyhow::{Context, Result};
+use chrono::Utc;
 use serde_json::{Value, json};
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::Path;
-use toly_core::{AccountConfig, AccountId, QuotaWindow};
+use toly_core::{AccountConfig, AccountId, ProviderKind, QuotaWindow};
 use toly_providers::AdapterRegistry;
 use toly_store::{AppConfig, RuntimeState, XdgPaths};
 use toly_usage::{CodexStatusLine, parse_codex_statusline};
@@ -191,8 +193,10 @@ fn dispatch(
 
 fn render_and_record(account: &AccountId, paths: &XdgPaths, state: &Value) -> Value {
     let live_windows = parse_codex_statusline(state);
-    let bridge_enabled = AppConfig::load(&paths.config_file).is_ok_and(|cfg| cfg.statusline_bridge);
-    if bridge_enabled
+    let config = AppConfig::load(&paths.config_file).unwrap_or_default();
+    let settings = config.effective_statusline();
+    let enabled = settings.enabled_for(ProviderKind::Codex);
+    if enabled
         && !live_windows.is_empty()
         && let Err(error) = record(&paths.state_file, account, live_windows.clone())
     {
@@ -208,15 +212,12 @@ fn render_and_record(account: &AccountId, paths: &XdgPaths, state: &Value) -> Va
         live_windows
     };
 
-    build_ui_tree(account, &paths.home_dir, state, &windows)
+    let coat = account_coat_rgb(&config, account, ProviderKind::Codex);
+    let model = StatusLineModel::build(account, coat, &windows, settings, Utc::now());
+    build_ui_tree(&paths.home_dir, state, &model)
 }
 
-fn build_ui_tree(
-    account: &AccountId,
-    home_dir: &Path,
-    state: &Value,
-    windows: &[QuotaWindow],
-) -> Value {
+fn build_ui_tree(home_dir: &Path, state: &Value, model: &StatusLineModel) -> Value {
     let mut children: Vec<Value> = Vec::new();
     let push_sep = |children: &mut Vec<Value>| {
         if !children.is_empty() {
@@ -224,12 +225,12 @@ fn build_ui_tree(
         }
     };
 
-    let model = &state["thread"]["model"];
-    if let Some(display_name) = model["display_name"]
+    let model_info = &state["thread"]["model"];
+    if let Some(display_name) = model_info["display_name"]
         .as_str()
         .filter(|name| !name.is_empty())
     {
-        let label = match model["reasoning_level"]
+        let label = match model_info["reasoning_level"]
             .as_str()
             .filter(|lvl| !lvl.is_empty())
         {
@@ -248,12 +249,7 @@ fn build_ui_tree(
     }
 
     push_sep(&mut children);
-    children.push(colored_text("accent", account.as_str()));
-
-    for segment in quota_segments(windows) {
-        children.push(colored_text("status-metadata", "|"));
-        children.push(colored_text("status-limit", &segment));
-    }
+    children.extend(model.render_codex_nodes());
 
     json!({
         "type": "row",
@@ -375,5 +371,53 @@ mod tests {
         let saved = RuntimeState::load(&paths.state_file).expect("saved state");
         let status = saved.status_for(&account).expect("account status");
         assert_eq!(status.windows.len(), 2);
+    }
+
+    #[test]
+    fn renders_custom_style_direction_and_mascot_danger_colors() {
+        use toly_store::{
+            StatuslineColor, StatuslineDirection, StatuslineSettings, StatuslineStyle,
+        };
+
+        let dir = TempDir::new().expect("temp dir");
+        let paths = XdgPaths::under(dir.path());
+        let config = AppConfig {
+            statusline: StatuslineSettings {
+                enabled: true,
+                direction: StatuslineDirection::Used,
+                style: StatuslineStyle::Blocks,
+                color: StatuslineColor::Mascot,
+                ..StatuslineSettings::default()
+            },
+            ..AppConfig::default()
+        };
+        config.save_atomic(&paths.config_file).expect("save config");
+        let account: AccountId = "codex-host".parse().expect("id");
+
+        let state = json!({
+            "account": {
+                "rate_limits": [{
+                    "limit_id": "codex",
+                    "limit_name": null,
+                    "primary_limit": {
+                        "used_percent": 80.0,
+                        "window_minutes": 300,
+                        "resets_at": 1_800_000_000
+                    },
+                    "secondary_limit": {
+                        "used_percent": 95.0,
+                        "window_minutes": 10080,
+                        "resets_at": 1_800_500_000
+                    }
+                }]
+            }
+        });
+
+        let tree = render_and_record(&account, &paths, &state);
+        let serialized = tree.to_string();
+        assert!(serialized.contains("5h ████░ 80%"), "{serialized}");
+        assert!(serialized.contains("week █████ 95%"), "{serialized}");
+        assert!(serialized.contains("\"color\":\"yellow\""), "{serialized}");
+        assert!(serialized.contains("\"color\":\"red\""), "{serialized}");
     }
 }
