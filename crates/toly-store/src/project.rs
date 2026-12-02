@@ -23,7 +23,7 @@ const GIT_MARKER_NAME: &str = ".git";
 const WORLD_WRITABLE_MASK: u32 = 0o002;
 
 /// Optional per-project overrides loaded from `.toly.toml`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ProjectConfig {
     /// Optional default routing policy for this repository.
     #[serde(default)]

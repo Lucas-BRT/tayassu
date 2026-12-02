@@ -9,8 +9,9 @@ use std::path::Path;
 use std::str::FromStr;
 use std::time::Duration;
 use toly_core::{
-    AccountConfig, AccountId, AutocompactMode, ChainName, FallbackTarget, ModelName, ProviderKind,
-    SelectionPolicy, Shade,
+    AccountConfig, AccountId, AutocompactMode, BrtConfig, ChainName, DEFAULT_BRT_REMAINING_TURNS,
+    FallbackTarget, ModelName, ModelProfileOverride, ModelTelemetryProfile, ProviderKind,
+    SelectionPolicy, Shade, default_model_profile, model_profile_key,
 };
 
 /// Sibling lock filename for configuration read-modify-write operations.
@@ -349,9 +350,155 @@ impl FromStr for StatuslineTelemetryStyle {
     }
 }
 
+/// Identifier of a single telemetry metric rendered in the status line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TelemetryMetric {
+    Hit,
+    Ctx,
+    Tokens,
+    Cost,
+    Ttft,
+    Turns,
+    CompactWarning,
+}
+
+impl TelemetryMetric {
+    pub const ALL: [Self; 7] = [
+        Self::Hit,
+        Self::Ctx,
+        Self::Tokens,
+        Self::Cost,
+        Self::Ttft,
+        Self::Turns,
+        Self::CompactWarning,
+    ];
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Hit => "hit",
+            Self::Ctx => "ctx",
+            Self::Tokens => "tokens",
+            Self::Cost => "cost",
+            Self::Ttft => "ttft",
+            Self::Turns => "turns",
+            Self::CompactWarning => "compact-warning",
+        }
+    }
+}
+
+impl fmt::Display for TelemetryMetric {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+/// Visibility and style override for a single status line telemetry metric.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MetricAppearance {
+    /// `None` inherits from `show_telemetry` / `telemetry_detail` / `show_compact_warning`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    pub style: StatuslineTelemetryStyle,
+}
+
+/// Resolved per-metric visibility and style used when rendering the status line.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ResolvedMetric {
+    pub enabled: bool,
+    pub style: StatuslineTelemetryStyle,
+}
+
+/// Resolved visibility and style for every status line telemetry metric.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ResolvedTelemetryMetrics {
+    pub hit: ResolvedMetric,
+    pub ctx: ResolvedMetric,
+    pub tokens: ResolvedMetric,
+    pub cost: ResolvedMetric,
+    pub ttft: ResolvedMetric,
+    pub turns: ResolvedMetric,
+    pub compact_warning: ResolvedMetric,
+}
+
+impl ResolvedTelemetryMetrics {
+    /// True if any metric (including `compact_warning`) is enabled.
+    #[must_use]
+    pub const fn any_enabled(self) -> bool {
+        self.any_session_metric_enabled() || self.compact_warning.enabled
+    }
+
+    /// True if any session telemetry metric (`hit`, `ctx`, `tokens`, `cost`, `ttft`, `turns`) is enabled.
+    #[must_use]
+    pub const fn any_session_metric_enabled(self) -> bool {
+        self.hit.enabled
+            || self.ctx.enabled
+            || self.tokens.enabled
+            || self.cost.enabled
+            || self.ttft.enabled
+            || self.turns.enabled
+    }
+}
+
+/// Per-metric visibility and styling overrides for status line telemetry.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct StatuslineTelemetryMetrics {
+    pub hit: MetricAppearance,
+    pub ctx: MetricAppearance,
+    pub tokens: MetricAppearance,
+    pub cost: MetricAppearance,
+    pub ttft: MetricAppearance,
+    pub turns: MetricAppearance,
+    pub compact_warning: MetricAppearance,
+}
+
+impl StatuslineTelemetryMetrics {
+    /// Returns the configuration entry for `metric`.
+    #[must_use]
+    pub const fn get(self, metric: TelemetryMetric) -> MetricAppearance {
+        match metric {
+            TelemetryMetric::Hit => self.hit,
+            TelemetryMetric::Ctx => self.ctx,
+            TelemetryMetric::Tokens => self.tokens,
+            TelemetryMetric::Cost => self.cost,
+            TelemetryMetric::Ttft => self.ttft,
+            TelemetryMetric::Turns => self.turns,
+            TelemetryMetric::CompactWarning => self.compact_warning,
+        }
+    }
+
+    /// Mutable access to `metric`.
+    pub const fn get_mut(&mut self, metric: TelemetryMetric) -> &mut MetricAppearance {
+        match metric {
+            TelemetryMetric::Hit => &mut self.hit,
+            TelemetryMetric::Ctx => &mut self.ctx,
+            TelemetryMetric::Tokens => &mut self.tokens,
+            TelemetryMetric::Cost => &mut self.cost,
+            TelemetryMetric::Ttft => &mut self.ttft,
+            TelemetryMetric::Turns => &mut self.turns,
+            TelemetryMetric::CompactWarning => &mut self.compact_warning,
+        }
+    }
+
+    /// True if any metric is explicitly enabled.
+    #[must_use]
+    pub const fn any_enabled(self) -> bool {
+        matches!(self.hit.enabled, Some(true))
+            || matches!(self.ctx.enabled, Some(true))
+            || matches!(self.tokens.enabled, Some(true))
+            || matches!(self.cost.enabled, Some(true))
+            || matches!(self.ttft.enabled, Some(true))
+            || matches!(self.turns.enabled, Some(true))
+            || matches!(self.compact_warning.enabled, Some(true))
+    }
+}
+
 /// Appearance and per-provider toggles of `toly`'s status line bridge.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct StatuslineSettings {
     pub enabled: bool,
     pub direction: StatuslineDirection,
@@ -359,8 +506,10 @@ pub struct StatuslineSettings {
     pub color: StatuslineColor,
     pub show_reset: bool,
     pub show_telemetry: bool,
+    pub show_compact_warning: bool,
     pub telemetry_detail: StatuslineTelemetryDetail,
     pub telemetry_style: StatuslineTelemetryStyle,
+    pub telemetry_metrics: StatuslineTelemetryMetrics,
     pub providers: StatuslineProviders,
 }
 
@@ -369,6 +518,77 @@ impl StatuslineSettings {
     #[must_use]
     pub const fn enabled_for(self, provider: ProviderKind) -> bool {
         self.enabled && self.providers.enabled_for(provider)
+    }
+
+    /// Default visibility of `metric` from `show_telemetry`, `telemetry_detail`, and `show_compact_warning`.
+    #[must_use]
+    pub const fn inherited_metric_enabled(self, metric: TelemetryMetric) -> bool {
+        match metric {
+            TelemetryMetric::Hit | TelemetryMetric::Ctx => self.show_telemetry,
+            TelemetryMetric::Tokens => {
+                self.show_telemetry
+                    && matches!(
+                        self.telemetry_detail,
+                        StatuslineTelemetryDetail::Standard | StatuslineTelemetryDetail::Full
+                    )
+            }
+            TelemetryMetric::Cost | TelemetryMetric::Ttft | TelemetryMetric::Turns => {
+                self.show_telemetry
+                    && matches!(self.telemetry_detail, StatuslineTelemetryDetail::Full)
+            }
+            TelemetryMetric::CompactWarning => self.show_compact_warning,
+        }
+    }
+
+    /// Resolves effective per-metric visibility and style, letting explicit per-metric
+    /// `enabled: Some(bool)` overrides win over `show_telemetry` and `telemetry_detail`.
+    #[must_use]
+    pub const fn effective_telemetry_metrics(self) -> ResolvedTelemetryMetrics {
+        const fn resolve(appearance: MetricAppearance, fallback: bool) -> ResolvedMetric {
+            ResolvedMetric {
+                enabled: match appearance.enabled {
+                    Some(v) => v,
+                    None => fallback,
+                },
+                style: appearance.style,
+            }
+        }
+        ResolvedTelemetryMetrics {
+            hit: resolve(
+                self.telemetry_metrics.hit,
+                self.inherited_metric_enabled(TelemetryMetric::Hit),
+            ),
+            ctx: resolve(
+                self.telemetry_metrics.ctx,
+                self.inherited_metric_enabled(TelemetryMetric::Ctx),
+            ),
+            tokens: resolve(
+                self.telemetry_metrics.tokens,
+                self.inherited_metric_enabled(TelemetryMetric::Tokens),
+            ),
+            cost: resolve(
+                self.telemetry_metrics.cost,
+                self.inherited_metric_enabled(TelemetryMetric::Cost),
+            ),
+            ttft: resolve(
+                self.telemetry_metrics.ttft,
+                self.inherited_metric_enabled(TelemetryMetric::Ttft),
+            ),
+            turns: resolve(
+                self.telemetry_metrics.turns,
+                self.inherited_metric_enabled(TelemetryMetric::Turns),
+            ),
+            compact_warning: resolve(
+                self.telemetry_metrics.compact_warning,
+                self.inherited_metric_enabled(TelemetryMetric::CompactWarning),
+            ),
+        }
+    }
+
+    /// Whether session telemetry needs to be collected for this status line.
+    #[must_use]
+    pub const fn collects_session_telemetry(self) -> bool {
+        self.effective_telemetry_metrics().any_enabled()
     }
 }
 
@@ -445,18 +665,68 @@ impl Default for RefreshSettings {
     }
 }
 
+const fn default_ttl_secs() -> u64 {
+    300
+}
+
+const fn default_warm_margin() -> u64 {
+    10_000
+}
+
+const fn default_cold_margin() -> u64 {
+    2_000
+}
+
+const fn default_remaining_turns() -> u64 {
+    DEFAULT_BRT_REMAINING_TURNS
+}
+
 /// Automatic compaction and passive telemetry observation policy.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AutocompactSettings {
     /// Default mode when no provider or account override matches.
     pub mode: AutocompactMode,
+    /// Intuitive mode: stay silent on `Defer`, warn only when exact `(provider, model, account)` BRT says `Compact`.
+    #[serde(default = "default_true")]
+    pub intuitive_warning: bool,
+    /// Provider prompt-cache TTL in seconds (used by BRT cold/warm detection).
+    #[serde(default = "default_ttl_secs")]
+    pub provider_ttl_secs: u64,
+    /// Required net saving (in equivalent input tokens) when cache is warm.
+    #[serde(default = "default_warm_margin")]
+    pub warm_margin_units: u64,
+    /// Required net saving (in equivalent input tokens) when cache TTL has expired.
+    #[serde(default = "default_cold_margin")]
+    pub cold_margin_units: u64,
+    /// Estimated remaining turns horizon used for passive/resume BRT evaluation.
+    #[serde(default = "default_remaining_turns")]
+    pub remaining_turns: u64,
     /// Per-provider overrides keyed by canonical provider id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub providers: BTreeMap<ProviderKind, AutocompactMode>,
     /// Per-account overrides keyed by account id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub accounts: BTreeMap<AccountId, AutocompactMode>,
+    /// Per-model overrides keyed by `<provider>/<model>` (or `<provider>/*`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub models: BTreeMap<String, ModelProfileOverride>,
+}
+
+impl Default for AutocompactSettings {
+    fn default() -> Self {
+        Self {
+            mode: AutocompactMode::default(),
+            intuitive_warning: true,
+            provider_ttl_secs: default_ttl_secs(),
+            warm_margin_units: default_warm_margin(),
+            cold_margin_units: default_cold_margin(),
+            remaining_turns: default_remaining_turns(),
+            providers: BTreeMap::new(),
+            accounts: BTreeMap::new(),
+            models: BTreeMap::new(),
+        }
+    }
 }
 
 impl AutocompactSettings {
@@ -468,6 +738,82 @@ impl AutocompactSettings {
             .copied()
             .or_else(|| self.providers.get(&provider).copied())
             .unwrap_or(self.mode)
+    }
+
+    /// Builds a [`BrtConfig`] from these persisted thresholds.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)]
+    pub fn brt_config(&self) -> BrtConfig {
+        BrtConfig {
+            provider_ttl_secs: self.provider_ttl_secs,
+            warm_margin_units: self.warm_margin_units as f64,
+            cold_margin_units: self.cold_margin_units as f64,
+            ..BrtConfig::default()
+        }
+    }
+
+    /// Resolves the effective [`ModelTelemetryProfile`] for `(provider, model)` by
+    /// merging researched defaults with global thresholds and any per-model override.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)]
+    pub fn resolve_model_profile(
+        &self,
+        provider: ProviderKind,
+        model: Option<&str>,
+    ) -> ModelTelemetryProfile {
+        let mut profile = default_model_profile(provider, model);
+        let defaults = Self::default();
+        if self.provider_ttl_secs != defaults.provider_ttl_secs {
+            profile.cache_ttl_secs = self.provider_ttl_secs;
+        }
+        if self.warm_margin_units != defaults.warm_margin_units {
+            profile.warm_margin_units = self.warm_margin_units as f64;
+        }
+        if self.cold_margin_units != defaults.cold_margin_units {
+            profile.cold_margin_units = self.cold_margin_units as f64;
+        }
+        if self.remaining_turns != defaults.remaining_turns {
+            profile.remaining_turns = self.remaining_turns;
+        }
+        if let Some(provider_ovr) = self.models.get(&format!("{provider}/*")) {
+            profile = provider_ovr.apply_to(&profile);
+        }
+        if let Some(model_name) = model
+            && let Some(model_ovr) = self.models.get(&model_profile_key(provider, model_name))
+        {
+            profile = model_ovr.apply_to(&profile);
+        }
+        profile
+    }
+
+    /// Resolves `(provider, model)` incorporating real `observed` window telemetry whenever
+    /// the user has not explicitly overridden `context_window` in `config.toml`.
+    /// Returns `(profile, used_observed_window)`.
+    #[must_use]
+    pub fn resolve_model_profile_with_observed(
+        &self,
+        provider: ProviderKind,
+        model: Option<&str>,
+        observed: Option<&crate::telemetry::ObservedModelStats>,
+    ) -> (ModelTelemetryProfile, bool) {
+        let mut profile = self.resolve_model_profile(provider, model);
+        let has_manual_window = self
+            .models
+            .get(&format!("{provider}/*"))
+            .and_then(|o| o.context_window)
+            .is_some()
+            || model
+                .and_then(|name| self.models.get(&model_profile_key(provider, name)))
+                .and_then(|o| o.context_window)
+                .is_some();
+        if !has_manual_window
+            && let Some(obs_win) = observed.and_then(|s| s.observed_context_window)
+            && obs_win > 0
+        {
+            profile.context_window = obs_win;
+            return (profile, true);
+        }
+        (profile, false)
     }
 }
 
@@ -541,7 +887,7 @@ pub fn resolve_autocompact_mode(
 }
 
 /// Top-level user configuration persisted in `config.toml`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct AppConfig {
     /// Default routing policy when `--policy` is not passed on the CLI.
