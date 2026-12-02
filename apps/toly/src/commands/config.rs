@@ -20,6 +20,8 @@ trait ConfigSetting {
 enum Setting {
     /// Default account selection policy.
     DefaultPolicy,
+    /// Autocompact and telemetry policy (`native`/`observe`/`adaptive`).
+    Autocompact,
     /// Background release check and terminal update notice (`on`/`off`).
     UpdateCheck,
     /// Show account and quota in launched sessions (`on`/`off`).
@@ -34,6 +36,10 @@ enum Setting {
     StatuslineReset,
     /// Append live cache hit and context telemetry to the status line (`on`/`off`).
     StatuslineTelemetry,
+    /// Detail level of status line telemetry (`compact`/`standard`/`full`).
+    StatuslineTelemetryDetail,
+    /// Style override for status line telemetry (`inherit`/`percent`/`ascii`/`blocks`/`compact`).
+    StatuslineTelemetryStyle,
     /// Enable status line for `agy` (`on`/`off`).
     StatuslineAgy,
     /// Enable status line for `claude` (`on`/`off`).
@@ -45,8 +51,9 @@ enum Setting {
 }
 
 impl Setting {
-    const ALL: [Self; 12] = [
+    const ALL: [Self; 15] = [
         Self::DefaultPolicy,
+        Self::Autocompact,
         Self::UpdateCheck,
         Self::StatuslineBridge,
         Self::StatuslineDirection,
@@ -54,6 +61,8 @@ impl Setting {
         Self::StatuslineColor,
         Self::StatuslineReset,
         Self::StatuslineTelemetry,
+        Self::StatuslineTelemetryDetail,
+        Self::StatuslineTelemetryStyle,
         Self::StatuslineAgy,
         Self::StatuslineClaude,
         Self::StatuslineCodex,
@@ -77,6 +86,7 @@ impl ConfigSetting for Setting {
     fn key(&self) -> &'static str {
         match self {
             Self::DefaultPolicy => "default-policy",
+            Self::Autocompact => "autocompact",
             Self::UpdateCheck => "update-check",
             Self::StatuslineBridge => "statusline-bridge",
             Self::StatuslineDirection => "statusline-direction",
@@ -84,6 +94,8 @@ impl ConfigSetting for Setting {
             Self::StatuslineColor => "statusline-color",
             Self::StatuslineReset => "statusline-reset",
             Self::StatuslineTelemetry => "statusline-telemetry",
+            Self::StatuslineTelemetryDetail => "statusline-telemetry-detail",
+            Self::StatuslineTelemetryStyle => "statusline-telemetry-style",
             Self::StatuslineAgy => "statusline-agy",
             Self::StatuslineClaude => "statusline-claude",
             Self::StatuslineCodex => "statusline-codex",
@@ -95,6 +107,7 @@ impl ConfigSetting for Setting {
         let sl = config.effective_statusline();
         match self {
             Self::DefaultPolicy => config.default_policy.to_string(),
+            Self::Autocompact => config.autocompact.mode.to_string(),
             Self::UpdateCheck => on_or_off(config.update_check).to_owned(),
             Self::StatuslineBridge => on_or_off(sl.enabled).to_owned(),
             Self::StatuslineDirection => sl.direction.to_string(),
@@ -102,6 +115,8 @@ impl ConfigSetting for Setting {
             Self::StatuslineColor => sl.color.to_string(),
             Self::StatuslineReset => on_or_off(sl.show_reset).to_owned(),
             Self::StatuslineTelemetry => on_or_off(sl.show_telemetry).to_owned(),
+            Self::StatuslineTelemetryDetail => sl.telemetry_detail.to_string(),
+            Self::StatuslineTelemetryStyle => sl.telemetry_style.to_string(),
             Self::StatuslineAgy => on_or_off(sl.providers.agy).to_owned(),
             Self::StatuslineClaude => on_or_off(sl.providers.claude).to_owned(),
             Self::StatuslineCodex => on_or_off(sl.providers.codex).to_owned(),
@@ -112,6 +127,9 @@ impl ConfigSetting for Setting {
     fn set(&self, config: &mut AppConfig, raw: &str) -> Result<()> {
         match self {
             Self::DefaultPolicy => config.default_policy = raw.parse()?,
+            Self::Autocompact => {
+                config.autocompact.mode = raw.parse().map_err(|err: String| anyhow!(err))?;
+            }
             Self::UpdateCheck => config.update_check = parse_switch(raw)?,
             Self::StatuslineBridge => config.set_statusline_enabled(parse_switch(raw)?),
             Self::StatuslineDirection => {
@@ -125,6 +143,14 @@ impl ConfigSetting for Setting {
             }
             Self::StatuslineReset => config.statusline.show_reset = parse_switch(raw)?,
             Self::StatuslineTelemetry => config.statusline.show_telemetry = parse_switch(raw)?,
+            Self::StatuslineTelemetryDetail => {
+                config.statusline.telemetry_detail =
+                    raw.parse().map_err(|err: String| anyhow!(err))?;
+            }
+            Self::StatuslineTelemetryStyle => {
+                config.statusline.telemetry_style =
+                    raw.parse().map_err(|err: String| anyhow!(err))?;
+            }
             Self::StatuslineAgy => config
                 .statusline
                 .providers

@@ -245,6 +245,110 @@ impl StatuslineProviders {
     }
 }
 
+/// How much session telemetry appears when `show_telemetry` is enabled.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StatuslineTelemetryDetail {
+    #[default]
+    Compact,
+    Standard,
+    Full,
+}
+
+impl StatuslineTelemetryDetail {
+    /// Canonical lowercase identifier.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Compact => "compact",
+            Self::Standard => "standard",
+            Self::Full => "full",
+        }
+    }
+}
+
+impl fmt::Display for StatuslineTelemetryDetail {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl FromStr for StatuslineTelemetryDetail {
+    type Err = String;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "compact" => Ok(Self::Compact),
+            "standard" => Ok(Self::Standard),
+            "full" => Ok(Self::Full),
+            _ => Err(format!(
+                "invalid statusline telemetry detail '{raw}'; expected compact, standard or full"
+            )),
+        }
+    }
+}
+
+/// Visual style used for the status line telemetry chip (`inherit` follows `style`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StatuslineTelemetryStyle {
+    #[default]
+    Inherit,
+    Percent,
+    Ascii,
+    Blocks,
+    Compact,
+}
+
+impl StatuslineTelemetryStyle {
+    /// Canonical lowercase identifier.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Inherit => "inherit",
+            Self::Percent => "percent",
+            Self::Ascii => "ascii",
+            Self::Blocks => "blocks",
+            Self::Compact => "compact",
+        }
+    }
+
+    /// Resolves `Inherit` against the primary status line `base` style.
+    #[must_use]
+    pub const fn resolve(self, base: StatuslineStyle) -> StatuslineStyle {
+        match self {
+            Self::Inherit => base,
+            Self::Percent => StatuslineStyle::Percent,
+            Self::Ascii => StatuslineStyle::Ascii,
+            Self::Blocks => StatuslineStyle::Blocks,
+            Self::Compact => StatuslineStyle::Compact,
+        }
+    }
+}
+
+impl fmt::Display for StatuslineTelemetryStyle {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl FromStr for StatuslineTelemetryStyle {
+    type Err = String;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "inherit" => Ok(Self::Inherit),
+            "percent" => Ok(Self::Percent),
+            "ascii" => Ok(Self::Ascii),
+            "blocks" => Ok(Self::Blocks),
+            "compact" => Ok(Self::Compact),
+            _ => Err(format!(
+                "invalid statusline telemetry style '{raw}'; expected inherit, percent, ascii, blocks or compact"
+            )),
+        }
+    }
+}
+
 /// Appearance and per-provider toggles of `toly`'s status line bridge.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -255,6 +359,8 @@ pub struct StatuslineSettings {
     pub color: StatuslineColor,
     pub show_reset: bool,
     pub show_telemetry: bool,
+    pub telemetry_detail: StatuslineTelemetryDetail,
+    pub telemetry_style: StatuslineTelemetryStyle,
     pub providers: StatuslineProviders,
 }
 

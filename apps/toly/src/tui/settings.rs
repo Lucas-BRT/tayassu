@@ -5,10 +5,11 @@ mod tests;
 mod view;
 
 use crossterm::event::{KeyCode, KeyModifiers};
-use toly_core::{ProviderKind, SelectionPolicy};
+use toly_core::{AutocompactMode, ProviderKind, SelectionPolicy};
 use toly_store::{
     AnimationSetting, AppConfig, MascotSetting, RefreshInterval, RefreshSettings, StatuslineColor,
-    StatuslineDirection, StatuslineSettings, StatuslineStyle, ThemeSetting,
+    StatuslineDirection, StatuslineSettings, StatuslineStyle, StatuslineTelemetryDetail,
+    StatuslineTelemetryStyle, ThemeSetting,
 };
 
 pub(super) use view::SettingsFrame;
@@ -37,6 +38,7 @@ const STATUSLINE_PROVIDERS: [ProviderKind; 4] = [
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Preferences {
     pub(crate) default_policy: SelectionPolicy,
+    pub(crate) autocompact_mode: AutocompactMode,
     pub(crate) animations: AnimationSetting,
     pub(crate) theme: ThemeSetting,
     pub(crate) mascot: MascotSetting,
@@ -52,6 +54,7 @@ impl Preferences {
     pub(crate) fn of(config: &AppConfig) -> Self {
         Self {
             default_policy: config.default_policy,
+            autocompact_mode: config.autocompact.mode,
             animations: config.animations,
             theme: config.theme,
             mascot: config.mascot,
@@ -72,6 +75,7 @@ impl Preferences {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PreferenceChange {
     DefaultPolicy(SelectionPolicy),
+    Autocompact(AutocompactMode),
     Animations(AnimationSetting),
     Theme(ThemeSetting),
     Mascot(MascotSetting),
@@ -85,6 +89,8 @@ pub(crate) enum PreferenceChange {
     StatuslineColor(StatuslineColor),
     StatuslineShowReset(bool),
     StatuslineTelemetry(bool),
+    StatuslineTelemetryDetail(StatuslineTelemetryDetail),
+    StatuslineTelemetryStyle(StatuslineTelemetryStyle),
     StatuslineProvider(ProviderKind, bool),
     UpdateCheck(bool),
 }
@@ -93,6 +99,7 @@ impl PreferenceChange {
     pub(crate) fn apply(self, config: &mut AppConfig) {
         match self {
             Self::DefaultPolicy(policy) => config.default_policy = policy,
+            Self::Autocompact(mode) => config.autocompact.mode = mode,
             Self::Animations(animations) => config.animations = animations,
             Self::Theme(theme) => config.theme = theme,
             Self::Mascot(mascot) => config.mascot = mascot,
@@ -105,6 +112,8 @@ impl PreferenceChange {
             Self::StatuslineColor(color) => config.statusline.color = color,
             Self::StatuslineShowReset(show) => config.statusline.show_reset = show,
             Self::StatuslineTelemetry(show) => config.statusline.show_telemetry = show,
+            Self::StatuslineTelemetryDetail(detail) => config.statusline.telemetry_detail = detail,
+            Self::StatuslineTelemetryStyle(style) => config.statusline.telemetry_style = style,
             Self::StatuslineProvider(provider, enabled) => {
                 config.statusline.providers.set(provider, enabled);
             }
@@ -174,12 +183,14 @@ impl Tab {
                 Setting::StatuslineColor,
                 Setting::StatuslineShowReset,
                 Setting::StatuslineTelemetry,
+                Setting::StatuslineTelemetryDetail,
+                Setting::StatuslineTelemetryStyle,
             ]
             .into_iter()
             .chain(STATUSLINE_PROVIDERS.map(Setting::StatuslineProvider))
             .collect(),
             Self::Updates => vec![Setting::UpdateCheck],
-            Self::Routing => vec![Setting::DefaultPolicy],
+            Self::Routing => vec![Setting::DefaultPolicy, Setting::Autocompact],
         }
     }
 }
@@ -188,6 +199,7 @@ impl Tab {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Setting {
     DefaultPolicy,
+    Autocompact,
     Animations,
     Theme,
     Mouse,
@@ -200,6 +212,8 @@ enum Setting {
     StatuslineColor,
     StatuslineShowReset,
     StatuslineTelemetry,
+    StatuslineTelemetryDetail,
+    StatuslineTelemetryStyle,
     StatuslineProvider(ProviderKind),
     UpdateCheck,
 }
@@ -250,6 +264,7 @@ impl Setting {
     fn name(self) -> String {
         match self {
             Self::DefaultPolicy => "default policy".to_owned(),
+            Self::Autocompact => "autocompact".to_owned(),
             Self::Animations => "animations".to_owned(),
             Self::Theme => "theme".to_owned(),
             Self::Mouse => "mouse".to_owned(),
@@ -264,6 +279,8 @@ impl Setting {
             Self::StatuslineColor => "color".to_owned(),
             Self::StatuslineShowReset => "show reset".to_owned(),
             Self::StatuslineTelemetry => "show telemetry".to_owned(),
+            Self::StatuslineTelemetryDetail => "telemetry detail".to_owned(),
+            Self::StatuslineTelemetryStyle => "telemetry style".to_owned(),
             Self::UpdateCheck => "check for updates".to_owned(),
         }
     }
@@ -272,6 +289,9 @@ impl Setting {
     const fn hint(self) -> &'static str {
         match self {
             Self::DefaultPolicy => "How an account is chosen where no project says otherwise.",
+            Self::Autocompact => {
+                "Telemetry and compaction policy: native, observe (passive), or adaptive."
+            }
             Self::Animations => "auto reduces them over SSH.",
             Self::Theme => "auto follows what the terminal reports about its background.",
             Self::Mouse => "With the mouse on, the terminal no longer selects text itself.",
@@ -290,6 +310,12 @@ impl Setting {
             Self::StatuslineTelemetry => {
                 "Append live cache hit and context occupancy from the newest session."
             }
+            Self::StatuslineTelemetryDetail => {
+                "How much session telemetry appears: compact, standard (tokens), or full (+ttft/cost)."
+            }
+            Self::StatuslineTelemetryStyle => {
+                "Style for telemetry meters (inherit follows the status line style)."
+            }
             Self::StatuslineProvider(_) => "Enable or disable the status line for this provider.",
             Self::UpdateCheck => "Applies the next time toly starts.",
         }
@@ -305,6 +331,15 @@ impl Setting {
                 ],
                 now.default_policy,
                 PreferenceChange::DefaultPolicy,
+            ),
+            Self::Autocompact => choice_list(
+                &[
+                    AutocompactMode::Native,
+                    AutocompactMode::Observe,
+                    AutocompactMode::Adaptive,
+                ],
+                now.autocompact_mode,
+                PreferenceChange::Autocompact,
             ),
             Self::Animations => [
                 ("auto", AnimationSetting::Auto),
@@ -353,7 +388,9 @@ impl Setting {
             | Self::StatuslineStyle
             | Self::StatuslineColor
             | Self::StatuslineShowReset
-            | Self::StatuslineTelemetry => statusline_choices(self, now),
+            | Self::StatuslineTelemetry
+            | Self::StatuslineTelemetryDetail
+            | Self::StatuslineTelemetryStyle => statusline_choices(self, now),
             Self::StatuslineProvider(provider) => {
                 let enabled = now.statusline.providers.enabled_for(provider);
                 [true, false]
@@ -417,6 +454,26 @@ fn statusline_choices(setting: Setting, now: &Preferences) -> Vec<Choice> {
         Setting::StatuslineTelemetry => switch(
             now.statusline.show_telemetry,
             PreferenceChange::StatuslineTelemetry,
+        ),
+        Setting::StatuslineTelemetryDetail => choice_list(
+            &[
+                StatuslineTelemetryDetail::Compact,
+                StatuslineTelemetryDetail::Standard,
+                StatuslineTelemetryDetail::Full,
+            ],
+            now.statusline.telemetry_detail,
+            PreferenceChange::StatuslineTelemetryDetail,
+        ),
+        Setting::StatuslineTelemetryStyle => choice_list(
+            &[
+                StatuslineTelemetryStyle::Inherit,
+                StatuslineTelemetryStyle::Percent,
+                StatuslineTelemetryStyle::Ascii,
+                StatuslineTelemetryStyle::Blocks,
+                StatuslineTelemetryStyle::Compact,
+            ],
+            now.statusline.telemetry_style,
+            PreferenceChange::StatuslineTelemetryStyle,
         ),
         _ => Vec::new(),
     }
