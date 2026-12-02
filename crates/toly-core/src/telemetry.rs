@@ -25,6 +25,8 @@ const BRT_MIN_CONTEXT_TOKENS: u64 = 20_000;
 const BRT_MIN_POST_COMPACT_TOKENS: u64 = 8_000;
 /// Default horizon of remaining turns used when evaluating passive observations.
 pub const DEFAULT_BRT_REMAINING_TURNS: u64 = 8;
+/// One million tokens, used for USD/MTok conversion.
+const TOKENS_PER_MTOK: f64 = 1_000_000.0;
 
 /// Compaction policy mode for interactive and staged sessions.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -322,6 +324,655 @@ impl SessionTelemetrySummary {
             has_lossless_fallback: true,
         };
         Some(evaluate_compaction(&input, cfg))
+    }
+
+    /// Evaluates BRT using a resolved per-provider/per-model [`ModelTelemetryProfile`],
+    /// applying long-context cliff scaling and minimum cacheable-token guards.
+    #[must_use]
+    pub fn evaluate_brt_with_profile(
+        &self,
+        now: DateTime<Utc>,
+        profile: &ModelTelemetryProfile,
+    ) -> Option<CompactionDecision> {
+        let ctx = self.latest_context?;
+        if ctx.context_tokens < profile.min_cache_tokens {
+            return Some(CompactionDecision::Defer {
+                reason: DeferReason::ContextTooSmall,
+                expected_delta_units: 0.0,
+                break_even_turns: None,
+                cache_cold: false,
+            });
+        }
+        let cfg = BrtConfig::from_profile(profile, ctx.context_tokens);
+        self.evaluate_brt(now, profile.remaining_turns, &cfg)
+    }
+}
+
+/// Canonical provider/model telemetry, cache, and pricing profile.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ModelTelemetryProfile {
+    pub context_window: u64,
+    pub long_context_cliff: Option<u64>,
+    pub long_context_input_mult: f64,
+    pub long_context_output_mult: f64,
+    pub cache_ttl_secs: u64,
+    pub min_cache_tokens: u64,
+    pub read_weight: f64,
+    pub write_weight: f64,
+    pub output_weight: f64,
+    pub input_usd_per_mtok: f64,
+    pub output_usd_per_mtok: f64,
+    pub warm_margin_units: f64,
+    pub cold_margin_units: f64,
+    pub remaining_turns: u64,
+}
+
+impl Default for ModelTelemetryProfile {
+    fn default() -> Self {
+        Self {
+            context_window: 200_000,
+            long_context_cliff: None,
+            long_context_input_mult: 1.0,
+            long_context_output_mult: 1.0,
+            cache_ttl_secs: 300,
+            min_cache_tokens: 1_024,
+            read_weight: WEIGHT_CACHE_READ,
+            write_weight: WEIGHT_CACHE_WRITE_5M,
+            output_weight: WEIGHT_OUTPUT,
+            input_usd_per_mtok: 2.0,
+            output_usd_per_mtok: 10.0,
+            warm_margin_units: 10_000.0,
+            cold_margin_units: 2_000.0,
+            remaining_turns: DEFAULT_BRT_REMAINING_TURNS,
+        }
+    }
+}
+
+/// Optional user overrides for a specific `<provider>/<model>` profile in `config.toml`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ModelProfileOverride {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub long_context_cliff: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub long_context_input_mult: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub long_context_output_mult: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_ttl_secs: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_cache_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub read_weight: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub write_weight: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_weight: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_usd_per_mtok: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_usd_per_mtok: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warm_margin_units: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cold_margin_units: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remaining_turns: Option<u64>,
+}
+
+impl ModelProfileOverride {
+    /// Applies any overridden fields on top of `base`.
+    #[must_use]
+    pub fn apply_to(&self, base: &ModelTelemetryProfile) -> ModelTelemetryProfile {
+        ModelTelemetryProfile {
+            context_window: self.context_window.unwrap_or(base.context_window),
+            long_context_cliff: self.long_context_cliff.or(base.long_context_cliff),
+            long_context_input_mult: self
+                .long_context_input_mult
+                .unwrap_or(base.long_context_input_mult),
+            long_context_output_mult: self
+                .long_context_output_mult
+                .unwrap_or(base.long_context_output_mult),
+            cache_ttl_secs: self.cache_ttl_secs.unwrap_or(base.cache_ttl_secs),
+            min_cache_tokens: self.min_cache_tokens.unwrap_or(base.min_cache_tokens),
+            read_weight: self.read_weight.unwrap_or(base.read_weight),
+            write_weight: self.write_weight.unwrap_or(base.write_weight),
+            output_weight: self.output_weight.unwrap_or(base.output_weight),
+            input_usd_per_mtok: self.input_usd_per_mtok.unwrap_or(base.input_usd_per_mtok),
+            output_usd_per_mtok: self.output_usd_per_mtok.unwrap_or(base.output_usd_per_mtok),
+            warm_margin_units: self.warm_margin_units.unwrap_or(base.warm_margin_units),
+            cold_margin_units: self.cold_margin_units.unwrap_or(base.cold_margin_units),
+            remaining_turns: self.remaining_turns.unwrap_or(base.remaining_turns),
+        }
+    }
+
+    /// True when no field has been overridden.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.context_window.is_none()
+            && self.long_context_cliff.is_none()
+            && self.long_context_input_mult.is_none()
+            && self.long_context_output_mult.is_none()
+            && self.cache_ttl_secs.is_none()
+            && self.min_cache_tokens.is_none()
+            && self.read_weight.is_none()
+            && self.write_weight.is_none()
+            && self.output_weight.is_none()
+            && self.input_usd_per_mtok.is_none()
+            && self.output_usd_per_mtok.is_none()
+            && self.warm_margin_units.is_none()
+            && self.cold_margin_units.is_none()
+            && self.remaining_turns.is_none()
+    }
+}
+
+/// Canonical `provider/model` key for per-model overrides.
+#[must_use]
+pub fn model_profile_key(provider: ProviderKind, model: &str) -> String {
+    format!("{provider}/{}", model.trim())
+}
+
+/// Built-in researched defaults (2026) per provider and model tier.
+#[must_use]
+pub fn default_model_profile(provider: ProviderKind, model: Option<&str>) -> ModelTelemetryProfile {
+    let lower = model.unwrap_or_default().to_ascii_lowercase();
+    match provider {
+        ProviderKind::Claude => claude_model_profile(&lower),
+        ProviderKind::Codex => codex_model_profile(&lower),
+        ProviderKind::Agy => agy_model_profile(&lower),
+        ProviderKind::Opencode | ProviderKind::Copilot => ModelTelemetryProfile::default(),
+    }
+}
+
+fn claude_model_profile(lower: &str) -> ModelTelemetryProfile {
+    let base = ModelTelemetryProfile {
+        context_window: 1_000_000,
+        cache_ttl_secs: 300,
+        min_cache_tokens: 1_024,
+        read_weight: 0.05,
+        write_weight: 1.25,
+        output_weight: 5.0,
+        input_usd_per_mtok: 2.0,
+        output_usd_per_mtok: 10.0,
+        ..ModelTelemetryProfile::default()
+    };
+    if lower.contains("opus") {
+        ModelTelemetryProfile {
+            input_usd_per_mtok: 4.0,
+            output_usd_per_mtok: 20.0,
+            ..base
+        }
+    } else if lower.contains("haiku") {
+        ModelTelemetryProfile {
+            context_window: 200_000,
+            long_context_cliff: Some(100_000),
+            long_context_input_mult: 5.0,
+            long_context_output_mult: 5.0,
+            min_cache_tokens: 2_048,
+            read_weight: 0.10,
+            input_usd_per_mtok: 0.10,
+            output_usd_per_mtok: 0.50,
+            ..base
+        }
+    } else {
+        base
+    }
+}
+
+fn codex_model_profile(lower: &str) -> ModelTelemetryProfile {
+    let base = ModelTelemetryProfile {
+        context_window: 400_000,
+        long_context_cliff: Some(272_000),
+        long_context_input_mult: 2.0,
+        long_context_output_mult: 1.5,
+        cache_ttl_secs: 1_800,
+        min_cache_tokens: 1_024,
+        read_weight: 0.10,
+        write_weight: 1.25,
+        output_weight: 5.0,
+        input_usd_per_mtok: 2.0,
+        output_usd_per_mtok: 10.0,
+        ..ModelTelemetryProfile::default()
+    };
+    if lower.contains("gpt-6-luna")
+        || lower.contains("gpt-6-sol")
+        || lower.contains("gpt-6.2-astra")
+    {
+        ModelTelemetryProfile {
+            context_window: 258_400,
+            long_context_cliff: None,
+            ..base
+        }
+    } else if lower.contains("gpt-6.2-sol") {
+        ModelTelemetryProfile {
+            context_window: 475_000,
+            ..base
+        }
+    } else {
+        base
+    }
+}
+
+fn agy_model_profile(lower: &str) -> ModelTelemetryProfile {
+    let base = ModelTelemetryProfile {
+        context_window: 1_000_000,
+        cache_ttl_secs: 86_400,
+        min_cache_tokens: 4_096,
+        read_weight: 0.10,
+        write_weight: 1.0,
+        output_weight: 5.0,
+        input_usd_per_mtok: 1.25,
+        output_usd_per_mtok: 10.0,
+        ..ModelTelemetryProfile::default()
+    };
+    if lower.contains("flash") {
+        ModelTelemetryProfile {
+            input_usd_per_mtok: 0.15,
+            output_usd_per_mtok: 0.60,
+            ..base
+        }
+    } else {
+        base
+    }
+}
+
+impl BrtConfig {
+    /// Builds a [`BrtConfig`] from `profile`, scaling weights when `live_context_tokens`
+    /// exceeds `profile.long_context_cliff`.
+    #[must_use]
+    pub fn from_profile(profile: &ModelTelemetryProfile, live_context_tokens: u64) -> Self {
+        let over_cliff = profile
+            .long_context_cliff
+            .is_some_and(|cliff| live_context_tokens > cliff);
+        let in_mult = if over_cliff {
+            profile.long_context_input_mult
+        } else {
+            1.0
+        };
+        let out_mult = if over_cliff {
+            profile.long_context_output_mult
+        } else {
+            1.0
+        };
+        Self {
+            read_weight: profile.read_weight * in_mult,
+            write_weight: profile.write_weight * in_mult,
+            output_weight: profile.output_weight * out_mult,
+            provider_ttl_secs: profile.cache_ttl_secs,
+            warm_margin_units: profile.warm_margin_units,
+            cold_margin_units: profile.cold_margin_units,
+            ..Self::default()
+        }
+    }
+}
+
+impl CompactionDecision {
+    /// Estimated net USD saving when BRT recommends compacting, using `profile.input_usd_per_mtok`.
+    #[must_use]
+    pub fn estimated_savings_usd(&self, profile: &ModelTelemetryProfile) -> Option<f64> {
+        match self {
+            Self::Compact {
+                expected_delta_units,
+                ..
+            } if profile.input_usd_per_mtok > 0.0 => {
+                Some((*expected_delta_units * profile.input_usd_per_mtok) / TOKENS_PER_MTOK)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// One context-occupancy sample on the BRT preview curve.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BrtCurvePoint {
+    pub pct: u64,
+    pub live_tokens: u64,
+    pub warm: CompactionDecision,
+    pub cold: CompactionDecision,
+}
+
+/// Analytical BRT preview across context occupancy levels for a [`ModelTelemetryProfile`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct BrtPreviewSummary {
+    pub points: Vec<BrtCurvePoint>,
+    pub warm_trigger_pct: Option<u64>,
+    pub cold_trigger_pct: Option<u64>,
+    pub estimated_turns_per_cycle: Option<u64>,
+}
+
+/// One turn in the 40-turn synchronized context and cumulative-cost simulation (Figura 5).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BrtSimulationTurn {
+    pub turn: usize,
+    pub base_ctx_k: f64,
+    pub compact_ctx_k: f64,
+    pub base_cum_k_eq: f64,
+    pub compact_cum_k_eq: f64,
+    pub compacted: bool,
+    pub brt_warning: bool,
+}
+
+/// Synchronized 40-turn BRT simulation comparing `Compact` vs `No compact` for one model profile.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BrtSimulation {
+    pub mode: AutocompactMode,
+    pub turns: Vec<BrtSimulationTurn>,
+    pub crossover_turn: Option<f64>,
+    pub crossover_base_ctx_k: Option<f64>,
+    pub crossover_cost_k_eq: Option<f64>,
+    pub savings_pct_at_end: f64,
+    pub savings_usd_at_end: Option<f64>,
+    pub compaction_count: usize,
+    pub warning_count: usize,
+    pub cliff_k: Option<f64>,
+}
+
+/// Typical context growth per turn used for frequency intuition in the settings preview.
+const PREVIEW_TOKENS_PER_TURN: u64 = 8_000;
+/// Step size (in percent) when scanning for the minimum warm/cold BRT trigger percentage.
+const PREVIEW_SCAN_STEP_PCT: usize = 2;
+/// Fine scan step divisor (200 steps = 0.5% resolution) for exact trigger token estimation.
+const TRIGGER_SCAN_STEPS: u64 = 200;
+/// Post-compaction retention divisor (`1 / 4` = `0.25`) for preview cycle estimation.
+const PREVIEW_POST_COMPACT_DIVISOR: u64 = 4;
+/// Fixed prompt floor (CLI + rules + MCP + skills) used in the synchronized 40-turn simulation.
+const SIM_FLOOR_TOKENS: u64 = 18_000;
+/// Conversation context growth per turn in the synchronized simulation (`7.5k` tokens/turn).
+const SIM_GROWTH_PER_TURN: u64 = 7_500;
+/// Mid-session pause in seconds (`10 min`) at `total_turns / 2` so `cache_ttl_secs` and `cold_margin_units` take effect.
+const SIM_MID_SESSION_IDLE_SECS: u64 = 600;
+/// Native compaction threshold percentage (`92%` of `context_window`).
+const SIM_NATIVE_CAP_PCT: u64 = 92;
+/// Average generated output tokens per turn in the synchronized simulation.
+const SIM_OUTPUT_PER_TURN: f64 = 1_000.0;
+
+impl ModelTelemetryProfile {
+    /// Evaluates BRT analytically at explicit `live_tokens` and `idle_secs`.
+    fn evaluate_at(&self, live_tokens: u64, idle_secs: u64) -> CompactionDecision {
+        let cfg = BrtConfig::from_profile(self, live_tokens);
+        evaluate_compaction(
+            &BrtInput {
+                live_context_tokens: live_tokens,
+                idle_secs,
+                estimated_remaining_turns: self.remaining_turns,
+                at_safe_boundary: true,
+                in_repair_loop: false,
+                has_cache_metrics: true,
+                has_lossless_fallback: true,
+            },
+            &cfg,
+        )
+    }
+
+    /// Smallest live context token count where warm-cache BRT recommends compacting.
+    #[must_use]
+    pub fn warm_trigger_tokens(&self) -> Option<u64> {
+        let window = self.context_window.max(BRT_MIN_CONTEXT_TOKENS);
+        (1..=TRIGGER_SCAN_STEPS).find_map(|step| {
+            let live_tokens = window
+                .saturating_mul(step)
+                .div_ceil(TRIGGER_SCAN_STEPS)
+                .max(BRT_MIN_CONTEXT_TOKENS);
+            matches!(
+                self.evaluate_at(live_tokens, 0),
+                CompactionDecision::Compact { .. }
+            )
+            .then_some(live_tokens)
+        })
+    }
+
+    /// Evaluates warm and cold BRT decisions at each `sample_pcts` level plus trigger points.
+    #[must_use]
+    pub fn preview_brt(&self, sample_pcts: &[u64]) -> BrtPreviewSummary {
+        let window = self.context_window.max(BRT_MIN_CONTEXT_TOKENS);
+        let cold_idle = self.cache_ttl_secs.saturating_add(1);
+        let points = sample_pcts
+            .iter()
+            .map(|&pct| {
+                let live_tokens = window.saturating_mul(pct) / 100;
+                BrtCurvePoint {
+                    pct,
+                    live_tokens,
+                    warm: self.evaluate_at(live_tokens, 0),
+                    cold: self.evaluate_at(live_tokens, cold_idle),
+                }
+            })
+            .collect();
+
+        let mut warm_trigger_pct = None;
+        let mut cold_trigger_pct = None;
+        for pct in (PREVIEW_SCAN_STEP_PCT..=100).step_by(PREVIEW_SCAN_STEP_PCT) {
+            let pct_u64 = pct as u64;
+            let live_tokens = window.saturating_mul(pct_u64) / 100;
+            if warm_trigger_pct.is_none()
+                && matches!(
+                    self.evaluate_at(live_tokens, 0),
+                    CompactionDecision::Compact { .. }
+                )
+            {
+                warm_trigger_pct = Some(pct_u64);
+            }
+            if cold_trigger_pct.is_none()
+                && matches!(
+                    self.evaluate_at(live_tokens, cold_idle),
+                    CompactionDecision::Compact { .. }
+                )
+            {
+                cold_trigger_pct = Some(pct_u64);
+            }
+        }
+
+        let estimated_turns_per_cycle = warm_trigger_pct.map(|pct| {
+            let trigger_tokens = window.saturating_mul(pct) / 100;
+            let retained = trigger_tokens / PREVIEW_POST_COMPACT_DIVISOR;
+            let growth = trigger_tokens.saturating_sub(retained.max(BRT_MIN_POST_COMPACT_TOKENS));
+            growth.div_ceil(PREVIEW_TOKENS_PER_TURN).max(1)
+        });
+
+        BrtPreviewSummary {
+            points,
+            warm_trigger_pct,
+            cold_trigger_pct,
+            estimated_turns_per_cycle,
+        }
+    }
+
+    /// Runs a synchronized `total_turns` simulation (Figura 5) comparing `mode` vs `No compact`.
+    #[must_use]
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss
+    )]
+    pub fn simulate_brt(&self, total_turns: usize, mode: AutocompactMode) -> BrtSimulation {
+        let window = self.context_window.max(SIM_FLOOR_TOKENS);
+        let floor = SIM_FLOOR_TOKENS.min(window);
+        let native_cap = (window * SIM_NATIVE_CAP_PCT) / 100;
+        let pause_turn = total_turns / 2;
+        let mut base_ctx = floor;
+        let mut compact_ctx = floor;
+        let mut base_cum_eq = 0.0_f64;
+        let mut compact_cum_eq = 0.0_f64;
+        let mut compaction_count = 0usize;
+        let mut warning_count = 0usize;
+        let mut turns = Vec::with_capacity(total_turns + 1);
+        let mut crossover_turn = None;
+        let mut crossover_base_ctx_k = None;
+        let mut crossover_cost_k_eq = None;
+
+        turns.push(BrtSimulationTurn {
+            turn: 0,
+            base_ctx_k: base_ctx as f64 / 1_000.0,
+            compact_ctx_k: compact_ctx as f64 / 1_000.0,
+            base_cum_k_eq: 0.0,
+            compact_cum_k_eq: 0.0,
+            compacted: false,
+            brt_warning: false,
+        });
+
+        for t in 1..=total_turns {
+            let idle_secs = if t == pause_turn {
+                SIM_MID_SESSION_IDLE_SECS
+            } else {
+                0
+            };
+            base_ctx = base_ctx.saturating_add(SIM_GROWTH_PER_TURN).min(window);
+            let prev_base_cum = base_cum_eq;
+            base_cum_eq += self.simulate_turn_cost_k(base_ctx, idle_secs);
+
+            compact_ctx = compact_ctx.saturating_add(SIM_GROWTH_PER_TURN).min(window);
+            let prev_compact_cum = compact_cum_eq;
+            let (next_ctx, step_cost_k, compacted, brt_warning) =
+                self.simulate_compact_step(compact_ctx, floor, native_cap, idle_secs, mode);
+            if compacted {
+                compaction_count += 1;
+            }
+            if brt_warning {
+                warning_count += 1;
+            }
+            compact_ctx = next_ctx;
+            compact_cum_eq += step_cost_k;
+
+            if compaction_count > 0
+                && crossover_turn.is_none()
+                && compact_cum_eq < base_cum_eq
+                && prev_compact_cum >= prev_base_cum
+            {
+                let d0 = prev_compact_cum - prev_base_cum;
+                let d1 = base_cum_eq - compact_cum_eq;
+                let frac = if (d0 + d1) > 0.0 {
+                    (d0 / (d0 + d1)).clamp(0.0, 1.0)
+                } else {
+                    0.5
+                };
+                crossover_turn = Some((t - 1) as f64 + frac);
+                let prev_base_k = base_ctx.saturating_sub(SIM_GROWTH_PER_TURN) as f64 / 1_000.0;
+                let cur_base_k = base_ctx as f64 / 1_000.0;
+                crossover_base_ctx_k = Some(prev_base_k + frac * (cur_base_k - prev_base_k));
+                crossover_cost_k_eq = Some(prev_base_cum + frac * (base_cum_eq - prev_base_cum));
+            }
+
+            turns.push(BrtSimulationTurn {
+                turn: t,
+                base_ctx_k: base_ctx as f64 / 1_000.0,
+                compact_ctx_k: compact_ctx as f64 / 1_000.0,
+                base_cum_k_eq: base_cum_eq,
+                compact_cum_k_eq: compact_cum_eq,
+                compacted,
+                brt_warning,
+            });
+        }
+
+        let savings_pct_at_end = if base_cum_eq > 0.0 {
+            ((base_cum_eq - compact_cum_eq) / base_cum_eq) * 100.0
+        } else {
+            0.0
+        };
+        let savings_usd_at_end = if self.input_usd_per_mtok > 0.0 {
+            Some(
+                ((base_cum_eq - compact_cum_eq) * 1_000.0 * self.input_usd_per_mtok)
+                    / TOKENS_PER_MTOK,
+            )
+        } else {
+            None
+        };
+
+        BrtSimulation {
+            mode,
+            turns,
+            crossover_turn,
+            crossover_base_ctx_k,
+            crossover_cost_k_eq,
+            savings_pct_at_end,
+            savings_usd_at_end,
+            compaction_count,
+            warning_count,
+            cliff_k: self.long_context_cliff.map(|c| c as f64 / 1_000.0),
+        }
+    }
+
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss
+    )]
+    fn simulate_compact_step(
+        &self,
+        live_ctx: u64,
+        floor: u64,
+        native_cap: u64,
+        idle_secs: u64,
+        mode: AutocompactMode,
+    ) -> (u64, f64, bool, bool) {
+        let cfg = BrtConfig::from_profile(self, live_ctx);
+        let brt_recommends = mode != AutocompactMode::Native
+            && matches!(
+                evaluate_compaction(
+                    &BrtInput {
+                        live_context_tokens: live_ctx,
+                        idle_secs,
+                        estimated_remaining_turns: self.remaining_turns,
+                        at_safe_boundary: true,
+                        in_repair_loop: false,
+                        has_cache_metrics: true,
+                        has_lossless_fallback: true,
+                    },
+                    &cfg,
+                ),
+                CompactionDecision::Compact { .. }
+            );
+        let at_native_cap = live_ctx >= native_cap;
+        let should_compact = match mode {
+            AutocompactMode::Adaptive => brt_recommends || at_native_cap,
+            AutocompactMode::Observe | AutocompactMode::Native => at_native_cap,
+        };
+        let brt_warning = mode == AutocompactMode::Observe && brt_recommends && !at_native_cap;
+        if should_compact {
+            let cache_cold = idle_secs > cfg.provider_ttl_secs;
+            let read_mult = if live_ctx < self.min_cache_tokens || cache_cold {
+                cfg.write_weight
+            } else {
+                cfg.read_weight
+            };
+            let post = ((live_ctx as f64) * cfg.target_post_compact_ratio)
+                .round()
+                .max(floor as f64) as u64;
+            let rebuild = (post as f64) * cfg.rebuild_fraction * cfg.write_weight;
+            let summary_cost = (live_ctx as f64) * read_mult
+                + (cfg.summary_output_tokens as f64) * cfg.output_weight;
+            let cost_k = (summary_cost
+                + rebuild
+                + cfg.reread_penalty_units
+                + SIM_OUTPUT_PER_TURN * cfg.output_weight)
+                / 1_000.0;
+            (post, cost_k, true, brt_warning)
+        } else {
+            (
+                live_ctx,
+                self.simulate_turn_cost_k(live_ctx, idle_secs),
+                false,
+                brt_warning,
+            )
+        }
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    fn simulate_turn_cost_k(&self, live_ctx: u64, idle_secs: u64) -> f64 {
+        let cfg = BrtConfig::from_profile(self, live_ctx);
+        let cache_cold = idle_secs > cfg.provider_ttl_secs;
+        let read_mult = if live_ctx < self.min_cache_tokens {
+            1.0
+        } else if cache_cold {
+            cfg.write_weight
+        } else {
+            cfg.read_weight
+        };
+        ((live_ctx as f64) * read_mult
+            + (SIM_GROWTH_PER_TURN as f64) * cfg.write_weight
+            + SIM_OUTPUT_PER_TURN * cfg.output_weight)
+            / 1_000.0
     }
 }
 
@@ -680,5 +1331,37 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn default_model_profile_differentiates_codex_and_agy_tiers_and_warm_trigger() {
+        let luna = default_model_profile(ProviderKind::Codex, Some("gpt-6-luna"));
+        assert_eq!(luna.context_window, 258_400);
+        assert_eq!(luna.long_context_cliff, None);
+
+        let astra = default_model_profile(ProviderKind::Codex, Some("gpt-6.2-astra"));
+        assert_eq!(astra.context_window, 258_400);
+
+        let gpt62_sol = default_model_profile(ProviderKind::Codex, Some("gpt-6.2-sol"));
+        assert_eq!(gpt62_sol.context_window, 475_000);
+        assert_eq!(gpt62_sol.long_context_cliff, Some(272_000));
+
+        let flash = default_model_profile(ProviderKind::Agy, Some("gemini-3.8-flash-low"));
+        let hydrogen = default_model_profile(ProviderKind::Agy, Some("gemini-4-hydrogen-medium"));
+        assert!(flash.input_usd_per_mtok < 0.50);
+        assert!(hydrogen.input_usd_per_mtok >= 1.0);
+
+        let mut sonnet_16 = default_model_profile(ProviderKind::Claude, Some("claude-sonnet-5-5"));
+        let trigger_8 = sonnet_16.warm_trigger_tokens().expect("8-turn trigger");
+        assert!(
+            (200_000..=240_000).contains(&trigger_8),
+            "trigger_8={trigger_8}"
+        );
+        sonnet_16.remaining_turns = 16;
+        let trigger_16 = sonnet_16.warm_trigger_tokens().expect("16-turn trigger");
+        assert!(
+            (40_000..=80_000).contains(&trigger_16),
+            "trigger_16={trigger_16}"
+        );
     }
 }

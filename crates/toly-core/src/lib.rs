@@ -34,9 +34,11 @@ pub use relative_link::RelativeLink;
 pub use router::{AccountRouter, FallbackTarget, SelectionPolicy, Unavailability};
 pub use session::{MAX_SESSION_ID_LEN, ResumeMode, SessionId};
 pub use telemetry::{
-    AccountTelemetrySummary, AutocompactMode, BrtConfig, BrtInput, CompactionDecision,
-    ContextOccupancy, CostBasis, DEFAULT_BRT_REMAINING_TURNS, DeferReason, SessionTelemetrySummary,
-    SessionTurnPoint, TokenUsage, TurnRecord, TurnTiming, evaluate_compaction,
+    AccountTelemetrySummary, AutocompactMode, BrtConfig, BrtCurvePoint, BrtInput,
+    BrtPreviewSummary, BrtSimulation, BrtSimulationTurn, CompactionDecision, ContextOccupancy,
+    CostBasis, DEFAULT_BRT_REMAINING_TURNS, DeferReason, ModelProfileOverride,
+    ModelTelemetryProfile, SessionTelemetrySummary, SessionTurnPoint, TokenUsage, TurnRecord,
+    TurnTiming, default_model_profile, evaluate_compaction, model_profile_key,
 };
 pub use usage::{
     Metric, MetricPeriod, MetricReading, MetricRole, MetricScope, Money, PaidUsageOffer,
