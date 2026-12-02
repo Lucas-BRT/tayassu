@@ -184,7 +184,11 @@ impl Statusline {
         let code = if let Some(command) = &report.users_command {
             show(command, &input)?
         } else {
-            writeln!(out, "{}", own_line(&config, account, &report.windows))?;
+            writeln!(
+                out,
+                "{}",
+                own_line(&paths, &config, account, &report.windows)
+            )?;
             0
         };
         if config.effective_statusline().enabled_for(account.provider)
@@ -245,7 +249,18 @@ impl StatuslineJson {
             .and_then(|state| state.status_for(&account.id).map(|s| s.windows.clone()))
             .unwrap_or_default();
         let coat = account_coat_rgb(&config, &account.id, account.provider);
-        let model = StatusLineModel::build(&account.id, coat, &windows, settings, Utc::now());
+        let paths = XdgPaths::from_env().ok();
+        let telemetry = paths
+            .as_ref()
+            .and_then(|p| latest_session_telemetry(p, account, settings));
+        let model = StatusLineModel::build_with_telemetry(
+            &account.id,
+            coat,
+            &windows,
+            telemetry.as_ref(),
+            settings,
+            Utc::now(),
+        );
         serde_json::to_writer(&mut *out, &model.render_json_payload())?;
         writeln!(out)?;
         Ok(())
@@ -270,11 +285,42 @@ fn show(command: &str, input: &[u8]) -> Result<i32> {
     Ok(status.code().unwrap_or(1))
 }
 
+/// Reads the newest session's telemetry when `settings.show_telemetry` is enabled.
+pub(super) fn latest_session_telemetry(
+    paths: &XdgPaths,
+    account: &AccountConfig,
+    settings: toly_store::StatuslineSettings,
+) -> Option<toly_core::SessionTelemetrySummary> {
+    if !settings.show_telemetry {
+        return None;
+    }
+    let profile = AdapterRegistry
+        .adapter_for(account.provider)
+        .build_environment(account, &paths.profiles_dir);
+    toly_usage::collect_account_telemetry(account, &profile, 1)
+        .recent_sessions
+        .into_iter()
+        .next()
+}
+
 /// What is shown when the user has no status line of their own.
-fn own_line(config: &AppConfig, account: &AccountConfig, windows: &[QuotaWindow]) -> String {
+fn own_line(
+    paths: &XdgPaths,
+    config: &AppConfig,
+    account: &AccountConfig,
+    windows: &[QuotaWindow],
+) -> String {
     let settings = config.effective_statusline();
     let coat = account_coat_rgb(config, &account.id, account.provider);
-    let model = StatusLineModel::build(&account.id, coat, windows, settings, Utc::now());
+    let telemetry = latest_session_telemetry(paths, account, settings);
+    let model = StatusLineModel::build_with_telemetry(
+        &account.id,
+        coat,
+        windows,
+        telemetry.as_ref(),
+        settings,
+        Utc::now(),
+    );
     let mode = ColorMode::detect(|name| std::env::var_os(name));
     model.render_ansi(mode)
 }

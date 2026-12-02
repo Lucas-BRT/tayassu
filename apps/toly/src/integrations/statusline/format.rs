@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use std::fmt::Write as _;
 use toly_core::{
     AccountConfig, AccountId, MAX_REMAINING_PERCENT, ModelBucket, ProviderKind, QuotaWindow,
+    SessionTelemetrySummary,
 };
 use toly_mascot::{Coat, ColorMode, Pigment, Rgb};
 use toly_store::{
@@ -107,11 +108,26 @@ pub(crate) fn account_coat_rgb(
 
 impl StatusLineModel {
     /// Builds the full, compact, and vertical sidebar representations for `account`.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn build(
         account: &AccountId,
         coat: Rgb,
         windows: &[QuotaWindow],
+        settings: StatuslineSettings,
+        now: DateTime<Utc>,
+    ) -> Self {
+        Self::build_with_telemetry(account, coat, windows, None, settings, now)
+    }
+
+    /// Builds the full, compact, and vertical sidebar representations including optional
+    /// live session telemetry (cache hit ratio and context occupancy).
+    #[must_use]
+    pub(crate) fn build_with_telemetry(
+        account: &AccountId,
+        coat: Rgb,
+        windows: &[QuotaWindow],
+        telemetry: Option<&SessionTelemetrySummary>,
         settings: StatuslineSettings,
         now: DateTime<Utc>,
     ) -> Self {
@@ -151,10 +167,63 @@ impl StatusLineModel {
             ));
         }
 
+        if settings.show_telemetry
+            && let Some(session) = telemetry
+            && session.turns > 0
+            && let Some((label, tone)) = Self::format_telemetry_chip(session, settings.color, coat)
+        {
+            segments.push(StyledSegment::new("|", sep_tone));
+            segments.push(StyledSegment::new(label.clone(), tone));
+            sidebar_lines.push(vec![StyledSegment::new(label, tone)]);
+        }
+
         Self {
             segments,
             compact_segments,
             sidebar_lines,
+        }
+    }
+
+    /// Formats a compact telemetry chip (`hit 72% · ctx 45k`) for chat status lines.
+    #[allow(clippy::cast_precision_loss)]
+    fn format_telemetry_chip(
+        session: &SessionTelemetrySummary,
+        color_mode: StatuslineColor,
+        coat: Rgb,
+    ) -> Option<(String, SegmentTone)> {
+        let mut parts = Vec::new();
+        let mut severity = Severity::Healthy;
+        if let Some(hit) = session.usage.cache_hit_percent() {
+            parts.push(format!("hit {hit:.0}%"));
+            severity = if hit >= 60.0 {
+                Severity::Healthy
+            } else if hit >= 25.0 {
+                Severity::Low
+            } else {
+                Severity::Critical
+            };
+        }
+        if let Some(ctx) = session.latest_context {
+            let used = Self::compact_count(ctx.context_tokens);
+            match ctx.percent() {
+                Some(pct) => parts.push(format!("ctx {used} ({pct}%)")),
+                None => parts.push(format!("ctx {used}")),
+            }
+        }
+        if parts.is_empty() {
+            return None;
+        }
+        Some((parts.join(" · "), window_tone(color_mode, coat, severity)))
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    fn compact_count(value: u64) -> String {
+        if value >= 1_000_000 {
+            format!("{:.1}M", value as f64 / 1_000_000.0)
+        } else if value >= 1_000 {
+            format!("{:.0}k", value as f64 / 1_000.0)
+        } else {
+            value.to_string()
         }
     }
 

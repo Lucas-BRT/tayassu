@@ -254,6 +254,7 @@ pub struct StatuslineSettings {
     pub style: StatuslineStyle,
     pub color: StatuslineColor,
     pub show_reset: bool,
+    pub show_telemetry: bool,
     pub providers: StatuslineProviders,
 }
 
