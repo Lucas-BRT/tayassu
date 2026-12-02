@@ -4,7 +4,7 @@ use crate::tui::theme::Theme;
 use chrono::{Duration, Utc};
 use std::path::Path;
 use toly_core::{ProviderKind, ResumeMode};
-use toly_providers::ProviderSession;
+use toly_providers::{ProviderSession, SessionState};
 
 fn sample_report() -> SessionScanReport {
     let now = Utc::now();
@@ -18,7 +18,19 @@ fn sample_report() -> SessionScanReport {
                     title: Some("Fix MCP auth".to_owned()),
                     directory: Some(PathBuf::from("/repo/toly")),
                     updated_at: now - Duration::minutes(5),
-                    in_use: true,
+                    state: SessionState::Active,
+                },
+                account_active_pids: 1,
+            },
+            ListedSession {
+                account_id: "agy-work".parse().expect("id"),
+                provider: ProviderKind::Agy,
+                session: ProviderSession {
+                    id: "fadf08ab-de3a-4f14-bb6f-dd741dbc1d99".parse().expect("sid"),
+                    title: Some("Investigate locks".to_owned()),
+                    directory: None,
+                    updated_at: now - Duration::minutes(10),
+                    state: SessionState::LikelyActive,
                 },
                 account_active_pids: 1,
             },
@@ -30,7 +42,7 @@ fn sample_report() -> SessionScanReport {
                     title: Some("Refactor routing".to_owned()),
                     directory: Some(PathBuf::from("/repo/toly")),
                     updated_at: now - Duration::hours(2),
-                    in_use: false,
+                    state: SessionState::Saved,
                 },
                 account_active_pids: 0,
             },
@@ -63,6 +75,8 @@ fn renders_active_and_open_sessions_and_filters_with_slash() {
     let rendered = screen(&state);
     assert!(rendered.contains("codex codex-work ● active"));
     assert!(rendered.contains("Fix MCP auth"));
+    assert!(rendered.contains("agy agy-work ◐ recent"));
+    assert!(rendered.contains("Investigate locks"));
     assert!(rendered.contains("claude claude-main open"));
     assert!(rendered.contains("Refactor routing"));
 

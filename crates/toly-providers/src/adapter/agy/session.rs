@@ -1,13 +1,14 @@
 //! Reading saved Antigravity CLI (`agy`) sessions from `<state_root>/.gemini/antigravity-cli/brain`.
 
-use crate::provider::{ProviderSession, SessionQuery};
+use crate::process_scan::scan_profile_activity;
+use crate::provider::{ProviderSession, SessionQuery, SessionState};
 use crate::session_util::{clean_title, finalize_sessions, matches_directory, mtime_utc};
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
-use toly_core::SessionId;
+use toly_core::{ProviderKind, SessionId};
 
 /// Directory under `state_root` (`FakeHome`) containing `agy` conversation brains.
 const BRAIN_DIR: &str = ".gemini/antigravity-cli/brain";
@@ -36,7 +37,8 @@ pub(super) fn list_sessions(query: &SessionQuery<'_>) -> Vec<ProviderSession> {
         return Vec::new();
     };
 
-    let mut sessions = Vec::new();
+    let activity = scan_profile_activity(ProviderKind::Agy, query.profile, false);
+    let mut entries_with_end = Vec::new();
     for entry in entries.flatten() {
         let dir = entry.path();
         if !dir.is_dir() {
@@ -52,14 +54,50 @@ pub(super) fn list_sessions(query: &SessionQuery<'_>) -> Vec<ProviderSession> {
         if !transcript.is_file() {
             continue;
         }
-        if let Some(session) = read_brain_session(id, &transcript)
+        if let Some(mut session) = read_brain_session(id, &transcript)
             && matches_directory(session.directory.as_deref(), query.directory)
         {
-            sessions.push(session);
+            if activity.explicit_ids.contains(&session.id) {
+                session.state = SessionState::Active;
+            }
+            let ended = transcript_has_session_end(&transcript);
+            entries_with_end.push((session, ended));
         }
     }
 
-    finalize_sessions(sessions, query.limit)
+    entries_with_end.sort_by_key(|(session, _)| std::cmp::Reverse(session.updated_at));
+    let mut remaining_unmatched = activity.unmatched_interactive;
+    for (session, ended) in &mut entries_with_end {
+        if remaining_unmatched == 0 {
+            break;
+        }
+        if session.state == SessionState::Saved && !*ended {
+            session.state = SessionState::LikelyActive;
+            remaining_unmatched -= 1;
+        }
+    }
+
+    finalize_sessions(
+        entries_with_end.into_iter().map(|(s, _)| s).collect(),
+        query.limit,
+    )
+}
+
+fn transcript_has_session_end(path: &Path) -> bool {
+    const TAIL_BYTES: u64 = 2048;
+    let Ok(mut file) = fs::File::open(path) else {
+        return false;
+    };
+    let Ok(meta) = file.metadata() else {
+        return false;
+    };
+    let start = meta.len().saturating_sub(TAIL_BYTES);
+    if file.seek(SeekFrom::Start(start)).is_err() {
+        return false;
+    }
+    let mut buf = String::new();
+    let _ = file.read_to_string(&mut buf);
+    buf.contains("\"SESSION_END\"")
 }
 
 fn read_brain_session(id: SessionId, transcript: &Path) -> Option<ProviderSession> {
@@ -102,7 +140,7 @@ fn read_brain_session(id: SessionId, transcript: &Path) -> Option<ProviderSessio
         title,
         directory: None,
         updated_at,
-        in_use: false,
+        state: SessionState::Saved,
     })
 }
 

@@ -44,6 +44,31 @@ pub struct SessionQuery<'a> {
     pub caller: &'a dyn Caller,
 }
 
+/// Live activity state of a discovered provider session.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SessionState {
+    /// Confirmed open or locked by a live process or lock file.
+    Active,
+    /// Heuristic match: a live interactive process exists in this profile and
+    /// this session was recently active without a recorded end event.
+    LikelyActive,
+    /// Saved on disk with no active process detected.
+    #[default]
+    Saved,
+}
+
+impl SessionState {
+    /// Canonical lowercase label (`active`, `recent`, `open`).
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::LikelyActive => "recent",
+            Self::Saved => "open",
+        }
+    }
+}
+
 /// One resumable session discovered in an account profile.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderSession {
@@ -51,8 +76,8 @@ pub struct ProviderSession {
     pub title: Option<String>,
     pub directory: Option<PathBuf>,
     pub updated_at: DateTime<Utc>,
-    /// Whether the session appears to be locked/open in another process.
-    pub in_use: bool,
+    /// Whether this session is confirmed active, heuristically recent, or saved.
+    pub state: SessionState,
 }
 
 /// Optional capability for listing a provider's saved/open sessions.
