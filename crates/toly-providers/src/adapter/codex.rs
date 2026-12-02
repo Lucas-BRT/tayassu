@@ -65,6 +65,8 @@ const CODEX_ALLOWLIST_CONFIG_KEYS: &[&str] = &[
 
 /// Argument telling Codex to run without its daemon.
 const CODEX_NO_DAEMON_ARG: &str = "--no-daemon";
+/// Subcommand used by Codex to resume a prior conversation.
+const CODEX_RESUME_SUBCOMMAND: &str = "resume";
 
 const CODEX_SPEC: ProviderSpec = ProviderSpec {
     kind: ProviderKind::Codex,
@@ -123,6 +125,14 @@ impl Provider for CodexAdapter {
 }
 
 impl LaunchRules for CodexAdapter {
+    /// `--model` belongs after the `resume` subcommand when resuming a session.
+    fn model_option_index(&self, args: &[String]) -> usize {
+        usize::from(
+            args.first()
+                .is_some_and(|arg| arg == CODEX_RESUME_SUBCOMMAND),
+        )
+    }
+
     /// Republishes the link to a running Codex daemon, which the CLI needs unless told
     /// not to use one.
     fn before_launch(&self, profile: &ProfileEnvironment, args: &[String]) {

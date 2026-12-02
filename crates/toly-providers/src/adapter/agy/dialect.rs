@@ -4,6 +4,7 @@ use crate::translation::parse::Takes::{Nothing, One};
 use crate::translation::parse::{Grammar, Modes, Opt, Role, Words};
 use crate::translation::{ArgDialect, LaunchIntent, Loss, LossKind, Translation, owned};
 use LossKind::{Other, Restricts, Session, Unknown, Widens};
+use toly_core::ResumeMode;
 
 const AGY_MODES: Modes = Modes {
     ordinary: &[],
@@ -83,6 +84,14 @@ pub(super) static DIALECT: AgyDialect = AgyDialect;
 impl ArgDialect for AgyDialect {
     fn resumes(&self, args: &[String]) -> bool {
         AGY_GRAMMAR.resumes(args)
+    }
+
+    fn resume_args(&self, mode: &ResumeMode) -> Option<Vec<String>> {
+        match mode {
+            ResumeMode::Last => Some(owned(&["--continue"])),
+            ResumeMode::Id(id) => Some(owned(&["--resume", id.as_str()])),
+            ResumeMode::Picker => None,
+        }
     }
 
     fn parse(&self, args: &[String]) -> (LaunchIntent, Vec<Loss>) {
