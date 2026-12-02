@@ -14,7 +14,7 @@ use toly_core::{AccountConfig, AccountHealth, AccountId, AccountStatus, Provider
 use toly_mascot::{Coat, Posture};
 
 /// Most suggestions listed under the prompt.
-pub(in crate::tui::home) const MAX_SUGGESTIONS: usize = 4;
+pub(in crate::tui::home) const MAX_SUGGESTIONS: usize = 5;
 
 /// For how long after being connected an account rolls in.
 const JUST_CONNECTED: TimeDelta = TimeDelta::minutes(10);

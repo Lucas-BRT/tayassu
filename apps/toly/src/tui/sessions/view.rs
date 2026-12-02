@@ -128,6 +128,12 @@ impl SessionsFrame<'_> {
         let offset = self.state.cursor.saturating_sub(rows.saturating_sub(1));
         let now = Utc::now();
         let show_dir = self.state.filter.directory.is_none();
+        let account_width = visible
+            .iter()
+            .map(|item| item.account_id.as_str().chars().count())
+            .max()
+            .unwrap_or(10)
+            .clamp(10, 24);
 
         let lines: Vec<Line<'static>> = visible
             .iter()
@@ -135,7 +141,14 @@ impl SessionsFrame<'_> {
             .skip(offset)
             .take(rows)
             .map(|(idx, item)| {
-                self.row_line(item, idx == self.state.cursor, now, show_dir, area.width)
+                self.row_line(
+                    item,
+                    idx == self.state.cursor,
+                    now,
+                    show_dir,
+                    account_width,
+                    area.width,
+                )
             })
             .collect();
         frame.render_widget(Paragraph::new(lines), area);
@@ -147,13 +160,14 @@ impl SessionsFrame<'_> {
         selected: bool,
         now: DateTime<Utc>,
         show_dir: bool,
+        account_width: usize,
         width: u16,
     ) -> Line<'static> {
         let marker = if selected { "> " } else { "  " };
         let status = if item.is_active() {
-            "● active"
+            "● active "
         } else {
-            "  open  "
+            "open     "
         };
         let age = relative_age(now, item.session.updated_at);
         let mut title = item
@@ -165,19 +179,18 @@ impl SessionsFrame<'_> {
             title = format!("{title} ({})", short_path(dir));
         }
 
-        let prefix_len =
-            2 + 9 + item.account_id.as_str().len() + 2 + status.len() + 2 + age.len() + 2;
+        let prefix_len = 2 + 9 + account_width + 1 + 9 + 6;
         let max_title = usize::from(width).saturating_sub(prefix_len).max(12);
         let title_trimmed = truncate_chars(&title, max_title);
 
         Line::from(vec![
             Span::styled(marker, self.theme.selected()),
             Span::styled(
-                format!("{:<8} ", item.provider.as_str()),
+                format!("{:<9}", item.provider.as_str()),
                 self.theme.accent(),
             ),
             Span::styled(
-                format!("{} ", item.account_id),
+                format!("{:<account_width$} ", item.account_id),
                 if selected {
                     self.theme.selected()
                 } else {
@@ -185,14 +198,14 @@ impl SessionsFrame<'_> {
                 },
             ),
             Span::styled(
-                format!("{status} "),
+                status,
                 if item.is_active() {
                     self.theme.leaf()
                 } else {
                     self.theme.muted()
                 },
             ),
-            Span::styled(format!("{age:>6}  "), self.theme.muted()),
+            Span::styled(format!("{age:>4}  "), self.theme.muted()),
             Span::styled(
                 title_trimmed,
                 if selected {

@@ -14,9 +14,9 @@
 │        ╰────────────────────────────────────────────────────────────╯        │
 │        > Run claude on claude-work     5h 72% left, week 72% left            │
 │          Log in to codex-main          leaves toly                           │
+│          Browse sessions                                                     │
 │          Run another agent...                                                │
 │          Accounts                                                            │
-│                                                                              │
 │                                                                              │
 │ ~/Projects/demo, main, policy most-quota (project)                           │
 │──────────────────────────────────────────────────────────────────────────────│
