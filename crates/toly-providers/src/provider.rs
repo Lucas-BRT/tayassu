@@ -182,6 +182,15 @@ pub trait LaunchRules {
 
     /// Puts the profile in order right before the CLI starts with `args`.
     fn before_launch(&self, _profile: &ProfileEnvironment, _args: &[String]) {}
+
+    /// Optional CLI flags setting a native auto-compaction context window when adaptive BRT is active.
+    fn autocompact_window_args(
+        &self,
+        _existing_args: &[String],
+        _target_tokens: u64,
+    ) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 #[cfg(test)]

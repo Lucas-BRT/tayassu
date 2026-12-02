@@ -1,5 +1,7 @@
 //! Codex CLI.
 
+#[cfg(unix)]
+mod compact;
 mod dialect;
 mod session;
 
@@ -142,23 +144,40 @@ impl crate::provider::CompactionControl for CodexAdapter {
         &self,
         request: &crate::provider::CompactionRequest<'_>,
     ) -> Result<crate::provider::CompactionOutcome, crate::ProviderError> {
-        let control_sock = request
-            .profile
-            .state_root()
-            .join("app-server-control/app-server-control.sock");
-        if !control_sock.exists() {
-            return Ok(crate::provider::CompactionOutcome::NotSupported {
-                reason: "no active Codex app-server control socket",
-            });
+        #[cfg(target_os = "linux")]
+        crate::codex_daemon::restore_missing_link(&request.profile.profile_dir);
+        #[cfg(unix)]
+        {
+            let control_sock = request
+                .profile
+                .state_root()
+                .join("app-server-control/app-server-control.sock");
+            if control_sock.exists() {
+                match compact::compact_over_socket(
+                    &control_sock,
+                    request.session_id,
+                    request.caller,
+                ) {
+                    Ok(crate::provider::CompactionOutcome::Triggered) => {
+                        return Ok(crate::provider::CompactionOutcome::Triggered);
+                    }
+                    Ok(other) => {
+                        tracing::debug!(?other, "control socket declined compaction; trying stdio");
+                    }
+                    Err(err) => {
+                        tracing::debug!(%err, "control socket compaction failed; trying stdio");
+                    }
+                }
+            }
+            compact::compact_via_stdio(request)
         }
-        tracing::debug!(
-            session = %request.session_id,
-            socket = %control_sock.display(),
-            "Codex app-server socket present; awaiting thread/compact/start integration"
-        );
-        Ok(crate::provider::CompactionOutcome::NotSupported {
-            reason: "thread/compact/start RPC requires an attached app-server client",
-        })
+        #[cfg(not(unix))]
+        {
+            let _ = request;
+            Ok(crate::provider::CompactionOutcome::NotSupported {
+                reason: "Codex app-server compaction requires Unix IPC",
+            })
+        }
     }
 }
 
@@ -195,5 +214,100 @@ impl LaunchRules for CodexAdapter {
 impl ProviderAdapter for CodexAdapter {
     fn spec(&self) -> &'static ProviderSpec {
         &CODEX_SPEC
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::compact::compact_over_socket;
+    use crate::process::Caller;
+    use crate::provider::CompactionOutcome;
+    use serde_json::{Value, json};
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixListener;
+    use std::thread;
+    use toly_core::SessionId;
+
+    struct NoopCaller;
+    impl Caller for NoopCaller {
+        fn cancelled(&self) -> bool {
+            false
+        }
+
+        fn notice(&self, _message: &str) {}
+    }
+
+    #[test]
+    fn socket_compaction_performs_initialize_and_thread_compact_start() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sock_path = dir.path().join("control.sock");
+        let listener = UnixListener::bind(&sock_path).expect("bind");
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let mut line = String::new();
+
+            reader.read_line(&mut line).expect("init");
+            let init: Value = serde_json::from_str(&line).expect("json");
+            assert_eq!(init["method"], "initialize");
+            writeln!(stream, "{}", json!({"id": init["id"], "result": {}})).expect("write");
+            stream.flush().expect("flush");
+
+            line.clear();
+            reader.read_line(&mut line).expect("initialized");
+            let initialized: Value = serde_json::from_str(&line).expect("json");
+            assert_eq!(initialized["method"], "initialized");
+
+            line.clear();
+            reader.read_line(&mut line).expect("compact");
+            let req: Value = serde_json::from_str(&line).expect("json");
+            assert_eq!(req["method"], "thread/compact/start");
+            assert_eq!(req["params"]["threadId"], "ses-123");
+            writeln!(stream, "{}", json!({"id": req["id"], "result": {}})).expect("write");
+            writeln!(
+                stream,
+                "{}",
+                json!({"method": "contextCompacted", "params": {"threadId": "ses-123", "turnId": "t-1"}})
+            )
+            .expect("notify");
+            stream.flush().expect("flush");
+        });
+
+        let sid = SessionId::parse("ses-123").expect("id");
+        let outcome = compact_over_socket(&sock_path, &sid, &NoopCaller).expect("compact");
+        server.join().expect("server");
+        assert_eq!(outcome, CompactionOutcome::Triggered);
+    }
+
+    #[test]
+    fn socket_compaction_returns_not_supported_on_rpc_error() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sock_path = dir.path().join("control.sock");
+        let listener = UnixListener::bind(&sock_path).expect("bind");
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let mut line = String::new();
+            reader.read_line(&mut line).expect("init");
+            let init: Value = serde_json::from_str(&line).expect("json");
+            writeln!(stream, "{}", json!({"id": init["id"], "result": {}})).expect("write");
+            line.clear();
+            reader.read_line(&mut line).expect("initialized");
+            line.clear();
+            reader.read_line(&mut line).expect("compact");
+            let req: Value = serde_json::from_str(&line).expect("json");
+            writeln!(
+                stream,
+                "{}",
+                json!({"id": req["id"], "error": {"code": -32600, "message": "unsupported"}})
+            )
+            .expect("write");
+            stream.flush().expect("flush");
+        });
+
+        let sid = SessionId::parse("ses-123").expect("id");
+        let outcome = compact_over_socket(&sock_path, &sid, &NoopCaller).expect("compact");
+        server.join().expect("server");
+        assert!(matches!(outcome, CompactionOutcome::NotSupported { .. }));
     }
 }
