@@ -1,0 +1,450 @@
+//! Staged task management (`toly task`).
+
+use crate::app::{App, Execute};
+use anyhow::{Context, Result, bail};
+use chrono::Utc;
+use clap::{Args, Subcommand};
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use toly_core::{ApprovalGrant, TaskId, TaskState};
+use toly_store::{TaskEvent, TaskSpec, TaskStore};
+
+/// Manage staged agent tasks (`start`, `status`, `cancel`, `resume`, `rm`).
+#[derive(Debug, Args)]
+pub struct Task {
+    #[command(subcommand)]
+    action: TaskAction,
+}
+
+#[derive(Debug, Subcommand)]
+enum TaskAction {
+    /// Validate a task file and initialize (or preview with `--dry-run`) a staged task.
+    Start(Start),
+    /// Show the status of one task or list all persisted tasks.
+    Status(Status),
+    /// Cancel a non-terminal task.
+    Cancel(IdArg),
+    /// Resume a paused or approval-waiting task.
+    Resume(Resume),
+    /// Delete a persisted task directory and its artifacts.
+    Rm(IdArg),
+}
+
+#[derive(Debug, Args)]
+struct Start {
+    /// Path to the TOML task specification.
+    file: PathBuf,
+    /// Optional task identifier (defaults to a timestamped slug).
+    #[arg(long)]
+    id: Option<TaskId>,
+    /// Validate the task file, accounts, and worktree without creating task state.
+    #[arg(long)]
+    dry_run: bool,
+}
+
+#[derive(Debug, Args)]
+struct Status {
+    /// Optional task identifier; omit to list all tasks.
+    id: Option<TaskId>,
+}
+
+#[derive(Debug, Args)]
+struct IdArg {
+    /// Task identifier.
+    id: TaskId,
+}
+
+#[derive(Debug, Args)]
+struct Resume {
+    /// Task identifier.
+    id: TaskId,
+    /// Grant the pending approval request shown in `status`.
+    #[arg(long, conflicts_with = "deny")]
+    approve: bool,
+    /// Deny the pending approval request and pause the task.
+    #[arg(long, conflicts_with = "approve")]
+    deny: bool,
+}
+
+impl Execute for Task {
+    fn execute(self, app: &mut App, out: &mut dyn Write) -> Result<()> {
+        let store = task_store(app);
+        match self.action {
+            TaskAction::Start(cmd) => start_task(app, &store, cmd, out),
+            TaskAction::Status(cmd) => status_task(&store, cmd, out),
+            TaskAction::Cancel(cmd) => cancel_task(&store, &cmd.id, out),
+            TaskAction::Resume(cmd) => resume_task(&store, &cmd, out),
+            TaskAction::Rm(cmd) => remove_task(&store, &cmd.id, out),
+        }
+    }
+}
+
+fn task_store(app: &App) -> TaskStore {
+    let state_dir = app
+        .paths
+        .state_file
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    TaskStore::new(state_dir)
+}
+
+fn start_task(app: &App, store: &TaskStore, cmd: Start, out: &mut dyn Write) -> Result<()> {
+    let raw = fs::read_to_string(&cmd.file)
+        .with_context(|| format!("failed to read task file '{}'", cmd.file.display()))?;
+    let spec = TaskSpec::parse_str(&raw, &cmd.file)?;
+
+    for id in &spec.routing.accounts {
+        if app.config.find_account(id).is_none() {
+            bail!("task account '{id}' is not configured in toly");
+        }
+    }
+
+    let base_dir = cmd
+        .file
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let worktree_raw = if spec.worktree.is_absolute() {
+        spec.worktree.clone()
+    } else {
+        base_dir.join(&spec.worktree)
+    };
+    let canonical_worktree = fs::canonicalize(&worktree_raw).with_context(|| {
+        format!(
+            "failed to resolve task worktree '{}'",
+            worktree_raw.display()
+        )
+    })?;
+    ensure_git_worktree(&canonical_worktree)?;
+
+    let now = Utc::now();
+    let task_id = match cmd.id {
+        Some(id) => id,
+        None => format!("task-{}", now.format("%Y%m%d-%H%M%S")).parse()?,
+    };
+
+    if cmd.dry_run {
+        let accounts = spec
+            .routing
+            .accounts
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        writeln!(out, "task: {task_id} (dry-run)")?;
+        writeln!(out, "worktree: {}", canonical_worktree.display())?;
+        writeln!(out, "accounts: {accounts}")?;
+        writeln!(
+            out,
+            "permissions: {:?} (network={})",
+            spec.permissions.profile, spec.permissions.network
+        )?;
+        writeln!(
+            out,
+            "limits: stages={} attempts={} stage_timeout={}s total_timeout={}s",
+            spec.limits.max_stages,
+            spec.limits.max_attempts_per_stage,
+            spec.limits.stage_timeout_secs,
+            spec.limits.total_timeout_secs
+        )?;
+        writeln!(out, "checks: {}", spec.checks.len())?;
+        for check in &spec.checks {
+            writeln!(out, "  - {}: {}", check.name, check.command.join(" "))?;
+        }
+        return Ok(());
+    }
+
+    let _lock = store.acquire_worktree_lock(&canonical_worktree)?;
+    let record = store.create_task(&task_id, &raw, &spec, now)?;
+    writeln!(
+        out,
+        "{}: {} (stage {}/{})",
+        record.id, record.state, record.stage, record.max_stages
+    )?;
+    Ok(())
+}
+
+fn status_task(store: &TaskStore, cmd: Status, out: &mut dyn Write) -> Result<()> {
+    let Some(id) = cmd.id else {
+        let tasks = store.list_tasks()?;
+        if tasks.is_empty() {
+            writeln!(out, "No tasks")?;
+            return Ok(());
+        }
+        for task in tasks {
+            writeln!(
+                out,
+                "{:<24} {:<18} stage {}/{}",
+                task.id, task.state, task.stage, task.max_stages
+            )?;
+        }
+        return Ok(());
+    };
+
+    let record = store.load_state(&id)?;
+    let spec = store.load_spec(&id)?;
+    writeln!(out, "task: {}", record.id)?;
+    writeln!(out, "state: {}", record.state)?;
+    writeln!(
+        out,
+        "stage: {}/{} (attempt {}/{})",
+        record.stage, record.max_stages, record.attempt, record.max_attempts_per_stage
+    )?;
+    writeln!(out, "objective: {}", spec.objective)?;
+    if let Some(reason) = record.pause_reason {
+        writeln!(out, "pause_reason: {reason:?}")?;
+    }
+    if let Some(pending) = &record.pending_approval {
+        writeln!(
+            out,
+            "pending_approval: kind={} target={}",
+            pending.kind, pending.target
+        )?;
+    }
+    if let Some(next_action) = &record.last_next_action {
+        writeln!(out, "next_action: {next_action}")?;
+    }
+    Ok(())
+}
+
+fn cancel_task(store: &TaskStore, id: &TaskId, out: &mut dyn Write) -> Result<()> {
+    let mut record = store.load_state(id)?;
+    let now = Utc::now();
+    record.cancel(now)?;
+    store.save_state(&record)?;
+    store.append_event(
+        id,
+        &TaskEvent {
+            timestamp: now,
+            state: record.state,
+            stage: record.stage,
+            attempt: record.attempt,
+            event: "cancelled".to_owned(),
+            detail: None,
+        },
+    )?;
+    writeln!(out, "{}: {}", record.id, record.state)?;
+    Ok(())
+}
+
+fn resume_task(store: &TaskStore, cmd: &Resume, out: &mut dyn Write) -> Result<()> {
+    let mut record = store.load_state(&cmd.id)?;
+    let now = Utc::now();
+    let event_name = match record.state {
+        TaskState::AwaitingApproval => {
+            if cmd.approve {
+                let Some(pending) = record.pending_approval.clone() else {
+                    bail!("task '{}' has no pending approval request", record.id);
+                };
+                record.grant_approval(
+                    ApprovalGrant {
+                        request: pending,
+                        granted_at: now,
+                        consumed: false,
+                    },
+                    now,
+                )?;
+                "approval_granted"
+            } else if cmd.deny {
+                record.deny_approval(now)?;
+                "approval_denied"
+            } else {
+                bail!(
+                    "task '{}' is awaiting approval; pass --approve or --deny",
+                    record.id
+                );
+            }
+        }
+        TaskState::Paused => {
+            record.resume_from_pause(now)?;
+            "resumed"
+        }
+        other => bail!("task '{}' cannot be resumed from state {other}", record.id),
+    };
+    store.save_state(&record)?;
+    store.append_event(
+        &record.id,
+        &TaskEvent {
+            timestamp: now,
+            state: record.state,
+            stage: record.stage,
+            attempt: record.attempt,
+            event: event_name.to_owned(),
+            detail: None,
+        },
+    )?;
+    writeln!(
+        out,
+        "{}: {} (stage {}/{})",
+        record.id, record.state, record.stage, record.max_stages
+    )?;
+    Ok(())
+}
+
+fn remove_task(store: &TaskStore, id: &TaskId, out: &mut dyn Write) -> Result<()> {
+    store.delete_task(id)?;
+    writeln!(out, "removed task {id}")?;
+    Ok(())
+}
+
+fn ensure_git_worktree(dir: &Path) -> Result<()> {
+    let output = Command::new("git")
+        .args(["rev-parse", "--is-inside-work-tree"])
+        .current_dir(dir)
+        .output()
+        .with_context(|| format!("failed to verify git worktree at '{}'", dir.display()))?;
+    if !output.status.success() || String::from_utf8_lossy(&output.stdout).trim() != "true" {
+        bail!("'{}' is not inside a git worktree", dir.display());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::App;
+    use tempfile::TempDir;
+    use toly_core::{AccountConfig, ProviderKind, StageResult, StageStatus, WorktreeSnapshot};
+    use toly_store::{AppConfig, RuntimeState, XdgPaths};
+
+    fn test_app(root: &Path) -> App {
+        let mut config = AppConfig::default();
+        config.accounts.push(AccountConfig::new(
+            "claude-work".parse().expect("id"),
+            ProviderKind::Claude,
+            "Claude Work".parse().expect("label"),
+        ));
+        let paths = XdgPaths {
+            home_dir: root.to_path_buf(),
+            config_file: root.join("config.toml"),
+            state_file: root.join("state/state.json"),
+            telemetry_file: root.join("state/telemetry.json"),
+            profiles_dir: root.join("profiles"),
+        };
+        App {
+            config,
+            state: RuntimeState::default(),
+            paths,
+        }
+    }
+
+    fn init_git_repo(dir: &Path) {
+        let status = Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(dir)
+            .status()
+            .expect("git init");
+        assert!(status.success());
+    }
+
+    fn run_task(app: &mut App, action: TaskAction) -> String {
+        let mut out = Vec::new();
+        Task { action }.execute(app, &mut out).expect("execute");
+        String::from_utf8(out).expect("utf8")
+    }
+
+    #[test]
+    fn task_commands_cover_dry_run_create_status_resume_cancel_and_rm() {
+        let dir = TempDir::new().expect("tempdir");
+        let worktree = dir.path().join("repo");
+        fs::create_dir_all(&worktree).expect("mkdir");
+        init_git_repo(&worktree);
+
+        let task_file = dir.path().join("task.toml");
+        fs::write(
+            &task_file,
+            format!(
+                r#"
+version = 1
+objective = "Add --json"
+done_when = "Tests pass"
+worktree = "{}"
+
+[routing]
+accounts = ["claude-work"]
+"#,
+                worktree.display()
+            ),
+        )
+        .expect("write task");
+
+        let mut app = test_app(dir.path());
+        let id: TaskId = "demo-task".parse().expect("id");
+
+        let dry_text = run_task(
+            &mut app,
+            TaskAction::Start(Start {
+                file: task_file.clone(),
+                id: Some(id.clone()),
+                dry_run: true,
+            }),
+        );
+        assert!(dry_text.contains("task: demo-task (dry-run)"));
+        assert!(!task_store(&app).task_dir(&id).exists());
+
+        let started = run_task(
+            &mut app,
+            TaskAction::Start(Start {
+                file: task_file,
+                id: Some(id.clone()),
+                dry_run: false,
+            }),
+        );
+        assert!(started.contains("demo-task: ready"));
+
+        // Drive state to AwaitingApproval, then test `resume --approve`.
+        let store = task_store(&app);
+        let mut record = store.load_state(&id).expect("load");
+        let now = Utc::now();
+        record
+            .start_attempt(WorktreeSnapshot::default(), now)
+            .expect("start attempt");
+        record
+            .complete_stage_reply(
+                StageResult {
+                    schema_version: toly_core::STAGE_RESULT_SCHEMA_VERSION,
+                    status: StageStatus::NeedsUser,
+                    summary: "Need approval".to_owned(),
+                    next_action: "push".to_owned(),
+                    approval_request: Some(toly_core::ApprovalRequest {
+                        kind: "push".to_owned(),
+                        target: "origin".to_owned(),
+                        parameters: std::collections::BTreeMap::new(),
+                    }),
+                    handoff: toly_core::Handoff::default(),
+                },
+                WorktreeSnapshot::default(),
+                now,
+            )
+            .expect("needs user");
+        store.save_state(&record).expect("save");
+
+        let status = run_task(
+            &mut app,
+            TaskAction::Status(Status {
+                id: Some(id.clone()),
+            }),
+        );
+        assert!(status.contains("pending_approval: kind=push target=origin"));
+
+        let resumed = run_task(
+            &mut app,
+            TaskAction::Resume(Resume {
+                id: id.clone(),
+                approve: true,
+                deny: false,
+            }),
+        );
+        assert!(resumed.contains("demo-task: ready (stage 2/6)"));
+
+        let cancelled = run_task(&mut app, TaskAction::Cancel(IdArg { id: id.clone() }));
+        assert!(cancelled.contains("demo-task: cancelled"));
+
+        let removed = run_task(&mut app, TaskAction::Rm(IdArg { id: id.clone() }));
+        assert!(removed.contains("removed task demo-task"));
+        assert!(!store.task_dir(&id).exists());
+    }
+}

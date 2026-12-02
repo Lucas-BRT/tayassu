@@ -45,4 +45,15 @@ pub enum StoreError {
     /// JSON state serialization failed.
     #[error("failed to serialize state: {0}")]
     StateSerialize(#[from] serde_json::Error),
+
+    /// Task specification failed validation.
+    #[error("invalid task specification: {0}")]
+    InvalidTaskSpec(String),
+
+    /// Another task controller already holds the exclusive lock for this worktree.
+    #[error("worktree is locked by another running task: {path}")]
+    WorktreeBusy {
+        /// Canonical worktree path that is currently locked.
+        path: PathBuf,
+    },
 }
