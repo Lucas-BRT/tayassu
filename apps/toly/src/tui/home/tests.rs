@@ -202,6 +202,10 @@ fn enter_runs_the_recommended_agent_when_an_account_is_ready() {
         ]
     );
     assert_eq!(model.suggestions[0].detail, "5h 72% left, week 72% left");
+    assert_eq!(
+        model.suggestions[1].action,
+        Action::Sessions(Some("claude-work".parse().expect("id")))
+    );
     assert_eq!(model.suggestions[3].detail, "checked 12m ago");
     assert_eq!(
         press(&mut HomeState::default(), &model, KeyCode::Enter),
