@@ -25,8 +25,11 @@ pub const SIGINT_EXIT_CODE: i32 = 130;
 /// Maximum trailing stderr bytes buffered in memory during `toly run` for passive rate-limit detection.
 const MAX_CAPTURED_STDERR_BYTES: usize = 64 * 1024;
 
-/// Chunk size in bytes used when forwarding child stderr to the user's terminal.
-const STDERR_READ_CHUNK_BYTES: usize = 4096;
+/// Maximum trailing stdout bytes buffered in memory for headless staged runs (`spawn_capturing_output`).
+const MAX_CAPTURED_STDOUT_BYTES: usize = 256 * 1024;
+
+/// Chunk size in bytes used when forwarding or draining child stdio pipes.
+const STREAM_READ_CHUNK_BYTES: usize = 4096;
 
 /// Timeout when asking a host program for a token before starting a provider CLI.
 const HOST_TOKEN_QUERY_TIMEOUT: Duration = Duration::from_secs(2);
@@ -78,6 +81,8 @@ impl From<ExitStatus> for AgentExit {
 
 pub struct RunOutcome {
     pub status: ExitStatus,
+    #[allow(dead_code)] // Consumed by upcoming `toly task` stage runner (#55).
+    pub captured_stdout: String,
     pub captured_stderr: String,
 }
 
@@ -267,11 +272,39 @@ pub fn spawn_capturing_stderr(
     paths: &XdgPaths,
     args: &[String],
 ) -> Result<RunOutcome> {
+    spawn_with_pipes(account, executable, profile, paths, args, false)
+}
+
+/// Spawns the agent CLI with inherited stdin and captured stdout + stderr (retaining rolling
+/// tails of [`MAX_CAPTURED_STDOUT_BYTES`] and [`MAX_CAPTURED_STDERR_BYTES`]) for headless stages.
+#[allow(dead_code)] // Consumed by upcoming `toly task` stage runner (#55).
+pub fn spawn_capturing_output(
+    account: &AccountConfig,
+    executable: &Path,
+    profile: &ProfileEnvironment,
+    paths: &XdgPaths,
+    args: &[String],
+) -> Result<RunOutcome> {
+    spawn_with_pipes(account, executable, profile, paths, args, true)
+}
+
+fn spawn_with_pipes(
+    account: &AccountConfig,
+    executable: &Path,
+    profile: &ProfileEnvironment,
+    paths: &XdgPaths,
+    args: &[String],
+    capture_stdout: bool,
+) -> Result<RunOutcome> {
     let mode = StderrMode::for_run(account.provider, args);
     let mut cmd = ProcessCommand::new(executable);
     cmd.args(args)
         .stdin(Stdio::inherit())
-        .stdout(Stdio::inherit())
+        .stdout(if capture_stdout {
+            Stdio::piped()
+        } else {
+            Stdio::inherit()
+        })
         .stderr(Stdio::piped());
     apply_runtime_spawn_env(&mut cmd, account, profile, paths);
 
@@ -283,42 +316,35 @@ pub fn spawn_capturing_stderr(
         )
     })?;
     let mut stderr = io::stderr();
-    collect_stderr_until_exit(child, executable, mode, &mut stderr)
+    collect_output_until_exit(child, executable, mode, &mut stderr)
 }
 
-/// Waits for `child`, capturing the rolling tail of its stderr and either streaming it live or
-/// replaying it to `sink` after exit when the child fails.
-fn collect_stderr_until_exit<W: Write + Send>(
+/// Waits for `child`, capturing rolling tails of piped stdout (when piped) and stderr, and either
+/// streaming stderr live or replaying it to `sink` after exit when the child fails.
+fn collect_output_until_exit<W: Write + Send>(
     mut child: Child,
     executable: &Path,
     mode: StderrMode,
     sink: &mut W,
 ) -> Result<RunOutcome> {
-    let mut stderr_pipe = child.stderr.take().context("child stderr unavailable")?;
-    let (status, captured_stderr) = thread::scope(|scope| {
-        let mut live_sink = matches!(mode, StderrMode::LiveTee).then_some(&mut *sink);
-        let reader_handle = scope.spawn(move || -> String {
-            let mut ring = VecDeque::with_capacity(MAX_CAPTURED_STDERR_BYTES.min(16 * 1024));
-            let mut buf = [0u8; STDERR_READ_CHUNK_BYTES];
-            while let Ok(read_bytes) = stderr_pipe.read(&mut buf) {
-                if read_bytes == 0 {
-                    break;
-                }
-                let chunk = &buf[..read_bytes];
-                if let Some(out) = live_sink.as_deref_mut() {
-                    let _ = out.write_all(chunk);
-                    let _ = out.flush();
-                }
-                append_rolling_tail(&mut ring, chunk, MAX_CAPTURED_STDERR_BYTES);
-            }
-            decode_rolling_utf8(ring)
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take().context("child stderr unavailable")?;
+    let (status, captured_stdout, captured_stderr) = thread::scope(|scope| {
+        let live_sink = matches!(mode, StderrMode::LiveTee).then_some(&mut *sink);
+        let stderr_handle =
+            scope.spawn(move || drain_stream(stderr_pipe, live_sink, MAX_CAPTURED_STDERR_BYTES));
+        let stdout_handle = stdout_pipe.map(|pipe| {
+            scope.spawn(move || drain_stream::<_, io::Sink>(pipe, None, MAX_CAPTURED_STDOUT_BYTES))
         });
 
         let status = child
             .wait()
             .with_context(|| format!("failed waiting on '{}'", executable.display()));
-        let captured_stderr = reader_handle.join().unwrap_or_default();
-        (status, captured_stderr)
+        let captured_stderr = stderr_handle.join().unwrap_or_default();
+        let captured_stdout = stdout_handle
+            .map(|handle| handle.join().unwrap_or_default())
+            .unwrap_or_default();
+        (status, captured_stdout, captured_stderr)
     });
     let status = status?;
 
@@ -332,8 +358,30 @@ fn collect_stderr_until_exit<W: Write + Send>(
 
     Ok(RunOutcome {
         status,
+        captured_stdout,
         captured_stderr,
     })
+}
+
+fn drain_stream<R: Read, W: Write>(
+    mut pipe: R,
+    mut live_sink: Option<&mut W>,
+    cap: usize,
+) -> String {
+    let mut ring = VecDeque::with_capacity(cap.min(16 * 1024));
+    let mut buf = [0u8; STREAM_READ_CHUNK_BYTES];
+    while let Ok(read_bytes) = pipe.read(&mut buf) {
+        if read_bytes == 0 {
+            break;
+        }
+        let chunk = &buf[..read_bytes];
+        if let Some(out) = live_sink.as_deref_mut() {
+            let _ = out.write_all(chunk);
+            let _ = out.flush();
+        }
+        append_rolling_tail(&mut ring, chunk, cap);
+    }
+    decode_rolling_utf8(ring)
 }
 
 fn append_rolling_tail(ring: &mut VecDeque<u8>, chunk: &[u8], cap: usize) {
@@ -398,10 +446,14 @@ mod tests {
 
     #[cfg(unix)]
     fn spawn_sh(script: &str) -> Child {
+        spawn_sh_with_stdout(script, Stdio::null())
+    }
+
+    fn spawn_sh_with_stdout(script: &str, stdout: Stdio) -> Child {
         ProcessCommand::new("sh")
             .args(["-c", script])
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(stdout)
             .stderr(Stdio::piped())
             .spawn()
             .expect("spawn sh")
@@ -412,7 +464,7 @@ mod tests {
     fn buffered_mode_suppresses_stderr_on_zero_exit_while_capturing_tail() {
         let child = spawn_sh("printf '{\"stage\":\"pid_publish\"}\\n' >&2; exit 0");
         let mut sink = Vec::new();
-        let outcome = collect_stderr_until_exit(
+        let outcome = collect_output_until_exit(
             child,
             Path::new("sh"),
             StderrMode::BufferedOnFailure,
@@ -422,6 +474,7 @@ mod tests {
 
         assert!(outcome.status.success());
         assert!(sink.is_empty(), "expected no stderr output, got {sink:?}");
+        assert_eq!(outcome.captured_stdout, "");
         assert_eq!(outcome.captured_stderr, "{\"stage\":\"pid_publish\"}\n");
     }
 
@@ -433,7 +486,7 @@ mod tests {
             "printf 'startup-json\\nError 429: limit' >&2; exit {FAILURE_CODE}"
         ));
         let mut sink = Vec::new();
-        let outcome = collect_stderr_until_exit(
+        let outcome = collect_output_until_exit(
             child,
             Path::new("sh"),
             StderrMode::BufferedOnFailure,
@@ -455,11 +508,32 @@ mod tests {
         let child = spawn_sh("printf 'live diagnostic\\n' >&2; exit 0");
         let mut sink = Vec::new();
         let outcome =
-            collect_stderr_until_exit(child, Path::new("sh"), StderrMode::LiveTee, &mut sink)
+            collect_output_until_exit(child, Path::new("sh"), StderrMode::LiveTee, &mut sink)
                 .expect("collect");
 
         assert!(outcome.status.success());
         assert_eq!(String::from_utf8_lossy(&sink), "live diagnostic\n");
         assert_eq!(outcome.captured_stderr, "live diagnostic\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn piped_stdout_captures_bounded_output_alongside_stderr() {
+        let child = spawn_sh_with_stdout(
+            "printf 'hello stdout\\n'; printf 'hello stderr\\n' >&2; exit 0",
+            Stdio::piped(),
+        );
+        let mut sink = Vec::new();
+        let outcome = collect_output_until_exit(
+            child,
+            Path::new("sh"),
+            StderrMode::BufferedOnFailure,
+            &mut sink,
+        )
+        .expect("collect");
+
+        assert!(outcome.status.success());
+        assert_eq!(outcome.captured_stdout, "hello stdout\n");
+        assert_eq!(outcome.captured_stderr, "hello stderr\n");
     }
 }
