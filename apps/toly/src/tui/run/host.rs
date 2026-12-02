@@ -4,6 +4,7 @@ use crate::doctor::CheckItem;
 use crate::ops::account::NewAccount;
 use crate::ops::import::{ImportCandidate, Imported};
 use crate::ops::release::ReleaseCheck;
+use crate::ops::sessions::{SessionFilter, SessionScanReport};
 use crate::ops::uninstall::UninstallPlan;
 use crate::run::agents::AgentRoute;
 use crate::run::decision::RunPlan;
@@ -167,10 +168,19 @@ pub(crate) trait Host {
 
     /// A probe of one account, or of all of them.
     fn probe_job(&self, only: Option<&AccountId>) -> ProbeJob;
+
+    /// Working directory of the dashboard session.
+    fn cwd(&self) -> &Path;
+
+    /// Background scan of resumable sessions matching `filter`.
+    fn sessions_job(&self, state: &RuntimeState, filter: &SessionFilter) -> SessionsJob;
 }
 
 /// A search for the newest release.
 pub(crate) type ReleaseCheckJob = Box<dyn FnOnce() -> Result<ReleaseCheck> + Send>;
+
+/// Background scan of resumable sessions.
+pub(crate) type SessionsJob = Box<dyn FnOnce() -> SessionScanReport + Send>;
 
 /// What the interface shows around its screens. Only a change of routing settings
 /// alters it while it is open.

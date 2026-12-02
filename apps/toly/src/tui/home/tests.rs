@@ -506,6 +506,8 @@ fn on_another_account_the_lines_and_the_options_are_about_it() {
         lines,
         [
             "Run codex on codex-main",
+            "Continue last session",
+            "Browse sessions",
             "Account details",
             "Run options",
             "Probe quotas",
@@ -583,7 +585,7 @@ fn the_palette_completes_runs_and_names_the_command_for_what_is_missing() {
     let model = two_accounts().model();
     let mut home = HomeState::default();
     type_text(&mut home, &model, "/");
-    assert_eq!(model.search("/").len(), 14);
+    assert_eq!(model.search("/").len(), 16);
     assert_snapshot("home-palette", &screen(&home, &model));
 
     type_text(&mut home, &model, "setu");

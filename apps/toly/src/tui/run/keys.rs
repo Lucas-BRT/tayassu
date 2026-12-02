@@ -3,7 +3,9 @@
 #[cfg(test)]
 mod tests;
 
+use crate::ops::sessions::{DEFAULT_SESSION_LIMIT, SessionFilter};
 use crate::run::agents::AgentTarget;
+use crate::run::routing::RunRequest;
 use crate::tui::accounts::AccountsEffect;
 use crate::tui::doctor::DoctorEffect;
 use crate::tui::home::{HomeEffect, OptionsStart};
@@ -15,12 +17,12 @@ use crate::tui::options::{DryRunState, OptionsEffect, OptionsState};
 use crate::tui::routing::RoutingEffect;
 use crate::tui::run::Interface;
 use crate::tui::run::screen::{Ended, Manage, Preview, Screen, Shown, Step, launch_of, run_on};
+use crate::tui::sessions::SessionsEffect;
 use crate::tui::settings::SettingsEffect;
 use crate::tui::welcome::WelcomeEffect;
 use crossterm::event::{KeyCode, KeyModifiers};
 use std::time::Duration;
-use toly_core::AccountConfig;
-use toly_core::StatusLookup;
+use toly_core::{AccountConfig, ResumeMode, StatusLookup};
 
 impl Interface {
     fn open_options(&mut self, start: OptionsStart, shown: Shown<'_>) {
@@ -231,6 +233,32 @@ impl Interface {
             }
             HomeEffect::Run(target) => launch_of(&target),
             HomeEffect::RunOn(id) => run_on(id, shown.data.accounts),
+            HomeEffect::Sessions(account) => {
+                let provider = account
+                    .as_ref()
+                    .and_then(|id| shown.data.accounts.iter().find(|a| &a.id == id))
+                    .map(|a| a.provider);
+                let filter = SessionFilter {
+                    provider,
+                    account,
+                    directory: Some(self.cwd.clone()),
+                    limit_per_account: DEFAULT_SESSION_LIMIT,
+                };
+                self.sessions.open_with(self.cwd.clone(), filter, vec![]);
+                self.screen = Screen::Sessions;
+                Step::LoadSessions
+            }
+            HomeEffect::ResumeLast(id) => {
+                let mut request = RunRequest::on_account(id.clone());
+                request.resume = Some(ResumeMode::Last);
+                let asked = shown
+                    .data
+                    .accounts
+                    .iter()
+                    .find(|a| a.id == id)
+                    .map_or_else(|| id.to_string(), |a| format!("{} ({id})", a.provider));
+                Step::Launch(Box::new((asked, request)))
+            }
             HomeEffect::Options(start) => {
                 self.open_options(start, shown);
                 Step::Stay
@@ -341,6 +369,13 @@ impl Interface {
                 let effect = self.maintenance.handle_key(code, modifiers);
                 self.on_maintenance_effect(effect)
             }
+            Screen::Sessions => match self.sessions.handle_key(code, modifiers) {
+                SessionsEffect::None => Step::Stay,
+                SessionsEffect::Back => self.go_home(),
+                SessionsEffect::Quit => Step::Quit,
+                SessionsEffect::Reload => Step::LoadSessions,
+                SessionsEffect::Launch(launch) => Step::Launch(launch),
+            },
             Screen::Welcome => Self::on_welcome_effect(self.welcome.handle_key(code, modifiers)),
             Screen::Summary => self.on_summary_key(code, modifiers),
         }

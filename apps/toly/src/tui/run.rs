@@ -14,9 +14,10 @@ mod sessions;
 mod tests;
 
 pub(crate) use appearance::UiOptions;
-pub(crate) use host::{Host, ReleaseCheckJob, Surroundings};
+pub(crate) use host::{Host, ReleaseCheckJob, SessionsJob, Surroundings};
 
 use crate::ops::release::ReleaseCheck;
+use crate::ops::sessions::{SessionFilter, SessionScanReport};
 use crate::tui::accounts::{AccountsData, AccountsState};
 use crate::tui::doctor::DoctorState;
 use crate::tui::home::{HomeData, HomeModel, HomeState};
@@ -26,6 +27,7 @@ use crate::tui::options::{DryRunState, OptionsState};
 use crate::tui::routing::RoutingState;
 use crate::tui::run::feed::Feed;
 use crate::tui::run::screen::{Ended, Preview, Screen, Shown, Step, is_quit, key_of};
+use crate::tui::sessions::SessionsState;
 use crate::tui::settings::SettingsState;
 use crate::tui::terminal::TerminalGuard;
 use crate::tui::theme::Theme;
@@ -52,6 +54,9 @@ struct Interface {
     settings: SettingsState,
     doctor: DoctorState,
     maintenance: MaintenanceState,
+    sessions: SessionsState,
+    sessions_job: Option<Receiver<SessionScanReport>>,
+    cwd: std::path::PathBuf,
     welcome: WelcomeState,
     /// The release search that has not ended.
     searching: Option<Receiver<Result<ReleaseCheck, String>>>,
@@ -69,7 +74,7 @@ struct Interface {
 }
 
 impl Interface {
-    fn new(options: UiOptions) -> Self {
+    fn new(options: UiOptions, cwd: std::path::PathBuf) -> Self {
         Self {
             screen: if options.first_run {
                 Screen::Welcome
@@ -86,6 +91,9 @@ impl Interface {
             restyled: None,
             doctor: DoctorState::default(),
             maintenance: MaintenanceState::default(),
+            sessions: SessionsState::default(),
+            sessions_job: None,
+            cwd,
             searching: None,
             redescribe: false,
             options: None,
@@ -94,22 +102,64 @@ impl Interface {
             ended: None,
         }
     }
+    fn start_sessions_job(&mut self, host: &impl Host, state: &RuntimeState) {
+        let job = host.sessions_job(state, self.sessions.filter());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(job());
+        });
+        self.sessions_job = Some(rx);
+    }
+
+    fn receive_sessions(&mut self) {
+        let Some(rx) = &self.sessions_job else {
+            return;
+        };
+        if let Ok(report) = rx.try_recv() {
+            self.sessions.set_report(report);
+            self.sessions_job = None;
+        }
+    }
 }
 
-/// Runs the interactive interface until the user quits. Agents and logins take the
-/// terminal for as long as they run.
+fn init_interface(
+    host: &impl Host,
+    runtime_state: &RuntimeState,
+    options: UiOptions,
+    initial_sessions: Option<InitialSessions>,
+) -> Interface {
+    let cwd = host.cwd().to_path_buf();
+    let mut interface = Interface::new(options, cwd.clone());
+    if let Some(initial) = initial_sessions {
+        interface.screen = Screen::Sessions;
+        interface
+            .sessions
+            .open_with(cwd, initial.filter, initial.extra_args);
+        interface.start_sessions_job(host, runtime_state);
+    }
+    interface
+}
+
+/// Initial filter and trailing args when opening directly on the sessions browser.
+pub(crate) struct InitialSessions {
+    pub(crate) filter: SessionFilter,
+    pub(crate) extra_args: Vec<String>,
+}
+
+/// Runs the interactive interface, optionally starting on the sessions browser.
 ///
 /// # Errors
 ///
 /// Returns an error if terminal initialization, drawing, or event polling fails.
-pub(crate) fn run(
+pub(crate) fn run_with_sessions(
     host: &mut impl Host,
     surroundings: &Surroundings<'_>,
     runtime_state: &mut RuntimeState,
     options: UiOptions,
+    initial_sessions: Option<InitialSessions>,
 ) -> Result<()> {
     let mut guard = TerminalGuard::enter(options.mouse)?;
-    let mut interface = Interface::new(options);
+    let mut interface = init_interface(host, runtime_state, options, initial_sessions);
     let opened = Instant::now();
     let mut feed = Feed::new(surroundings.state_file, options.refresh);
     let mut surroundings = surroundings.clone();
@@ -119,6 +169,7 @@ pub(crate) fn run(
             break;
         }
         interface.receive_release();
+        interface.receive_sessions();
         interface.restyle(&mut guard, &mut feed)?;
         interface.describe(host, &mut surroundings);
         feed.sync(runtime_state, &mut interface.status);
@@ -179,6 +230,7 @@ pub(crate) fn run(
         match interface.on_key(code, modifiers, shown, opened.elapsed()) {
             Step::Stay => {}
             Step::Quit => break,
+            Step::LoadSessions => interface.start_sessions_job(host, runtime_state),
             Step::Update(tag) => {
                 if interface.update(&mut guard, host, &tag)? {
                     break;

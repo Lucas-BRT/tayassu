@@ -98,6 +98,12 @@ impl<'a> HomeData<'a> {
         };
         vec![
             first,
+            Entry::new(
+                "Continue last session",
+                "this account in current folder",
+                Action::ResumeLast(id.clone()),
+            ),
+            Entry::new("Browse sessions", "", Action::Sessions(Some(id.clone()))),
             Entry::new("Account details", "", Action::Accounts(Some(id.clone()))),
             Entry::new("Run options", "", Action::Options(id)),
             self.probe_entry(readings),

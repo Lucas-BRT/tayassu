@@ -20,6 +20,16 @@ impl HomeModel {
                 Action::Search("run ".to_owned()),
             ),
             (
+                "/sessions",
+                "List and resume saved or active sessions",
+                Action::Sessions(None),
+            ),
+            (
+                "/resume",
+                "Resume a saved or active session",
+                Action::Sessions(None),
+            ),
+            (
                 "/accounts",
                 "Quotas, cooldowns and sessions",
                 Action::Accounts(None),

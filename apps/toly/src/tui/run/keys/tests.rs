@@ -84,7 +84,10 @@ impl World {
 }
 
 fn on(screen: Screen) -> Interface {
-    let mut interface = Interface::new(UiOptions::resolve(&AppConfig::default(), |_| None));
+    let mut interface = Interface::new(
+        UiOptions::resolve(&AppConfig::default(), |_| None),
+        std::path::PathBuf::from("."),
+    );
     interface.screen = screen;
     interface
 }

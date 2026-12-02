@@ -291,6 +291,7 @@ impl OptionsState {
             dry_run: false,
             require_quota: self.require_quota && applies(Field::RequireQuota),
             failover: self.failover && applies(Field::Failover),
+            resume: None,
             args,
         })
     }

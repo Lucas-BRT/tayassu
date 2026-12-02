@@ -111,6 +111,7 @@ impl Interface {
             | Screen::Settings
             | Screen::Doctor
             | Screen::Maintenance
+            | Screen::Sessions
             | Screen::Welcome => {
                 self.home.set_notice(notice);
             }

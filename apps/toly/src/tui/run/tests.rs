@@ -16,6 +16,7 @@ use crate::tui::run::screen::import_notice;
 use crate::tui::settings::{PreferenceChange, Preferences};
 use anyhow::Result;
 use chrono::Utc;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use toly_core::ProbeFailure;
 use toly_core::{AccountConfig, AccountId, AccountLabel, ChainName, Priority, ProviderKind};
@@ -125,6 +126,16 @@ impl Host for Probing {
     }
     fn login(&mut self, _: &AccountId) -> Result<()> {
         unimplemented!()
+    }
+    fn cwd(&self) -> &Path {
+        Path::new(".")
+    }
+    fn sessions_job(
+        &self,
+        _: &RuntimeState,
+        _: &crate::ops::sessions::SessionFilter,
+    ) -> crate::tui::run::host::SessionsJob {
+        Box::new(crate::ops::sessions::SessionScanReport::default)
     }
 }
 

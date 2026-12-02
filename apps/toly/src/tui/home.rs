@@ -41,6 +41,10 @@ pub(super) enum HomeEffect {
     Run(AgentTarget),
     /// Run one account's agent on that account.
     RunOn(AccountId),
+    /// Open the sessions browser, optionally filtered to one account.
+    Sessions(Option<AccountId>),
+    /// Continue the most recent session of one account in the current folder.
+    ResumeLast(AccountId),
     /// Log an account in, which takes the terminal.
     Login(AccountId),
 }
@@ -195,6 +199,8 @@ impl HomeState {
             Action::Maintenance => HomeEffect::Maintenance,
             Action::Run(target) => HomeEffect::Run(target),
             Action::RunOn(id) => HomeEffect::RunOn(id),
+            Action::Sessions(id) => HomeEffect::Sessions(id),
+            Action::ResumeLast(id) => HomeEffect::ResumeLast(id),
             Action::Options(id) => HomeEffect::Options(OptionsStart::Account(id)),
             Action::Login(id) => HomeEffect::Login(id),
         };
