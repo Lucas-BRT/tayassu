@@ -15,6 +15,7 @@ mod sessions;
 mod settings;
 #[cfg(test)]
 mod snapshots;
+mod telemetry;
 mod terminal;
 #[cfg(test)]
 mod testing;

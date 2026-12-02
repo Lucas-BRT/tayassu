@@ -12,6 +12,8 @@ pub(in crate::tui::home) enum Action {
     RunOn(AccountId),
     /// Open the sessions browser, optionally filtered to one account.
     Sessions(Option<AccountId>),
+    /// Open the telemetry observer, optionally focused on one account.
+    Telemetry(Option<AccountId>),
     /// Continue the most recent session of one account in the current folder.
     ResumeLast(AccountId),
     /// Open the run options on one account.

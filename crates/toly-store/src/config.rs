@@ -9,8 +9,8 @@ use std::path::Path;
 use std::str::FromStr;
 use std::time::Duration;
 use toly_core::{
-    AccountConfig, AccountId, ChainName, FallbackTarget, ModelName, ProviderKind, SelectionPolicy,
-    Shade,
+    AccountConfig, AccountId, AutocompactMode, ChainName, FallbackTarget, ModelName, ProviderKind,
+    SelectionPolicy, Shade,
 };
 
 /// Sibling lock filename for configuration read-modify-write operations.
@@ -338,8 +338,104 @@ impl Default for RefreshSettings {
     }
 }
 
+/// Automatic compaction and passive telemetry observation policy.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AutocompactSettings {
+    /// Default mode when no provider or account override matches.
+    pub mode: AutocompactMode,
+    /// Per-provider overrides keyed by canonical provider id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub providers: BTreeMap<ProviderKind, AutocompactMode>,
+    /// Per-account overrides keyed by account id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub accounts: BTreeMap<AccountId, AutocompactMode>,
+}
+
+impl AutocompactSettings {
+    /// Resolves the mode requested for `(provider, account)` inside this config layer.
+    #[must_use]
+    pub fn mode_for(&self, provider: ProviderKind, account: &AccountId) -> AutocompactMode {
+        self.accounts
+            .get(account)
+            .copied()
+            .or_else(|| self.providers.get(&provider).copied())
+            .unwrap_or(self.mode)
+    }
+}
+
+/// Effective autocompact resolution with winning source diagnostics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResolvedAutocompact {
+    pub requested: AutocompactMode,
+    pub effective: AutocompactMode,
+    pub source: &'static str,
+}
+
+/// Resolves autocompact mode across global, project, and CLI layers while preventing
+/// a project `.toly.toml` from escalating above the user's permitted mode.
+#[must_use]
+pub fn resolve_autocompact_mode(
+    global: &AutocompactSettings,
+    project: Option<&AutocompactSettings>,
+    cli_override: Option<AutocompactMode>,
+    provider: ProviderKind,
+    account: &AccountId,
+) -> ResolvedAutocompact {
+    let (user_mode, user_source) = if let Some(mode) = global.accounts.get(account).copied() {
+        (mode, "global.account")
+    } else if let Some(mode) = global.providers.get(&provider).copied() {
+        (mode, "global.provider")
+    } else if global.mode != AutocompactMode::default() {
+        (global.mode, "global.default")
+    } else {
+        (AutocompactMode::default(), "built-in default")
+    };
+
+    if let Some(cli) = cli_override {
+        return ResolvedAutocompact {
+            requested: cli,
+            effective: cli,
+            source: "cli",
+        };
+    }
+
+    if let Some(proj) = project {
+        let (proj_mode, proj_source) = if let Some(mode) = proj.accounts.get(account).copied() {
+            (mode, "project.account")
+        } else if let Some(mode) = proj.providers.get(&provider).copied() {
+            (mode, "project.provider")
+        } else if proj.mode != AutocompactMode::default() {
+            (proj.mode, "project.default")
+        } else {
+            return ResolvedAutocompact {
+                requested: user_mode,
+                effective: user_mode,
+                source: user_source,
+            };
+        };
+        let effective = proj_mode.capped_by(user_mode);
+        return ResolvedAutocompact {
+            requested: proj_mode,
+            effective,
+            source: if effective == proj_mode {
+                proj_source
+            } else {
+                user_source
+            },
+        };
+    }
+
+    ResolvedAutocompact {
+        requested: user_mode,
+        effective: user_mode,
+        source: user_source,
+    }
+}
+
 /// Top-level user configuration persisted in `config.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct AppConfig {
     /// Default routing policy when `--policy` is not passed on the CLI.
     #[serde(default)]
@@ -373,6 +469,12 @@ pub struct AppConfig {
     /// Visual style, colors and per-provider toggles for the status line indicator.
     #[serde(default, skip_serializing_if = "is_unset")]
     pub statusline: StatuslineSettings,
+    /// Automatic compaction and passive telemetry observation policy.
+    #[serde(default, skip_serializing_if = "is_unset")]
+    pub autocompact: AutocompactSettings,
+    /// Optional side-by-side telemetry panel next to quota in Account Details.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub telemetry_panel: bool,
     /// Named cross-provider fallback chains (e.g. `claude = ["agy:claude", "claude:default"]`).
     #[serde(default)]
     pub fallback_chains: BTreeMap<ChainName, Vec<FallbackTarget>>,
@@ -397,6 +499,8 @@ impl Default for AppConfig {
             mouse: false,
             statusline_bridge: false,
             statusline: StatuslineSettings::default(),
+            autocompact: AutocompactSettings::default(),
+            telemetry_panel: false,
             refresh: RefreshSettings::default(),
             fallback_chains: BTreeMap::new(),
             model_equivalents: Vec::new(),

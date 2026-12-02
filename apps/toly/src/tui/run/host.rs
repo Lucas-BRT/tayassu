@@ -19,7 +19,10 @@ use crate::tui::run::appearance::UiOptions;
 use crate::tui::settings::{PreferenceChange, Preferences};
 use anyhow::Result;
 use std::path::Path;
-use toly_core::{AccountConfig, AccountId, AccountLabel, ChainName, Priority, ProviderKind};
+use toly_core::{
+    AccountConfig, AccountId, AccountLabel, AccountTelemetrySummary, ChainName, Priority,
+    ProviderKind,
+};
 use toly_store::RuntimeState;
 
 /// What the interface asks of the program around it.
@@ -174,6 +177,12 @@ pub(crate) trait Host {
 
     /// Background scan of resumable sessions matching `filter`.
     fn sessions_job(&self, state: &RuntimeState, filter: &SessionFilter) -> SessionsJob;
+
+    /// Collects local telemetry summaries for all accounts, or one named account.
+    fn account_telemetry(&self, account: Option<&AccountId>) -> Vec<AccountTelemetrySummary> {
+        let _ = account;
+        Vec::new()
+    }
 }
 
 /// A search for the newest release.

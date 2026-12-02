@@ -7,8 +7,8 @@ use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::text::Line;
 use ratatui::widgets::{Paragraph, Wrap};
-use std::collections::HashSet;
-use toly_core::AccountId;
+use std::collections::{BTreeMap, HashSet};
+use toly_core::{AccountId, AccountTelemetrySummary};
 
 /// Rows of the answer to a choice or the progress of a probe.
 const NOTICE_ROWS: u16 = 2;
@@ -42,6 +42,8 @@ const DETAIL_KEYS: &[(&str, &str)] = &[
     ("r", "probe every account"),
     ("m", "switch between quota windows and models"),
     ("g", "next model scope"),
+    ("t", "toggle telemetry panel beside quota"),
+    ("T", "open telemetry observer"),
     ("PgUp PgDn", "page the quota or model lines"),
     ("? or esc", "close this help"),
     ("q or esc", "back to the list"),
@@ -59,6 +61,8 @@ pub(in crate::tui) struct AccountsFrame<'a> {
     pub(in crate::tui) profile: &'a dyn Fn(&toly_core::AccountConfig) -> String,
     /// Progress or result of a probe.
     pub(in crate::tui) status: Option<&'a str>,
+    /// Cached per-account telemetry for the optional side-by-side detail panel.
+    pub(in crate::tui) telemetry: Option<&'a BTreeMap<AccountId, AccountTelemetrySummary>>,
 }
 
 impl AccountsFrame<'_> {

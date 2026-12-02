@@ -9,6 +9,7 @@ pub mod quota;
 mod relative_link;
 pub mod router;
 pub mod session;
+pub mod telemetry;
 pub mod usage;
 
 pub use account::{
@@ -28,6 +29,10 @@ pub use quota::{
 pub use relative_link::RelativeLink;
 pub use router::{AccountRouter, FallbackTarget, SelectionPolicy, Unavailability};
 pub use session::{MAX_SESSION_ID_LEN, ResumeMode, SessionId};
+pub use telemetry::{
+    AccountTelemetrySummary, AutocompactMode, ContextOccupancy, CostBasis, SessionTelemetrySummary,
+    TokenUsage, TurnRecord, TurnTiming,
+};
 pub use usage::{
     Metric, MetricPeriod, MetricReading, MetricRole, MetricScope, Money, PaidUsageOffer,
 };

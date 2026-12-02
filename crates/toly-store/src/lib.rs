@@ -10,8 +10,9 @@ pub mod state;
 
 pub use atomic::{FileLock, Persistable, StorageFormat, create_private_dir_all, write_atomic};
 pub use config::{
-    AnimationSetting, AppConfig, MascotSetting, RefreshSettings, SetupProgress, StatuslineColor,
-    StatuslineDirection, StatuslineProviders, StatuslineSettings, StatuslineStyle, ThemeSetting,
+    AnimationSetting, AppConfig, AutocompactSettings, MascotSetting, RefreshSettings,
+    ResolvedAutocompact, SetupProgress, StatuslineColor, StatuslineDirection, StatuslineProviders,
+    StatuslineSettings, StatuslineStyle, ThemeSetting, resolve_autocompact_mode,
 };
 pub use error::StoreError;
 pub use paths::{

@@ -273,6 +273,17 @@ impl tui::Host for DashHost<'_> {
             )
         })
     }
+
+    fn account_telemetry(
+        &self,
+        account: Option<&AccountId>,
+    ) -> Vec<toly_core::AccountTelemetrySummary> {
+        crate::ops::telemetry::collect_telemetry(
+            self.app,
+            account,
+            crate::ops::telemetry::default_max_sessions(),
+        )
+    }
 }
 
 impl DashHost<'_> {

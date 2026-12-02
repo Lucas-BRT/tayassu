@@ -29,6 +29,7 @@ use crate::tui::run::feed::Feed;
 use crate::tui::run::screen::{Ended, Preview, Screen, Shown, Step, is_quit, key_of};
 use crate::tui::sessions::SessionsState;
 use crate::tui::settings::SettingsState;
+use crate::tui::telemetry::TelemetryState;
 use crate::tui::terminal::TerminalGuard;
 use crate::tui::theme::Theme;
 use crate::tui::view::fits_minimum;
@@ -37,9 +38,10 @@ use anyhow::Context;
 use anyhow::Result;
 use chrono::Utc;
 use crossterm::event;
+use std::collections::BTreeMap;
 use std::sync::mpsc::Receiver;
 use std::time::Instant;
-use toly_core::AccountConfig;
+use toly_core::{AccountConfig, AccountId, AccountTelemetrySummary};
 use toly_mascot::Mascot;
 use toly_store::RuntimeState;
 
@@ -56,6 +58,8 @@ struct Interface {
     maintenance: MaintenanceState,
     sessions: SessionsState,
     sessions_job: Option<Receiver<SessionScanReport>>,
+    telemetry: TelemetryState,
+    account_telemetry: BTreeMap<AccountId, AccountTelemetrySummary>,
     cwd: std::path::PathBuf,
     welcome: WelcomeState,
     /// The release search that has not ended.
@@ -75,6 +79,8 @@ struct Interface {
 
 impl Interface {
     fn new(options: UiOptions, cwd: std::path::PathBuf) -> Self {
+        let mut accounts = AccountsState::default();
+        accounts.set_show_telemetry(options.telemetry_panel);
         Self {
             screen: if options.first_run {
                 Screen::Welcome
@@ -85,7 +91,7 @@ impl Interface {
             theme: options.theme,
             status: String::new(),
             home: HomeState::default(),
-            accounts: AccountsState::default(),
+            accounts,
             routing: RoutingState::default(),
             settings: SettingsState::default(),
             restyled: None,
@@ -93,6 +99,8 @@ impl Interface {
             maintenance: MaintenanceState::default(),
             sessions: SessionsState::default(),
             sessions_job: None,
+            telemetry: TelemetryState::default(),
+            account_telemetry: BTreeMap::new(),
             cwd,
             searching: None,
             redescribe: false,
@@ -109,6 +117,15 @@ impl Interface {
             let _ = tx.send(job());
         });
         self.sessions_job = Some(rx);
+    }
+
+    fn load_telemetry(&mut self, host: &impl Host, focus: Option<&AccountId>) {
+        let summaries = host.account_telemetry(None);
+        for item in &summaries {
+            self.account_telemetry
+                .insert(item.account_id.clone(), item.clone());
+        }
+        self.telemetry.set_summaries(summaries, focus);
     }
 
     fn receive_sessions(&mut self) {
@@ -231,6 +248,7 @@ pub(crate) fn run_with_sessions(
             Step::Stay => {}
             Step::Quit => break,
             Step::LoadSessions => interface.start_sessions_job(host, runtime_state),
+            Step::LoadTelemetry(focus) => interface.load_telemetry(host, focus.as_ref()),
             Step::Update(tag) => {
                 if interface.update(&mut guard, host, &tag)? {
                     break;

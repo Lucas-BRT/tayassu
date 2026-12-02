@@ -125,6 +125,11 @@ impl HomeModel {
         actions.extend(logins.iter().cloned());
         actions.push(data.probe_entry(&readings));
         actions.push(Entry::new("Open accounts", "", Action::Accounts(None)));
+        actions.push(Entry::new(
+            "Telemetry",
+            "cache hits, tokens, latency",
+            Action::Telemetry(None),
+        ));
         let suggestions = data.suggestions(&readings, &logins);
         let recommended = suggestions
             .first()

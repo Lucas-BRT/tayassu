@@ -49,6 +49,7 @@ pub(in crate::tui::run) enum Screen {
     Doctor,
     Maintenance,
     Sessions,
+    Telemetry,
     Welcome,
 }
 
@@ -58,6 +59,7 @@ pub(in crate::tui::run) enum Step {
     Stay,
     Probe,
     LoadSessions,
+    LoadTelemetry(Option<AccountId>),
     Manage(Manage),
     Add(Box<Addition>),
     /// Install the release with this tag, which takes the terminal.

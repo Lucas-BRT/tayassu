@@ -1,4 +1,5 @@
 use crate::atomic::{Persistable, StorageFormat};
+use crate::config::AutocompactSettings;
 use crate::error::StoreError;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -33,6 +34,9 @@ pub struct ProjectConfig {
     /// Preferred account id per provider (e.g. `claude = "claude-work"`).
     #[serde(default)]
     pub preferred_accounts: BTreeMap<String, AccountId>,
+    /// Optional per-project autocompact/telemetry preference (cannot escalate above global).
+    #[serde(default)]
+    pub autocompact: Option<AutocompactSettings>,
 }
 
 impl Persistable for ProjectConfig {
