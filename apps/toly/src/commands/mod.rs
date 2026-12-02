@@ -12,6 +12,7 @@ mod ls;
 mod migrate;
 mod probe;
 mod providers;
+mod resume;
 mod rm;
 mod run;
 mod setup;
@@ -53,6 +54,8 @@ pub enum Command {
     /// Route to the best account and run its CLI.
     #[command(visible_aliases = ["r", "x"])]
     Run(run::Run),
+    /// List or resume saved and active sessions across all providers.
+    Resume(resume::Resume),
     /// Show which account would be used right now.
     Where(run::Where),
     /// Refresh quota windows by probing each provider CLI.
@@ -120,6 +123,7 @@ impl Execute for Command {
             Self::Import(c) => c.execute(app, out),
             Self::Use(c) => c.execute(app, out),
             Self::Run(c) => c.execute(app, out),
+            Self::Resume(c) => c.execute(app, out),
             Self::Where(c) => c.execute(app, out),
             Self::Probe(c) => c.execute(app, out),
             Self::Doctor(c) => c.execute(app, out),
