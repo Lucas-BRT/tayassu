@@ -7,7 +7,8 @@ mod view;
 use crossterm::event::{KeyCode, KeyModifiers};
 use toly_core::{ProviderKind, SelectionPolicy};
 use toly_store::{
-    AnimationSetting, AppConfig, MascotSetting, RefreshInterval, RefreshSettings, ThemeSetting,
+    AnimationSetting, AppConfig, MascotSetting, RefreshInterval, RefreshSettings, StatuslineColor,
+    StatuslineDirection, StatuslineSettings, StatuslineStyle, ThemeSetting,
 };
 
 pub(super) use view::SettingsFrame;
@@ -24,6 +25,13 @@ const REFRESHED: [ProviderKind; 5] = [
     ProviderKind::Copilot,
     ProviderKind::Opencode,
 ];
+/// The providers with a status line integration.
+const STATUSLINE_PROVIDERS: [ProviderKind; 4] = [
+    ProviderKind::Agy,
+    ProviderKind::Claude,
+    ProviderKind::Codex,
+    ProviderKind::Opencode,
+];
 
 /// The settings as they stand.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,7 +42,7 @@ pub(crate) struct Preferences {
     pub(crate) mascot: MascotSetting,
     pub(crate) mouse: bool,
     pub(crate) refresh: RefreshSettings,
-    pub(crate) statusline_bridge: bool,
+    pub(crate) statusline: StatuslineSettings,
     pub(crate) update_check: bool,
     /// Accounts that still share as before the present default.
     pub(crate) older_accounts: usize,
@@ -49,7 +57,7 @@ impl Preferences {
             mascot: config.mascot,
             mouse: config.mouse,
             refresh: config.refresh,
-            statusline_bridge: config.statusline_bridge,
+            statusline: config.effective_statusline(),
             update_check: config.update_check,
             older_accounts: config
                 .accounts
@@ -72,6 +80,11 @@ pub(crate) enum PreferenceChange {
     /// How often a provider is read again.
     Interval(ProviderKind, RefreshInterval),
     StatuslineBridge(bool),
+    StatuslineDirection(StatuslineDirection),
+    StatuslineStyle(StatuslineStyle),
+    StatuslineColor(StatuslineColor),
+    StatuslineShowReset(bool),
+    StatuslineProvider(ProviderKind, bool),
     UpdateCheck(bool),
 }
 
@@ -85,7 +98,14 @@ impl PreferenceChange {
             Self::Mouse(mouse) => config.mouse = mouse,
             Self::AutoRefresh(enabled) => config.refresh.enabled = enabled,
             Self::Interval(provider, interval) => config.refresh.choose(provider, interval),
-            Self::StatuslineBridge(bridge) => config.statusline_bridge = bridge,
+            Self::StatuslineBridge(bridge) => config.set_statusline_enabled(bridge),
+            Self::StatuslineDirection(direction) => config.statusline.direction = direction,
+            Self::StatuslineStyle(style) => config.statusline.style = style,
+            Self::StatuslineColor(color) => config.statusline.color = color,
+            Self::StatuslineShowReset(show) => config.statusline.show_reset = show,
+            Self::StatuslineProvider(provider, enabled) => {
+                config.statusline.providers.set(provider, enabled);
+            }
             Self::UpdateCheck(check) => config.update_check = check,
         }
     }
@@ -110,17 +130,25 @@ enum Tab {
     #[default]
     Interface,
     Quota,
+    Statusline,
     Updates,
     Routing,
 }
 
 impl Tab {
-    const ALL: [Self; 4] = [Self::Interface, Self::Quota, Self::Updates, Self::Routing];
+    const ALL: [Self; 5] = [
+        Self::Interface,
+        Self::Quota,
+        Self::Statusline,
+        Self::Updates,
+        Self::Routing,
+    ];
 
     const fn name(self) -> &'static str {
         match self {
             Self::Interface => "interface",
             Self::Quota => "quota",
+            Self::Statusline => "status line",
             Self::Updates => "updates",
             Self::Routing => "routing",
         }
@@ -136,8 +164,17 @@ impl Tab {
             ],
             Self::Quota => std::iter::once(Setting::AutoRefresh)
                 .chain(REFRESHED.map(Setting::Interval))
-                .chain([Setting::StatuslineBridge])
                 .collect(),
+            Self::Statusline => [
+                Setting::StatuslineBridge,
+                Setting::StatuslineDirection,
+                Setting::StatuslineStyle,
+                Setting::StatuslineColor,
+                Setting::StatuslineShowReset,
+            ]
+            .into_iter()
+            .chain(STATUSLINE_PROVIDERS.map(Setting::StatuslineProvider))
+            .collect(),
             Self::Updates => vec![Setting::UpdateCheck],
             Self::Routing => vec![Setting::DefaultPolicy],
         }
@@ -155,6 +192,11 @@ enum Setting {
     AutoRefresh,
     Interval(ProviderKind),
     StatuslineBridge,
+    StatuslineDirection,
+    StatuslineStyle,
+    StatuslineColor,
+    StatuslineShowReset,
+    StatuslineProvider(ProviderKind),
     UpdateCheck,
 }
 
@@ -167,6 +209,39 @@ fn switch(now: bool, change: fn(bool) -> PreferenceChange) -> Vec<Choice> {
         .to_vec()
 }
 
+fn choice_list<T: Copy + PartialEq + ToString>(
+    items: &[T],
+    now: T,
+    change: fn(T) -> PreferenceChange,
+) -> Vec<Choice> {
+    items
+        .iter()
+        .map(|&value| (value.to_string(), change(value), value == now))
+        .collect()
+}
+
+fn interval_choices(now: &Preferences, provider: ProviderKind) -> Vec<Choice> {
+    let stored = now.refresh.chosen(provider);
+    let mut intervals: Vec<_> = std::iter::once(RefreshInterval::OFF)
+        .chain(INTERVAL_MINUTES.map(RefreshInterval::from_mins))
+        .collect();
+    // A value written by hand stays on offer.
+    if !intervals.contains(&stored) {
+        intervals.push(stored);
+        intervals.sort_unstable();
+    }
+    intervals
+        .into_iter()
+        .map(|value| {
+            (
+                interval_label(value),
+                PreferenceChange::Interval(provider, value),
+                value == stored,
+            )
+        })
+        .collect()
+}
+
 impl Setting {
     fn name(self) -> String {
         match self {
@@ -176,8 +251,14 @@ impl Setting {
             Self::Mouse => "mouse".to_owned(),
             Self::Mascot => "armadillo".to_owned(),
             Self::AutoRefresh => "auto refresh".to_owned(),
-            Self::Interval(provider) => format!("  {provider}"),
-            Self::StatuslineBridge => "status line".to_owned(),
+            Self::Interval(provider) | Self::StatuslineProvider(provider) => {
+                format!("  {provider}")
+            }
+            Self::StatuslineBridge => "enabled".to_owned(),
+            Self::StatuslineDirection => "direction".to_owned(),
+            Self::StatuslineStyle => "style".to_owned(),
+            Self::StatuslineColor => "color".to_owned(),
+            Self::StatuslineShowReset => "show reset".to_owned(),
             Self::UpdateCheck => "check for updates".to_owned(),
         }
     }
@@ -193,27 +274,30 @@ impl Setting {
             Self::AutoRefresh => "Whether the dashboard reads quotas again by itself.",
             Self::Interval(_) => "Asking more often may make a provider refuse for a while.",
             Self::StatuslineBridge => {
-                "Records quota from the sessions toly launches; your status line still runs."
+                "Shows account and quota in launched sessions; records quota without extra polling."
             }
+            Self::StatuslineDirection => "Show quota remaining until limit or quota already used.",
+            Self::StatuslineStyle => "How each quota window is drawn in the status line.",
+            Self::StatuslineColor => {
+                "mascot uses each session's armadillo coat; theme follows CLI colors."
+            }
+            Self::StatuslineShowReset => "Include the time until the quota window resets.",
+            Self::StatuslineProvider(_) => "Enable or disable the status line for this provider.",
             Self::UpdateCheck => "Applies the next time toly starts.",
         }
     }
 
     fn choices(self, now: &Preferences) -> Vec<Choice> {
         match self {
-            Self::DefaultPolicy => [
-                SelectionPolicy::MostQuota,
-                SelectionPolicy::Priority,
-                SelectionPolicy::SoonestReset,
-            ]
-            .map(|policy| {
-                (
-                    policy.to_string(),
-                    PreferenceChange::DefaultPolicy(policy),
-                    policy == now.default_policy,
-                )
-            })
-            .to_vec(),
+            Self::DefaultPolicy => choice_list(
+                &[
+                    SelectionPolicy::MostQuota,
+                    SelectionPolicy::Priority,
+                    SelectionPolicy::SoonestReset,
+                ],
+                now.default_policy,
+                PreferenceChange::DefaultPolicy,
+            ),
             Self::Animations => [
                 ("auto", AnimationSetting::Auto),
                 ("full", AnimationSetting::Full),
@@ -255,29 +339,50 @@ impl Setting {
             })
             .to_vec(),
             Self::AutoRefresh => switch(now.refresh.enabled, PreferenceChange::AutoRefresh),
-            Self::Interval(provider) => {
-                let stored = now.refresh.chosen(provider);
-                let mut intervals: Vec<_> = std::iter::once(RefreshInterval::OFF)
-                    .chain(INTERVAL_MINUTES.map(RefreshInterval::from_mins))
-                    .collect();
-                // A value written by hand stays on offer.
-                if !intervals.contains(&stored) {
-                    intervals.push(stored);
-                    intervals.sort_unstable();
-                }
-                intervals
-                    .into_iter()
+            Self::Interval(provider) => interval_choices(now, provider),
+            Self::StatuslineBridge => {
+                switch(now.statusline.enabled, PreferenceChange::StatuslineBridge)
+            }
+            Self::StatuslineDirection => choice_list(
+                &[StatuslineDirection::Remaining, StatuslineDirection::Used],
+                now.statusline.direction,
+                PreferenceChange::StatuslineDirection,
+            ),
+            Self::StatuslineStyle => choice_list(
+                &[
+                    StatuslineStyle::Percent,
+                    StatuslineStyle::Ascii,
+                    StatuslineStyle::Blocks,
+                    StatuslineStyle::Compact,
+                ],
+                now.statusline.style,
+                PreferenceChange::StatuslineStyle,
+            ),
+            Self::StatuslineColor => choice_list(
+                &[
+                    StatuslineColor::Mascot,
+                    StatuslineColor::Theme,
+                    StatuslineColor::Fixed,
+                    StatuslineColor::None,
+                ],
+                now.statusline.color,
+                PreferenceChange::StatuslineColor,
+            ),
+            Self::StatuslineShowReset => switch(
+                now.statusline.show_reset,
+                PreferenceChange::StatuslineShowReset,
+            ),
+            Self::StatuslineProvider(provider) => {
+                let enabled = now.statusline.providers.enabled_for(provider);
+                [true, false]
                     .map(|value| {
                         (
-                            interval_label(value),
-                            PreferenceChange::Interval(provider, value),
-                            value == stored,
+                            on_or_off(value).to_owned(),
+                            PreferenceChange::StatuslineProvider(provider, value),
+                            value == enabled,
                         )
                     })
-                    .collect()
-            }
-            Self::StatuslineBridge => {
-                switch(now.statusline_bridge, PreferenceChange::StatuslineBridge)
+                    .to_vec()
             }
             Self::UpdateCheck => switch(now.update_check, PreferenceChange::UpdateCheck),
         }
