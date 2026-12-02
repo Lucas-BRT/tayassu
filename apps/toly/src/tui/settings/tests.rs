@@ -104,12 +104,14 @@ fn only_another_value_is_saved_and_it_reaches_the_configuration() {
     PreferenceChange::StatuslineStyle(StatuslineStyle::Ascii).apply(&mut config);
     PreferenceChange::StatuslineColor(StatuslineColor::Theme).apply(&mut config);
     PreferenceChange::StatuslineShowReset(true).apply(&mut config);
+    PreferenceChange::StatuslineTelemetry(true).apply(&mut config);
     PreferenceChange::StatuslineProvider(ProviderKind::Codex, false).apply(&mut config);
     let effective = config.effective_statusline();
     assert_eq!(effective.direction, StatuslineDirection::Used);
     assert_eq!(effective.style, StatuslineStyle::Ascii);
     assert_eq!(effective.color, StatuslineColor::Theme);
     assert!(effective.show_reset);
+    assert!(effective.show_telemetry);
     assert!(!effective.providers.codex);
 }
 

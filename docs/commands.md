@@ -202,6 +202,8 @@ Keys: `default-policy` (`priority`, `most-quota`, `soonest-reset`) and
 `statusline-bridge` (`on`/`off`), see
 [quota from Claude Code sessions](everyday-use.md#quota-from-claude-code-sessions)
 and [from agy sessions](everyday-use.md#quota-from-agy-sessions).
+`statusline-telemetry` (`on`/`off`) appends the newest session's cache hit
+ratio and context occupancy to the status line.
 
 ## cooldown
 

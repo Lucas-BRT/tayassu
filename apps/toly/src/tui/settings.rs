@@ -84,6 +84,7 @@ pub(crate) enum PreferenceChange {
     StatuslineStyle(StatuslineStyle),
     StatuslineColor(StatuslineColor),
     StatuslineShowReset(bool),
+    StatuslineTelemetry(bool),
     StatuslineProvider(ProviderKind, bool),
     UpdateCheck(bool),
 }
@@ -103,6 +104,7 @@ impl PreferenceChange {
             Self::StatuslineStyle(style) => config.statusline.style = style,
             Self::StatuslineColor(color) => config.statusline.color = color,
             Self::StatuslineShowReset(show) => config.statusline.show_reset = show,
+            Self::StatuslineTelemetry(show) => config.statusline.show_telemetry = show,
             Self::StatuslineProvider(provider, enabled) => {
                 config.statusline.providers.set(provider, enabled);
             }
@@ -171,6 +173,7 @@ impl Tab {
                 Setting::StatuslineStyle,
                 Setting::StatuslineColor,
                 Setting::StatuslineShowReset,
+                Setting::StatuslineTelemetry,
             ]
             .into_iter()
             .chain(STATUSLINE_PROVIDERS.map(Setting::StatuslineProvider))
@@ -196,6 +199,7 @@ enum Setting {
     StatuslineStyle,
     StatuslineColor,
     StatuslineShowReset,
+    StatuslineTelemetry,
     StatuslineProvider(ProviderKind),
     UpdateCheck,
 }
@@ -259,6 +263,7 @@ impl Setting {
             Self::StatuslineStyle => "style".to_owned(),
             Self::StatuslineColor => "color".to_owned(),
             Self::StatuslineShowReset => "show reset".to_owned(),
+            Self::StatuslineTelemetry => "show telemetry".to_owned(),
             Self::UpdateCheck => "check for updates".to_owned(),
         }
     }
@@ -282,6 +287,9 @@ impl Setting {
                 "mascot uses each session's armadillo coat; theme follows CLI colors."
             }
             Self::StatuslineShowReset => "Include the time until the quota window resets.",
+            Self::StatuslineTelemetry => {
+                "Append live cache hit and context occupancy from the newest session."
+            }
             Self::StatuslineProvider(_) => "Enable or disable the status line for this provider.",
             Self::UpdateCheck => "Applies the next time toly starts.",
         }
@@ -340,38 +348,12 @@ impl Setting {
             .to_vec(),
             Self::AutoRefresh => switch(now.refresh.enabled, PreferenceChange::AutoRefresh),
             Self::Interval(provider) => interval_choices(now, provider),
-            Self::StatuslineBridge => {
-                switch(now.statusline.enabled, PreferenceChange::StatuslineBridge)
-            }
-            Self::StatuslineDirection => choice_list(
-                &[StatuslineDirection::Remaining, StatuslineDirection::Used],
-                now.statusline.direction,
-                PreferenceChange::StatuslineDirection,
-            ),
-            Self::StatuslineStyle => choice_list(
-                &[
-                    StatuslineStyle::Percent,
-                    StatuslineStyle::Ascii,
-                    StatuslineStyle::Blocks,
-                    StatuslineStyle::Compact,
-                ],
-                now.statusline.style,
-                PreferenceChange::StatuslineStyle,
-            ),
-            Self::StatuslineColor => choice_list(
-                &[
-                    StatuslineColor::Mascot,
-                    StatuslineColor::Theme,
-                    StatuslineColor::Fixed,
-                    StatuslineColor::None,
-                ],
-                now.statusline.color,
-                PreferenceChange::StatuslineColor,
-            ),
-            Self::StatuslineShowReset => switch(
-                now.statusline.show_reset,
-                PreferenceChange::StatuslineShowReset,
-            ),
+            Self::StatuslineBridge
+            | Self::StatuslineDirection
+            | Self::StatuslineStyle
+            | Self::StatuslineColor
+            | Self::StatuslineShowReset
+            | Self::StatuslineTelemetry => statusline_choices(self, now),
             Self::StatuslineProvider(provider) => {
                 let enabled = now.statusline.providers.enabled_for(provider);
                 [true, false]
@@ -394,6 +376,49 @@ impl Setting {
             .into_iter()
             .find_map(|(label, _, in_force)| in_force.then_some(label))
             .unwrap_or_default()
+    }
+}
+
+/// Choices of a status line appearance setting.
+fn statusline_choices(setting: Setting, now: &Preferences) -> Vec<Choice> {
+    match setting {
+        Setting::StatuslineBridge => {
+            switch(now.statusline.enabled, PreferenceChange::StatuslineBridge)
+        }
+        Setting::StatuslineDirection => choice_list(
+            &[StatuslineDirection::Remaining, StatuslineDirection::Used],
+            now.statusline.direction,
+            PreferenceChange::StatuslineDirection,
+        ),
+        Setting::StatuslineStyle => choice_list(
+            &[
+                StatuslineStyle::Percent,
+                StatuslineStyle::Ascii,
+                StatuslineStyle::Blocks,
+                StatuslineStyle::Compact,
+            ],
+            now.statusline.style,
+            PreferenceChange::StatuslineStyle,
+        ),
+        Setting::StatuslineColor => choice_list(
+            &[
+                StatuslineColor::Mascot,
+                StatuslineColor::Theme,
+                StatuslineColor::Fixed,
+                StatuslineColor::None,
+            ],
+            now.statusline.color,
+            PreferenceChange::StatuslineColor,
+        ),
+        Setting::StatuslineShowReset => switch(
+            now.statusline.show_reset,
+            PreferenceChange::StatuslineShowReset,
+        ),
+        Setting::StatuslineTelemetry => switch(
+            now.statusline.show_telemetry,
+            PreferenceChange::StatuslineTelemetry,
+        ),
+        _ => Vec::new(),
     }
 }
 

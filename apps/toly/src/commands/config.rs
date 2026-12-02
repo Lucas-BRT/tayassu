@@ -32,6 +32,8 @@ enum Setting {
     StatuslineColor,
     /// Include reset time in the status line (`on`/`off`).
     StatuslineReset,
+    /// Append live cache hit and context telemetry to the status line (`on`/`off`).
+    StatuslineTelemetry,
     /// Enable status line for `agy` (`on`/`off`).
     StatuslineAgy,
     /// Enable status line for `claude` (`on`/`off`).
@@ -43,7 +45,7 @@ enum Setting {
 }
 
 impl Setting {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 12] = [
         Self::DefaultPolicy,
         Self::UpdateCheck,
         Self::StatuslineBridge,
@@ -51,6 +53,7 @@ impl Setting {
         Self::StatuslineStyle,
         Self::StatuslineColor,
         Self::StatuslineReset,
+        Self::StatuslineTelemetry,
         Self::StatuslineAgy,
         Self::StatuslineClaude,
         Self::StatuslineCodex,
@@ -80,6 +83,7 @@ impl ConfigSetting for Setting {
             Self::StatuslineStyle => "statusline-style",
             Self::StatuslineColor => "statusline-color",
             Self::StatuslineReset => "statusline-reset",
+            Self::StatuslineTelemetry => "statusline-telemetry",
             Self::StatuslineAgy => "statusline-agy",
             Self::StatuslineClaude => "statusline-claude",
             Self::StatuslineCodex => "statusline-codex",
@@ -97,6 +101,7 @@ impl ConfigSetting for Setting {
             Self::StatuslineStyle => sl.style.to_string(),
             Self::StatuslineColor => sl.color.to_string(),
             Self::StatuslineReset => on_or_off(sl.show_reset).to_owned(),
+            Self::StatuslineTelemetry => on_or_off(sl.show_telemetry).to_owned(),
             Self::StatuslineAgy => on_or_off(sl.providers.agy).to_owned(),
             Self::StatuslineClaude => on_or_off(sl.providers.claude).to_owned(),
             Self::StatuslineCodex => on_or_off(sl.providers.codex).to_owned(),
@@ -119,6 +124,7 @@ impl ConfigSetting for Setting {
                 config.statusline.color = raw.parse().map_err(|err: String| anyhow!(err))?;
             }
             Self::StatuslineReset => config.statusline.show_reset = parse_switch(raw)?,
+            Self::StatuslineTelemetry => config.statusline.show_telemetry = parse_switch(raw)?,
             Self::StatuslineAgy => config
                 .statusline
                 .providers
@@ -182,6 +188,21 @@ impl Execute for Config {
                 writeln!(out, "{} = {}", key.key(), key.get(&app.config))?;
             }
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn telemetry_switch_round_trips_through_its_config_key() -> Result<()> {
+        let mut config = AppConfig::default();
+        Setting::StatuslineTelemetry.set(&mut config, "on")?;
+        assert_eq!(Setting::StatuslineTelemetry.get(&config), "on");
+        Setting::StatuslineTelemetry.set(&mut config, "off")?;
+        assert_eq!(Setting::StatuslineTelemetry.get(&config), "off");
         Ok(())
     }
 }
