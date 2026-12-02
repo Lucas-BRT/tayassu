@@ -30,5 +30,6 @@ pub use refresh_interval::{InvalidRefreshInterval, RefreshInterval};
 pub use state::{RuntimeState, STATE_SCHEMA_VERSION};
 pub use telemetry::{
     CompactionEventRecord, ModelCalibrationSummary, ObservedModelStats, RecordedSessionTelemetry,
-    TELEMETRY_SCHEMA_VERSION, TelemetryStore,
+    TELEMETRY_SCHEMA_VERSION, TelemetryAggregateReport, TelemetryGroupBy, TelemetryGroupStats,
+    TelemetryStore,
 };

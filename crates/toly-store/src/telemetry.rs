@@ -1,11 +1,14 @@
 //! Persisted session telemetry, observed per-provider/per-model stats, and compaction history.
 
 use crate::atomic::{Persistable, StorageFormat};
+use crate::config::AutocompactSettings;
 use crate::error::StoreError;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, FixedOffset, Local, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::fmt;
 use std::path::Path;
+use std::str::FromStr;
 use toly_core::{
     AccountId, AccountTelemetrySummary, AutocompactMode, ProviderKind, SessionTelemetrySummary,
     TokenUsage, model_profile_key,
@@ -143,6 +146,182 @@ pub struct ModelCalibrationSummary {
     pub brt_triggered_count: u64,
     pub brt_defer_count: u64,
     pub total_estimated_savings_usd: f64,
+}
+
+/// Dimension used to aggregate captured telemetry history.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TelemetryGroupBy {
+    #[default]
+    Provider,
+    Account,
+    Model,
+    Day,
+    Month,
+    Mode,
+}
+
+impl TelemetryGroupBy {
+    /// All grouping dimensions in tab/cycle order.
+    pub const ALL: [Self; 6] = [
+        Self::Provider,
+        Self::Account,
+        Self::Model,
+        Self::Day,
+        Self::Month,
+        Self::Mode,
+    ];
+
+    /// Canonical identifier for CLI flags, JSON output, and tab labels.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Provider => "provider",
+            Self::Account => "account",
+            Self::Model => "model",
+            Self::Day => "day",
+            Self::Month => "month",
+            Self::Mode => "mode",
+        }
+    }
+
+    /// Whether buckets represent chronological dates sorted oldest-to-newest.
+    #[must_use]
+    pub const fn is_chronological(self) -> bool {
+        matches!(self, Self::Day | Self::Month)
+    }
+}
+
+impl fmt::Display for TelemetryGroupBy {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl FromStr for TelemetryGroupBy {
+    type Err = String;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "provider" => Ok(Self::Provider),
+            "account" => Ok(Self::Account),
+            "model" => Ok(Self::Model),
+            "day" | "date" => Ok(Self::Day),
+            "month" => Ok(Self::Month),
+            "mode" => Ok(Self::Mode),
+            _ => Err(format!(
+                "invalid telemetry group-by '{raw}'; expected provider, account, model, day, month or mode"
+            )),
+        }
+    }
+}
+
+/// Aggregated captured usage, spend, and savings metrics for one bucket.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TelemetryGroupStats {
+    pub key: String,
+    pub sessions: u64,
+    pub turns: u64,
+    pub compactions: u64,
+    pub usage: TokenUsage,
+    pub peak_context_tokens: u64,
+    pub reported_cost_usd: f64,
+    pub estimated_cost_usd: f64,
+    pub cache_saved_eq_tokens: f64,
+    pub cache_saved_usd: f64,
+    pub brt_triggered_count: u64,
+    pub brt_triggered_saved_eq_tokens: f64,
+    pub brt_triggered_saved_usd: f64,
+    pub brt_advised_count: u64,
+    pub brt_advised_saved_eq_tokens: f64,
+    pub brt_advised_saved_usd: f64,
+    pub brt_defer_count: u64,
+}
+
+impl TelemetryGroupStats {
+    fn new(key: impl Into<String>) -> Self {
+        Self {
+            key: key.into(),
+            ..Self::default()
+        }
+    }
+
+    /// Realized equivalent context tokens saved across prompt caching and triggered BRT compactions.
+    #[must_use]
+    pub fn total_saved_eq_tokens(&self) -> f64 {
+        self.cache_saved_eq_tokens + self.brt_triggered_saved_eq_tokens
+    }
+
+    /// Realized USD saved across prompt caching and triggered BRT compactions.
+    #[must_use]
+    pub fn total_saved_usd(&self) -> f64 {
+        self.cache_saved_usd + self.brt_triggered_saved_usd
+    }
+
+    /// Realized savings plus passive BRT `compact` opportunity USD.
+    #[must_use]
+    pub fn total_potential_saved_usd(&self) -> f64 {
+        self.total_saved_usd() + self.brt_advised_saved_usd.max(0.0)
+    }
+
+    /// Billed cost when available, otherwise profile-estimated USD spend.
+    #[must_use]
+    pub fn effective_cost_usd(&self) -> f64 {
+        if self.reported_cost_usd > 0.0 {
+            self.reported_cost_usd
+        } else {
+            self.estimated_cost_usd
+        }
+    }
+
+    /// Cache hit percentage (`0.0..=100.0`) across all turns in this group.
+    #[must_use]
+    pub fn cache_hit_percent(&self) -> Option<f64> {
+        self.usage.cache_hit_percent()
+    }
+
+    fn record_session(
+        &mut self,
+        ses: &RecordedSessionTelemetry,
+        autocompact: &AutocompactSettings,
+    ) {
+        self.sessions = self.sessions.saturating_add(1);
+        self.turns = self.turns.saturating_add(ses.turns);
+        self.compactions = self.compactions.saturating_add(ses.compaction_count);
+        self.usage.add_assign(&ses.usage);
+        self.peak_context_tokens = self.peak_context_tokens.max(ses.peak_context_tokens);
+        if let Some(cost) = ses.reported_cost_usd {
+            self.reported_cost_usd += cost;
+        }
+        let profile = autocompact.resolve_model_profile(ses.provider, ses.model.as_deref());
+        self.estimated_cost_usd += profile.estimated_usd(&ses.usage);
+        self.cache_saved_eq_tokens += profile.cache_saved_eq_tokens(&ses.usage);
+        self.cache_saved_usd += profile.cache_saved_usd(&ses.usage);
+    }
+
+    fn record_event(&mut self, ev: &CompactionEventRecord) {
+        let delta = ev.expected_delta_units.max(0.0);
+        let usd = ev.estimated_savings_usd.unwrap_or(0.0).max(0.0);
+        if ev.decision == "defer" {
+            self.brt_defer_count = self.brt_defer_count.saturating_add(1);
+        } else if ev.external_triggered || ev.decision == "triggered" {
+            self.brt_triggered_count = self.brt_triggered_count.saturating_add(1);
+            self.brt_triggered_saved_eq_tokens += delta;
+            self.brt_triggered_saved_usd += usd;
+        } else if ev.decision == "compact" {
+            self.brt_advised_count = self.brt_advised_count.saturating_add(1);
+            self.brt_advised_saved_eq_tokens += delta;
+            self.brt_advised_saved_usd += usd;
+        }
+    }
+}
+
+/// Complete grouped aggregation report over captured telemetry history.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TelemetryAggregateReport {
+    pub group_by: TelemetryGroupBy,
+    pub totals: TelemetryGroupStats,
+    pub groups: Vec<TelemetryGroupStats>,
 }
 
 impl TelemetryStore {
@@ -324,6 +503,124 @@ impl TelemetryStore {
         report
     }
 
+    /// Aggregates captured sessions and compaction events grouped by `group_by` in local time.
+    #[must_use]
+    pub fn summarize_local(
+        &self,
+        group_by: TelemetryGroupBy,
+        autocompact: &AutocompactSettings,
+    ) -> TelemetryAggregateReport {
+        let offset = Local::now().offset().local_minus_utc();
+        self.summarize_by(group_by, autocompact, offset)
+    }
+
+    /// Aggregates captured sessions and compaction events grouped by `group_by` using `utc_offset_secs`.
+    #[must_use]
+    pub fn summarize_by(
+        &self,
+        group_by: TelemetryGroupBy,
+        autocompact: &AutocompactSettings,
+        utc_offset_secs: i32,
+    ) -> TelemetryAggregateReport {
+        self.summarize_filtered_by(group_by, None, autocompact, utc_offset_secs)
+    }
+
+    /// Computes a daily chronological series in local time restricted to items matching `(filter_by, filter_key)`.
+    #[must_use]
+    pub fn group_daily_series_local(
+        &self,
+        filter_by: TelemetryGroupBy,
+        filter_key: &str,
+        autocompact: &AutocompactSettings,
+    ) -> TelemetryAggregateReport {
+        let offset = Local::now().offset().local_minus_utc();
+        self.group_daily_series(filter_by, filter_key, autocompact, offset)
+    }
+
+    /// Computes a daily chronological series restricted to items matching `(filter_by, filter_key)`.
+    #[must_use]
+    pub fn group_daily_series(
+        &self,
+        filter_by: TelemetryGroupBy,
+        filter_key: &str,
+        autocompact: &AutocompactSettings,
+        utc_offset_secs: i32,
+    ) -> TelemetryAggregateReport {
+        self.summarize_filtered_by(
+            TelemetryGroupBy::Day,
+            Some((filter_by, filter_key)),
+            autocompact,
+            utc_offset_secs,
+        )
+    }
+
+    fn summarize_filtered_by(
+        &self,
+        group_by: TelemetryGroupBy,
+        filter: Option<(TelemetryGroupBy, &str)>,
+        autocompact: &AutocompactSettings,
+        utc_offset_secs: i32,
+    ) -> TelemetryAggregateReport {
+        let offset = FixedOffset::east_opt(utc_offset_secs)
+            .unwrap_or_else(|| FixedOffset::east_opt(0).expect("utc offset"));
+        let mut session_modes: BTreeMap<(String, String), AutocompactMode> = BTreeMap::new();
+        for ev in &self.compaction_events {
+            session_modes.insert(
+                (ev.account_id.as_str().to_owned(), ev.session_id.clone()),
+                ev.mode,
+            );
+        }
+
+        let mut totals = TelemetryGroupStats::new("total");
+        let mut buckets: BTreeMap<String, TelemetryGroupStats> = BTreeMap::new();
+
+        for ses in self.sessions.values() {
+            if let Some((f_dim, f_key)) = filter
+                && session_group_key(ses, f_dim, &session_modes, autocompact, offset) != f_key
+            {
+                continue;
+            }
+            let key = session_group_key(ses, group_by, &session_modes, autocompact, offset);
+            totals.record_session(ses, autocompact);
+            buckets
+                .entry(key.clone())
+                .or_insert_with(|| TelemetryGroupStats::new(key))
+                .record_session(ses, autocompact);
+        }
+
+        for ev in &self.compaction_events {
+            if let Some((f_dim, f_key)) = filter
+                && event_group_key(ev, f_dim, offset) != f_key
+            {
+                continue;
+            }
+            let key = event_group_key(ev, group_by, offset);
+            totals.record_event(ev);
+            buckets
+                .entry(key.clone())
+                .or_insert_with(|| TelemetryGroupStats::new(key))
+                .record_event(ev);
+        }
+
+        let mut groups: Vec<TelemetryGroupStats> = buckets.into_values().collect();
+        if group_by.is_chronological() {
+            groups.sort_by(|a, b| a.key.cmp(&b.key));
+        } else {
+            groups.sort_by(|a, b| {
+                b.total_saved_usd()
+                    .total_cmp(&a.total_saved_usd())
+                    .then_with(|| b.turns.cmp(&a.turns))
+                    .then_with(|| a.key.cmp(&b.key))
+            });
+        }
+
+        TelemetryAggregateReport {
+            group_by,
+            totals,
+            groups,
+        }
+    }
+
     fn upsert_session(
         &mut self,
         account_id: &AccountId,
@@ -420,6 +717,67 @@ impl TelemetryStore {
             self.sessions.remove(&key);
         }
     }
+}
+
+fn resolve_group_key(
+    dim: TelemetryGroupBy,
+    provider: ProviderKind,
+    account_id: &AccountId,
+    model: Option<&str>,
+    mode: AutocompactMode,
+    timestamp: DateTime<Utc>,
+    offset: FixedOffset,
+) -> String {
+    match dim {
+        TelemetryGroupBy::Provider => provider.as_str().to_owned(),
+        TelemetryGroupBy::Account => account_id.as_str().to_owned(),
+        TelemetryGroupBy::Model => model_profile_key(provider, model.unwrap_or("default")),
+        TelemetryGroupBy::Day => timestamp
+            .with_timezone(&offset)
+            .format("%Y-%m-%d")
+            .to_string(),
+        TelemetryGroupBy::Month => timestamp.with_timezone(&offset).format("%Y-%m").to_string(),
+        TelemetryGroupBy::Mode => mode.as_str().to_owned(),
+    }
+}
+
+fn session_group_key(
+    ses: &RecordedSessionTelemetry,
+    dim: TelemetryGroupBy,
+    session_modes: &BTreeMap<(String, String), AutocompactMode>,
+    autocompact: &AutocompactSettings,
+    offset: FixedOffset,
+) -> String {
+    let mode = session_modes
+        .get(&(ses.account_id.as_str().to_owned(), ses.session_id.clone()))
+        .copied()
+        .unwrap_or_else(|| autocompact.mode_for(ses.provider, &ses.account_id));
+    let ts = ses.last_activity.unwrap_or(ses.updated_at);
+    resolve_group_key(
+        dim,
+        ses.provider,
+        &ses.account_id,
+        ses.model.as_deref(),
+        mode,
+        ts,
+        offset,
+    )
+}
+
+fn event_group_key(
+    ev: &CompactionEventRecord,
+    dim: TelemetryGroupBy,
+    offset: FixedOffset,
+) -> String {
+    resolve_group_key(
+        dim,
+        ev.provider,
+        &ev.account_id,
+        ev.model.as_deref(),
+        ev.mode,
+        ev.timestamp,
+        offset,
+    )
 }
 
 fn median_u64(values: &mut [u64]) -> u64 {
@@ -610,5 +968,152 @@ mod tests {
         assert_eq!(row.brt_triggered_count, 1);
         assert_eq!(row.brt_defer_count, 1);
         assert!((row.total_estimated_savings_usd - 0.15).abs() < 1e-9);
+    }
+
+    fn sample_analytics_store() -> TelemetryStore {
+        use chrono::TimeZone;
+
+        let mut store = TelemetryStore::default();
+        let claude_acc: AccountId = "claude-work".parse().expect("id");
+        let codex_acc: AccountId = "codex-main".parse().expect("id");
+        let day1 = Utc.with_ymd_and_hms(2026, 11, 30, 15, 0, 0).unwrap();
+        let day2 = Utc.with_ymd_and_hms(2026, 12, 2, 18, 0, 0).unwrap();
+
+        let mut s1 = SessionTelemetrySummary {
+            session_id: "ses-c".to_owned(),
+            model: Some("claude-opus-5-5".to_owned()),
+            reported_cost_usd: Some(0.50),
+            ..SessionTelemetrySummary::default()
+        };
+        s1.record_turn(
+            Some(day1),
+            TokenUsage {
+                uncached_input: 10_000,
+                cache_read: 500_000,
+                cache_write_5m: 50_000,
+                output: 5_000,
+                ..TokenUsage::default()
+            },
+            Some(ContextOccupancy {
+                context_tokens: 140_000,
+                context_window: Some(1_000_000),
+            }),
+        );
+        store.record_session_snapshot(&claude_acc, ProviderKind::Claude, &s1, day1);
+
+        let mut s2 = SessionTelemetrySummary {
+            session_id: "ses-x".to_owned(),
+            model: Some("gpt-5.3-codex".to_owned()),
+            reported_cost_usd: None,
+            ..SessionTelemetrySummary::default()
+        };
+        s2.record_turn(
+            Some(day2),
+            TokenUsage {
+                uncached_input: 20_000,
+                cache_read: 400_000,
+                cache_write_5m: 20_000,
+                output: 4_000,
+                ..TokenUsage::default()
+            },
+            Some(ContextOccupancy {
+                context_tokens: 180_000,
+                context_window: Some(400_000),
+            }),
+        );
+        store.record_session_snapshot(&codex_acc, ProviderKind::Codex, &s2, day2);
+
+        for (ts, acc, prov, model, sid, mode, decision, delta, usd, triggered) in [
+            (
+                day1,
+                claude_acc,
+                ProviderKind::Claude,
+                "claude-opus-5-5",
+                "ses-c",
+                AutocompactMode::Adaptive,
+                "triggered",
+                60_000.0,
+                0.24,
+                true,
+            ),
+            (
+                day2,
+                codex_acc,
+                ProviderKind::Codex,
+                "gpt-5.3-codex",
+                "ses-x",
+                AutocompactMode::Observe,
+                "compact",
+                30_000.0,
+                0.06,
+                false,
+            ),
+        ] {
+            store.record_compaction_event(CompactionEventRecord {
+                timestamp: ts,
+                account_id: acc,
+                provider: prov,
+                model: Some(model.to_owned()),
+                session_id: sid.to_owned(),
+                mode,
+                context_tokens: 140_000,
+                context_window: Some(400_000),
+                decision: decision.to_owned(),
+                expected_delta_units: delta,
+                estimated_savings_usd: Some(usd),
+                break_even_turns: Some(4.0),
+                cache_cold: false,
+                external_triggered: triggered,
+            });
+        }
+        store
+    }
+
+    #[test]
+    fn summarize_by_groups_and_builds_daily_series_across_all_dimensions() {
+        use crate::config::AutocompactSettings;
+
+        let store = sample_analytics_store();
+
+        let cfg = AutocompactSettings::default();
+        let by_provider = store.summarize_by(TelemetryGroupBy::Provider, &cfg, 0);
+        assert_eq!(by_provider.groups.len(), 2);
+        assert!(by_provider.totals.cache_saved_eq_tokens > 800_000.0);
+        assert!((by_provider.totals.brt_triggered_saved_usd - 0.24).abs() < 1e-9);
+        assert!((by_provider.totals.brt_advised_saved_usd - 0.06).abs() < 1e-9);
+
+        let by_account = store.summarize_by(TelemetryGroupBy::Account, &cfg, 0);
+        assert!(by_account.groups.iter().any(|g| g.key == "claude-work"));
+        assert!(by_account.groups.iter().any(|g| g.key == "codex-main"));
+
+        let by_model = store.summarize_by(TelemetryGroupBy::Model, &cfg, 0);
+        assert!(
+            by_model
+                .groups
+                .iter()
+                .any(|g| g.key == "claude/claude-opus-5-5")
+        );
+        assert!(
+            by_model
+                .groups
+                .iter()
+                .any(|g| g.key == "codex/gpt-5.3-codex")
+        );
+
+        let by_day = store.summarize_by(TelemetryGroupBy::Day, &cfg, 0);
+        let day_keys: Vec<_> = by_day.groups.iter().map(|g| g.key.as_str()).collect();
+        assert_eq!(day_keys, vec!["2026-11-30", "2026-12-02"]);
+
+        let by_month = store.summarize_by(TelemetryGroupBy::Month, &cfg, 0);
+        let month_keys: Vec<_> = by_month.groups.iter().map(|g| g.key.as_str()).collect();
+        assert_eq!(month_keys, vec!["2026-11", "2026-12"]);
+
+        let by_mode = store.summarize_by(TelemetryGroupBy::Mode, &cfg, 0);
+        assert!(by_mode.groups.iter().any(|g| g.key == "adaptive"));
+        assert!(by_mode.groups.iter().any(|g| g.key == "observe"));
+
+        let claude_daily = store.group_daily_series(TelemetryGroupBy::Provider, "claude", &cfg, 0);
+        assert_eq!(claude_daily.groups.len(), 1);
+        assert_eq!(claude_daily.groups[0].key, "2026-11-30");
     }
 }
