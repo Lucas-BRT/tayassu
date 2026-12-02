@@ -440,27 +440,6 @@ fn the_detail_says_what_an_account_shares() {
     let mut older = account(ProviderKind::Codex);
     older.sharing = Sharing::Legacy;
     assert!(sharing_lines(&older)[0].contains("older account"));
-
-    let mut custom = account(ProviderKind::Custom);
-    custom.sharing = Sharing::Allowlist;
-    assert!(sharing_lines(&custom)[0].contains("the home is not shared"));
-    custom.login_paths = vec![RelativeLink::declared(".tool/auth")];
-    let lines = sharing_lines(&custom);
-    assert_eq!(lines[1], "logins   .tool/auth");
-    assert!(lines[2].starts_with("limit"));
-
-    // Many paths go on further lines, none of which is wider than the screen.
-    custom.login_paths = (0..6)
-        .map(|i| format!(".config/tool-{i}/auth.json").parse().expect("link"))
-        .collect();
-    let lines = sharing_lines(&custom);
-    for path in &custom.login_paths {
-        assert!(
-            lines.iter().any(|line| line.contains(path.as_str())),
-            "{lines:?}"
-        );
-    }
-    assert!(lines.iter().all(|line| line.len() <= 75), "{lines:?}");
 }
 
 #[test]
@@ -721,7 +700,6 @@ fn choosing_a_provider_and_enter_is_enough_to_add_an_account() {
                 binary: None,
                 share: Vec::new(),
                 isolate_tools: false,
-                login_paths: Vec::new(),
                 replace_login: false,
             },
             log_in: true,
@@ -738,8 +716,8 @@ fn the_form_shows_the_default_name_the_limit_and_a_leftover_profile() {
     let world = ready_and_logged_out();
     let mut state = AccountsState::default();
     world.press(&mut state, KeyCode::Char('a'));
-    // From claude back to custom, then to opencode.
-    press_all(&world, &mut state, &[KeyCode::Left, KeyCode::Left]);
+    // From claude back to opencode.
+    world.press(&mut state, KeyCode::Left);
     state.set_add_preview(AddPreview {
         default_id: "opencode-2".parse().expect("id"),
         saved_login: true,
@@ -781,7 +759,7 @@ fn the_form_shows_the_default_name_the_limit_and_a_leftover_profile() {
 }
 
 #[test]
-fn a_custom_account_asks_for_its_login_paths_and_advanced_values_are_typed() {
+fn advanced_values_are_typed_in_add_form() {
     let world = ready_and_logged_out();
     let mut state = AccountsState::default();
     world.press(&mut state, KeyCode::Char('a'));
@@ -790,12 +768,8 @@ fn a_custom_account_asks_for_its_login_paths_and_advanced_values_are_typed() {
     world.press(&mut state, KeyCode::Down);
     assert_eq!(
         world.press(&mut state, KeyCode::Char('m')),
-        AccountsEffect::PreviewAdd(ProviderKind::Custom, Some("m".parse().expect("id")))
+        AccountsEffect::PreviewAdd(ProviderKind::Opencode, Some("m".parse().expect("id")))
     );
-    world.press(&mut state, KeyCode::Down);
-    typed(&world, &mut state, ".mine/token, .mine/key");
-    world.press(&mut state, KeyCode::Down);
-    typed(&world, &mut state, "mycli");
     // log in, tools, advanced
     press_all(
         &world,
@@ -818,15 +792,13 @@ fn a_custom_account_asks_for_its_login_paths_and_advanced_values_are_typed() {
     );
     typed(&world, &mut state, "7");
     world.press(&mut state, KeyCode::Down);
+    typed(&world, &mut state, "mycli");
+    world.press(&mut state, KeyCode::Down);
     typed(&world, &mut state, "notes");
 
     let addition = added(world.press(&mut state, KeyCode::Enter));
 
     assert!(!addition.log_in);
-    assert_eq!(
-        addition.account.login_paths,
-        [".mine/token", ".mine/key"].map(RelativeLink::declared)
-    );
     assert_eq!(addition.account.binary.as_deref(), Some("mycli"));
     assert_eq!(addition.account.label, "Mine".parse().expect("label"));
     assert_eq!(addition.account.priority, Priority::new(7));

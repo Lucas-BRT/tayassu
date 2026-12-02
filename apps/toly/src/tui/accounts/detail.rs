@@ -14,36 +14,12 @@ use ratatui::text::Line;
 use ratatui::widgets::{Paragraph, Wrap};
 use toly_core::{AccountConfig, ProviderKind};
 
-/// Columns of the values after the names of the sharing lines.
-const VALUE_WIDTH: usize = 64;
 /// Columns of an edit field line that its value cannot use.
 const FIELD_MARGIN: usize = 16;
 /// Bytes of one size unit in the next one.
 const BYTES_PER_STEP: u64 = 1024;
 /// Most active cooldowns listed.
 const MAX_COOLDOWNS: usize = 2;
-
-/// `items` after `name`, continuing on further lines so that none is cut off.
-fn listed(name: &str, items: &[impl ToString]) -> Vec<String> {
-    let mut values: Vec<String> = Vec::new();
-    for item in items.iter().map(ToString::to_string) {
-        match values.last_mut() {
-            Some(line) if line.len() + item.len() + 2 <= VALUE_WIDTH => {
-                line.push_str(", ");
-                line.push_str(&item);
-            }
-            _ => values.push(item),
-        }
-    }
-    values
-        .into_iter()
-        .enumerate()
-        .map(|(row, value)| {
-            let name = if row == 0 { name } else { "" };
-            format!("{name:<9}{value}")
-        })
-        .collect()
-}
 
 /// A folder size in the largest unit that keeps it at least 1.
 fn size_text(size: FolderSize) -> String {
@@ -66,7 +42,6 @@ fn size_text(size: FolderSize) -> String {
 
 /// What the profile of `account` takes from the real home, in words.
 pub(super) fn sharing_lines(account: &AccountConfig) -> Vec<String> {
-    let custom = account.provider == ProviderKind::Custom;
     let mode = if account.sharing.is_legacy() {
         "older account: shares as when it was added (see toly doctor)"
     } else if account.isolates_tools() {
@@ -76,15 +51,10 @@ pub(super) fn sharing_lines(account: &AccountConfig) -> Vec<String> {
             }
             _ => "isolated: only the provider allowlist is shared",
         }
-    } else if custom && account.login_paths.is_empty() {
-        "no login path declared: the home is not shared"
     } else {
         "default: everything is shared but the provider login"
     };
     let mut lines = vec![format!("sharing  {mode}")];
-    if custom && !account.login_paths.is_empty() {
-        lines.extend(listed("logins", &account.login_paths));
-    }
     lines.extend(provider_limit(account.provider).map(|limit| format!("limit    {limit}")));
     lines
 }
@@ -98,7 +68,6 @@ pub(super) const fn provider_limit(provider: ProviderKind) -> Option<&'static st
         ProviderKind::Opencode => {
             Some("its keyring use and some API key variables are not blocked")
         }
-        ProviderKind::Custom => Some("only the declared login paths are separated"),
         ProviderKind::Claude | ProviderKind::Codex => None,
     }
 }

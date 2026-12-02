@@ -157,8 +157,8 @@ const OPENCODE_SPEC: ProviderSpec = ProviderSpec {
 pub struct OpencodeAdapter;
 
 impl Provider for OpencodeAdapter {
-    fn arg_dialect(&self) -> Option<&'static dyn ArgDialect> {
-        Some(&dialect::DIALECT)
+    fn arg_dialect(&self) -> &'static dyn ArgDialect {
+        &dialect::DIALECT
     }
 
     fn kind(&self) -> ProviderKind {

@@ -23,7 +23,6 @@ pub(crate) struct NewAccount {
     pub(crate) binary: Option<String>,
     pub(crate) share: Vec<RelativeLink>,
     pub(crate) isolate_tools: bool,
-    pub(crate) login_paths: Vec<RelativeLink>,
     /// A login saved under this name may be deleted.
     pub(crate) replace_login: bool,
 }
@@ -53,18 +52,6 @@ pub(crate) fn register(
         account.binary_override = new.binary;
         account.shared_home_links = new.share;
         account.isolate_tools = new.isolate_tools;
-        account.login_paths = new.login_paths;
-        if provider == ProviderKind::Custom {
-            if account.login_paths.is_empty() && !account.isolate_tools {
-                bail!(
-                    "custom accounts need --login-path <PATH>, relative to your home, so that \
-                         the rest of it can be shared; use --isolate-tools to share only the paths \
-                         you declare with --share"
-                );
-            }
-        } else if !account.login_paths.is_empty() {
-            bail!("--login-path only applies to custom accounts; {provider} logins are known");
-        }
 
         let adapter = AdapterRegistry.adapter_for(provider);
         if !account.shared_home_links.is_empty() && adapter.spec().native_env_var.is_some() {

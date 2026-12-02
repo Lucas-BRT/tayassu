@@ -34,41 +34,15 @@ const HOST_LOGIN_FILES: &[&str] = &[
     ".local/share/opencode/opencode.db",
     ".local/share/keyrings/login.keyring",
     ".aws/credentials",
-    ".custom-cli/token",
-    ".config/custom-cli/token",
-    ".local/share/custom-cli/token",
-    ".custom-clirc",
 ];
 
-/// Login of a made-up custom CLI, in the layouts such tools use.
-const CUSTOM_LOGIN_PATHS: &[&str] = &[
-    ".custom-cli",
-    ".config/custom-cli",
-    ".local/share/custom-cli",
-    ".custom-clirc",
-];
-
-/// Credential files in [`HOST_LOGIN_FILES`] that belong to the made-up custom CLI.
-const CUSTOM_CLI_LOGIN_FILES: &[&str] = &[
-    ".custom-cli/token",
-    ".config/custom-cli/token",
-    ".local/share/custom-cli/token",
-    ".custom-clirc",
-];
-
-/// Cloud credential files that `opencode` reads, but `agy` and custom CLIs do not.
+/// Cloud credential files that `opencode` reads, but `agy` does not.
 const AWS_LOGIN_FILE: &str = ".aws/credentials";
 
 /// Fixture logins that are not a way for `provider` to sign in.
 fn unrelated_logins(provider: ProviderKind) -> Vec<&'static str> {
-    let custom_cli = CUSTOM_CLI_LOGIN_FILES.iter().copied();
     match provider {
-        ProviderKind::Agy => custom_cli.chain([AWS_LOGIN_FILE]).collect(),
-        ProviderKind::Opencode => custom_cli.collect(),
-        ProviderKind::Custom => vec![
-            AWS_LOGIN_FILE,
-            ".config/gcloud/application_default_credentials.json",
-        ],
+        ProviderKind::Agy => vec![AWS_LOGIN_FILE],
         _ => Vec::new(),
     }
 }
@@ -260,10 +234,7 @@ fn new_accounts_see_no_host_login_for_any_provider() {
         for rel in unrelated_logins(provider) {
             fs::remove_file(fixture.path().join(rel)).expect("remove unrelated fixture");
         }
-        let mut new = account("new", provider);
-        if provider == ProviderKind::Custom {
-            new.login_paths = owned(CUSTOM_LOGIN_PATHS);
-        }
+        let new = account("new", provider);
         let env = fixture.prepared(&new);
         assert_no_host_login(&env);
         assert_eq!(
@@ -396,14 +367,7 @@ fn new_copilot_account_shares_the_host_gh_configuration_by_default() {
 #[test]
 fn isolating_tools_gives_every_provider_a_private_gh_configuration() {
     let fixture = Fixture::new();
-    for provider in [
-        ProviderKind::Agy,
-        ProviderKind::Claude,
-        ProviderKind::Codex,
-        ProviderKind::Copilot,
-        ProviderKind::Opencode,
-        ProviderKind::Custom,
-    ] {
+    for provider in ProviderKind::ALL {
         let mut isolated = account(&format!("isolated-{provider}"), provider);
         isolated.isolate_tools = true;
         let env = fixture.prepared(&isolated);
@@ -415,11 +379,11 @@ fn isolating_tools_gives_every_provider_a_private_gh_configuration() {
 #[test]
 fn isolating_tools_leaves_the_tooling_list_out_of_a_fake_home() {
     let fixture = Fixture::new();
-    let mut custom = account("isolated", ProviderKind::Custom);
-    let shared = fixture.prepared(&custom);
+    let mut agy = account("isolated", ProviderKind::Agy);
+    let shared = fixture.prepared(&agy);
     assert_visible(&shared, TOOLING_FILES);
-    custom.isolate_tools = true;
-    let env = fixture.prepared(&custom);
+    agy.isolate_tools = true;
+    let env = fixture.prepared(&agy);
     for rel in TOOLING_FILES {
         assert!(
             !env.state_root().join(rel).exists(),
@@ -435,15 +399,8 @@ fn new_accounts_share_every_other_tool_by_default() {
     for rel in OTHER_TOOL_FILES {
         write(fixture.path(), rel, SHARED);
     }
-    for provider in [
-        ProviderKind::Agy,
-        ProviderKind::Opencode,
-        ProviderKind::Custom,
-    ] {
-        let mut new = account(&format!("new-{provider}"), provider);
-        if provider == ProviderKind::Custom {
-            new.login_paths = owned(CUSTOM_LOGIN_PATHS);
-        }
+    for provider in [ProviderKind::Agy, ProviderKind::Opencode] {
+        let new = account(&format!("new-{provider}"), provider);
         let env = fixture.prepared(&new);
         assert_visible(&env, TOOLING_FILES);
         assert_visible(&env, OTHER_TOOL_FILES);
@@ -454,29 +411,6 @@ fn new_accounts_share_every_other_tool_by_default() {
             "{provider} sees another provider's login"
         );
     }
-}
-
-#[test]
-fn a_custom_login_path_stays_private_to_the_account() {
-    let fixture = Fixture::new();
-    let mut custom = account("new", ProviderKind::Custom);
-    custom.login_paths = owned(CUSTOM_LOGIN_PATHS);
-    let env = fixture.prepared(&custom);
-    for rel in CUSTOM_LOGIN_PATHS {
-        assert!(!env.state_root().join(rel).exists(), "{rel} is shared");
-    }
-
-    write(
-        &env.state_root(),
-        ".config/custom-cli/token",
-        "PROFILE-LOGIN",
-    );
-    let env = fixture.prepared(&custom);
-    let token = env.state_root().join(".config/custom-cli/token");
-    assert_eq!(fs::read_to_string(token).expect("token"), "PROFILE-LOGIN");
-    assert_eq!(find_backups(&env.state_root()), Vec::<PathBuf>::new());
-    let host = fixture.path().join(".config/custom-cli/token");
-    assert_eq!(fs::read_to_string(host).expect("host"), HOST_LOGIN);
 }
 
 #[test]
@@ -521,21 +455,6 @@ fn new_opencode_account_filters_its_mixed_config() {
 }
 
 #[test]
-fn custom_account_without_a_login_path_does_not_share_the_home() {
-    let fixture = Fixture::new();
-    write(fixture.path(), ".my-notes/a", SHARED);
-    let mut custom = account("new", ProviderKind::Custom);
-    let env = fixture.prepared(&custom);
-    assert_visible(&env, TOOLING_FILES);
-    assert!(!env.state_root().join(".my-notes").exists());
-    assert!(!env.state_root().join(".agents").exists());
-
-    custom.shared_home_links = owned(&[".my-notes"]);
-    let env = fixture.prepared(&custom);
-    assert_visible(&env, &[".my-notes/a"]);
-}
-
-#[test]
 fn declared_paths_cannot_expose_a_known_login() {
     let fixture = Fixture::new();
     for (provider, path) in [
@@ -544,8 +463,6 @@ fn declared_paths_cannot_expose_a_known_login() {
         (ProviderKind::Opencode, ".local/share"),
         (ProviderKind::Opencode, ".config/opencode/opencode.json"),
         (ProviderKind::Opencode, ".aws/credentials"),
-        (ProviderKind::Custom, ".local/share/keyrings"),
-        (ProviderKind::Custom, ".local/share/toly/profiles"),
     ] {
         let mut account = account("new", provider);
         account.shared_home_links = owned(&[path]);
@@ -563,26 +480,23 @@ fn declared_paths_cannot_expose_a_known_login() {
 fn a_login_in_a_new_profile_is_never_moved_or_relinked() {
     let fixture = Fixture::new();
     let host = fixture.path();
-    fs::remove_dir_all(host.join(".custom-cli")).expect("host starts logged out");
-    let custom = account("new", ProviderKind::Custom);
-    let env = fixture.prepared(&custom);
+    fs::remove_dir_all(host.join(".local/share/opencode")).expect("host starts logged out");
+    let opencode = account("new", ProviderKind::Opencode);
+    let env = fixture.prepared(&opencode);
     let root = env.state_root();
-    write(&root, ".custom-cli/token", "profile-login");
-    write(&root, ".custom-clirc", "profile-login");
+    write(&root, ".local/share/opencode/auth.json", "profile-login");
 
     // The host logs in afterwards.
-    write(host, ".custom-cli/token", HOST_LOGIN);
+    write(host, ".local/share/opencode/auth.json", HOST_LOGIN);
     env.prepare(host).expect("prepare again");
 
-    for rel in [".custom-cli/token", ".custom-clirc"] {
-        assert_eq!(
-            fs::read_to_string(root.join(rel)).expect("login"),
-            "profile-login"
-        );
-    }
+    assert_eq!(
+        fs::read_to_string(root.join(".local/share/opencode/auth.json")).expect("login"),
+        "profile-login"
+    );
     assert_eq!(find_backups(&root), Vec::<PathBuf>::new());
     assert_eq!(
-        fs::read_to_string(host.join(".custom-cli/token")).expect("host"),
+        fs::read_to_string(host.join(".local/share/opencode/auth.json")).expect("host"),
         HOST_LOGIN
     );
 }
@@ -591,24 +505,25 @@ fn a_login_in_a_new_profile_is_never_moved_or_relinked() {
 fn legacy_accounts_keep_mirroring_and_conflict_handling() {
     let fixture = Fixture::new();
     let host = fixture.path();
-    let old = legacy("old", ProviderKind::Custom);
+    write(host, ".npmrc", SHARED);
+    let old = legacy("old", ProviderKind::Agy);
     let root = fixture.profile(&old).state_root();
-    write(&root, ".custom-cli/token", "older-profile-login");
+    write(&root, ".npmrc", "older-profile-npmrc");
 
     let env = fixture.prepared(&old);
 
     assert_eq!(
-        fs::read_to_string(root.join(".custom-clirc")).expect("mirrored"),
-        HOST_LOGIN
+        fs::read_to_string(root.join(".gitconfig")).expect("mirrored"),
+        SHARED
     );
     assert_eq!(
-        fs::read_to_string(root.join(".custom-cli/token")).expect("relinked"),
-        HOST_LOGIN
+        fs::read_to_string(root.join(".npmrc")).expect("relinked"),
+        SHARED
     );
     assert_eq!(find_backups(&env.state_root()).len(), 1);
     assert_eq!(
-        fs::read_to_string(host.join(".custom-clirc")).expect("host"),
-        HOST_LOGIN
+        fs::read_to_string(host.join(".gitconfig")).expect("host"),
+        SHARED
     );
 }
 
@@ -639,9 +554,9 @@ fn legacy_accounts_keep_their_environment_and_seed_files() {
 #[test]
 fn recreating_a_legacy_profile_drops_its_links_to_the_host() {
     let fixture = Fixture::new();
-    fixture.prepared(&legacy("reused", ProviderKind::Custom));
+    fixture.prepared(&legacy("reused", ProviderKind::Opencode));
 
-    let env = fixture.prepared(&account("reused", ProviderKind::Custom));
+    let env = fixture.prepared(&account("reused", ProviderKind::Opencode));
 
     assert_no_host_login(&env);
     for rel in HOST_LOGIN_FILES {
@@ -676,7 +591,7 @@ fn the_link_a_migration_leaves_never_exposes_the_profiles() {
         assert!(!shared.state_root().join(rel).exists(), "{rel} is shared");
     }
 
-    let mut declared = account("declared", ProviderKind::Custom);
+    let mut declared = account("declared", ProviderKind::Agy);
     declared.shared_home_links = owned(&[".local/share/tayassu"]);
     assert!(matches!(
         place(&declared).prepare(fixture.path()),

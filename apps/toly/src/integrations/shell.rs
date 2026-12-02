@@ -22,7 +22,7 @@ use std::path::PathBuf;
 use toly_core::ProviderKind;
 
 /// Default providers wrapped by `toly activate` when `--provider` is omitted.
-pub const DEFAULT_SHELL_PROVIDERS: &[ProviderKind] = &ProviderKind::BUILTIN;
+pub const DEFAULT_SHELL_PROVIDERS: &[ProviderKind] = &ProviderKind::ALL;
 
 /// A shell toly can activate: wrapper functions, completion and one-time installation.
 pub trait Shell {

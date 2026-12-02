@@ -119,10 +119,7 @@ impl ProviderSpec {
         let mirror = match account.sharing {
             Sharing::Legacy => account.mirror_home,
             // Everything but logins is shared, so the login location must be known.
-            Sharing::Allowlist => {
-                !account.isolates_tools()
-                    && (account.provider != ProviderKind::Custom || !account.login_paths.is_empty())
-            }
+            Sharing::Allowlist => !account.isolates_tools(),
         };
         env.with_mirror(mirror)
             .with_kept_profile_entries(!account.sharing.is_legacy())
@@ -137,8 +134,7 @@ impl ProviderSpec {
                 allowlist
                     .login_paths
                     .iter()
-                    .map(|path| RelativeLink::declared(path))
-                    .chain(account.login_paths.iter().cloned()),
+                    .map(|path| RelativeLink::declared(path)),
             )
     }
 }

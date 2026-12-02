@@ -43,7 +43,6 @@ fn refresh_intervals_can_be_set_per_provider_and_turned_off() {
     assert_eq!(every(toly_core::ProviderKind::Copilot), Some(seconds(300)));
     assert_eq!(every(toly_core::ProviderKind::Codex), None);
     assert_eq!(every(toly_core::ProviderKind::Agy), Some(seconds(60)));
-    assert_eq!(every(toly_core::ProviderKind::Custom), None);
     let off: AppConfig = toml::from_str("[refresh]\nenabled = false\n").expect("parses");
     assert_eq!(off.refresh.interval(toly_core::ProviderKind::Claude), None);
     assert!(toml::from_str::<AppConfig>("[refresh]\nclaud = 60\n").is_err());
@@ -252,21 +251,21 @@ fn interface_settings_default_to_automatic_animation_without_the_mouse() {
 fn a_stored_path_that_leaves_the_home_stops_the_configuration_from_loading() {
     let dir = TempDir::new().expect("temp dir");
     let path = dir.path().join("config.toml");
-    for field in ["shared_home_links", "login_paths"] {
-        let text = format!(
-            "[[accounts]]\nid = \"a\"\nprovider = \"custom\"\nlabel = \"A\"\n{field} = [\"../secret\"]\n"
-        );
-        std::fs::write(&path, text).expect("write");
+    let text = "[[accounts]]\nid = \"a\"\nprovider = \"claude\"\nlabel = \"A\"\nshared_home_links = [\"../secret\"]\n";
+    std::fs::write(&path, text).expect("write");
 
-        let error = AppConfig::load(&path).expect_err("must be refused");
+    let error = AppConfig::load(&path).expect_err("must be refused");
 
-        let shown = format!(
-            "{error}: {}",
-            std::error::Error::source(&error).map_or_else(String::new, ToString::to_string)
-        );
-        for part in [field, "../secret", "parent directory traversal"] {
-            assert!(shown.contains(part), "{part} is missing from: {shown}");
-        }
+    let shown = format!(
+        "{error}: {}",
+        std::error::Error::source(&error).map_or_else(String::new, ToString::to_string)
+    );
+    for part in [
+        "shared_home_links",
+        "../secret",
+        "parent directory traversal",
+    ] {
+        assert!(shown.contains(part), "{part} is missing from: {shown}");
     }
 }
 

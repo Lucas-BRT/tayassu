@@ -99,8 +99,8 @@ const COPILOT_SPEC: ProviderSpec = ProviderSpec {
 pub struct CopilotAdapter;
 
 impl Provider for CopilotAdapter {
-    fn arg_dialect(&self) -> Option<&'static dyn ArgDialect> {
-        Some(&dialect::DIALECT)
+    fn arg_dialect(&self) -> &'static dyn ArgDialect {
+        &dialect::DIALECT
     }
 
     fn kind(&self) -> ProviderKind {

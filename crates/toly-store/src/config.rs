@@ -229,7 +229,7 @@ impl StatuslineProviders {
             ProviderKind::Claude => self.claude,
             ProviderKind::Codex => self.codex,
             ProviderKind::Opencode => self.opencode,
-            ProviderKind::Copilot | ProviderKind::Custom => false,
+            ProviderKind::Copilot => false,
         }
     }
 
@@ -240,7 +240,7 @@ impl StatuslineProviders {
             ProviderKind::Claude => self.claude = enabled,
             ProviderKind::Codex => self.codex = enabled,
             ProviderKind::Opencode => self.opencode = enabled,
-            ProviderKind::Copilot | ProviderKind::Custom => {}
+            ProviderKind::Copilot => {}
         }
     }
 }
@@ -289,8 +289,7 @@ impl RefreshSettings {
     /// The Claude usage endpoint is reported to reject frequent requests.
     const CLAUDE: RefreshInterval = RefreshInterval::from_mins(10);
 
-    /// The interval chosen for `provider`, whether or not refreshing is on. A custom CLI
-    /// has no quota to read.
+    /// The interval chosen for `provider`, whether or not refreshing is on.
     #[must_use]
     pub const fn chosen(&self, provider: ProviderKind) -> RefreshInterval {
         match provider {
@@ -299,11 +298,10 @@ impl RefreshSettings {
             ProviderKind::Codex => self.codex,
             ProviderKind::Copilot => self.copilot,
             ProviderKind::Opencode => self.opencode,
-            ProviderKind::Custom => RefreshInterval::OFF,
         }
     }
 
-    /// Chooses the interval of `provider`; a custom CLI keeps none.
+    /// Chooses the interval of `provider`.
     pub const fn choose(&mut self, provider: ProviderKind, interval: RefreshInterval) {
         match provider {
             ProviderKind::Agy => self.agy = interval,
@@ -311,7 +309,6 @@ impl RefreshSettings {
             ProviderKind::Codex => self.codex = interval,
             ProviderKind::Copilot => self.copilot = interval,
             ProviderKind::Opencode => self.opencode = interval,
-            ProviderKind::Custom => {}
         }
     }
 

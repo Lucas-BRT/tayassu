@@ -132,8 +132,8 @@ const AGY_SPEC: ProviderSpec = ProviderSpec {
 pub struct AgyAdapter;
 
 impl Provider for AgyAdapter {
-    fn arg_dialect(&self) -> Option<&'static dyn ArgDialect> {
-        Some(&dialect::DIALECT)
+    fn arg_dialect(&self) -> &'static dyn ArgDialect {
+        &dialect::DIALECT
     }
 
     fn kind(&self) -> ProviderKind {

@@ -217,7 +217,7 @@ impl HostDiscovery {
     /// Scans `path_env` and standard user bin directories under `real_home` for known AI CLIs.
     #[must_use]
     pub fn discover_all(self, real_home: &Path, path_env: Option<&OsStr>) -> Vec<DiscoveredAgent> {
-        ProviderKind::BUILTIN
+        ProviderKind::ALL
             .iter()
             .filter_map(|&provider| {
                 let binary_path =

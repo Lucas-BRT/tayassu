@@ -52,8 +52,6 @@ const AGY_SHADES: [Rgb; 3] = [
 const COPILOT_SHADES: [Rgb; 2] = [Rgb::new(0xa4, 0x7a, 0xd6), Rgb::new(0xc3, 0xa3, 0xe8)];
 /// Shell colors of `OpenCode` companions.
 const OPENCODE_SHADES: [Rgb; 2] = [Rgb::new(0xb9, 0xc0, 0xc9), Rgb::new(0x8e, 0x97, 0xa3)];
-/// Shell color of custom CLI companions.
-const CUSTOM_SHADES: [Rgb; 1] = [Rgb::new(0xd6, 0xb2, 0x3e)];
 
 /// Channel levels of the color cube in the 256-color palette.
 const CUBE_LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
@@ -226,7 +224,6 @@ impl Coat {
             ProviderKind::Agy => &AGY_SHADES,
             ProviderKind::Copilot => &COPILOT_SHADES,
             ProviderKind::Opencode => &OPENCODE_SHADES,
-            ProviderKind::Custom => &CUSTOM_SHADES,
         }
     }
 

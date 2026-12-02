@@ -158,14 +158,10 @@ mod tests {
     }
 
     #[test]
-    fn unread_accounts_are_due_at_once_and_disabled_or_custom_ones_never() {
+    fn unread_accounts_are_due_at_once_and_disabled_ones_never() {
         let mut off = account("off", ProviderKind::Codex);
         off.enabled = false;
-        let accounts = [
-            account("new", ProviderKind::Claude),
-            off,
-            account("own", ProviderKind::Custom),
-        ];
+        let accounts = [account("new", ProviderKind::Claude), off];
         let mut schedule = Schedule::new(settings());
 
         let due = schedule.take_due(&accounts, &[], start());

@@ -21,9 +21,7 @@ pub trait Provider: Send + Sync {
     }
 
     /// How the CLI words its arguments, to carry a run over from or to another CLI.
-    fn arg_dialect(&self) -> Option<&'static dyn ArgDialect> {
-        None
-    }
+    fn arg_dialect(&self) -> &'static dyn ArgDialect;
 
     /// What a launch needs beyond running the executable in the profile.
     fn launch_rules(&self) -> Option<&dyn LaunchRules> {
@@ -121,7 +119,7 @@ mod tests {
             assert_eq!(adapter.kind(), kind);
             let auth = matches!(kind, ProviderKind::Agy | ProviderKind::Opencode);
             assert_eq!(adapter.auth_flow().is_some(), auth, "{kind}");
-            let launch = !matches!(kind, ProviderKind::Copilot | ProviderKind::Custom);
+            let launch = kind != ProviderKind::Copilot;
             assert_eq!(adapter.launch_rules().is_some(), launch, "{kind}");
         }
     }

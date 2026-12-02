@@ -8,8 +8,7 @@ replace `claude` with another provider if you use a different one.
 
 - Linux on x86_64 or ARM64.
 - At least one provider CLI already installed: `agy` (Antigravity), `claude`
-  (Claude Code), `codex`, `copilot` (GitHub Copilot) or `opencode`. Your own CLI
-  can be registered as a [custom provider](advanced.md#custom-providers).
+  (Claude Code), `codex`, `copilot` (GitHub Copilot) or `opencode`.
 - For the install script: `bash`, `curl`, `tar` and `sha256sum`.
 - Optional: a `systemd` user session for background probing, and `notify-send`
   for desktop notifications.
