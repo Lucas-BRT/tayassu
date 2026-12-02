@@ -934,3 +934,49 @@ fn an_empty_choice_imports_nothing_and_a_registered_one_cannot_be_marked() {
     assert_eq!(world.press(&mut state, KeyCode::Esc), AccountsEffect::None);
     assert!(state.import.is_none());
 }
+
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(24))]
+
+    #[test]
+    fn accounts_screen_invariants_hold_for_arbitrary_keys_and_sizes(
+        keys in proptest::collection::vec(0usize..10, 0..32),
+        viewport_idx in 0usize..2,
+    ) {
+        use crate::tui::testing::{VIEWPORTS, assert_frame_invariants};
+
+        let world = ready_and_logged_out();
+        let mut state = AccountsState::default();
+        let palette = [
+            KeyCode::Down,
+            KeyCode::Up,
+            KeyCode::Enter,
+            KeyCode::Char('t'),
+            KeyCode::Char('/'),
+            KeyCode::Char('a'),
+            KeyCode::Char('i'),
+            KeyCode::Char('?'),
+            KeyCode::Esc,
+            KeyCode::Tab,
+        ];
+        for idx in keys {
+            let _ = world.press(&mut state, palette[idx]);
+        }
+
+        let theme = Theme::default();
+        let profile = |account: &AccountConfig| format!("~/profiles/{}", account.id);
+        let (w, h) = VIEWPORTS[viewport_idx];
+        assert_frame_invariants(w, h, &["Accounts"], |frame| {
+            AccountsFrame {
+                state: &state,
+                data: world.data(),
+                theme: &theme,
+                probed: None,
+                profile: &profile,
+                status: None,
+                telemetry: None,
+            }
+            .render(frame, frame.area());
+        });
+    }
+}
