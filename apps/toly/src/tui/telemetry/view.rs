@@ -514,6 +514,9 @@ impl TelemetryFrame<'_> {
 
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     fn brt_header_span(&self, account: &AccountTelemetrySummary) -> Option<Span<'static>> {
+        if !self.state.autocompact_mode.collects_telemetry() {
+            return None;
+        }
         let session = match self.state.focus {
             TelemetryFocus::Sessions => self.state.selected_session_summary(),
             TelemetryFocus::Accounts => account.recent_sessions.first(),

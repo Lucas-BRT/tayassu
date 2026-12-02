@@ -119,7 +119,10 @@ impl Interface {
         self.sessions_job = Some(rx);
     }
 
-    fn load_telemetry(&mut self, host: &impl Host, focus: Option<&AccountId>) {
+    fn load_telemetry(&mut self, host: &mut impl Host, focus: Option<&AccountId>) {
+        if let Ok(prefs) = host.preferences() {
+            self.telemetry.set_autocompact_mode(prefs.autocompact_mode);
+        }
         let summaries = host.account_telemetry(None);
         for item in &summaries {
             self.account_telemetry

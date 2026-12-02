@@ -47,7 +47,12 @@ impl Execute for Telemetry {
             return Ok(());
         }
         if let Some(prefix) = self.session.as_deref() {
-            return print_session_turns(&summaries, prefix, out);
+            return print_session_turns(
+                &summaries,
+                prefix,
+                app.config.autocompact.mode.collects_telemetry(),
+                out,
+            );
         }
         if self.sessions {
             return print_sessions(&summaries, out);
@@ -126,27 +131,33 @@ fn print_sessions(
 fn print_session_turns(
     summaries: &[toly_core::AccountTelemetrySummary],
     _prefix: &str,
+    show_brt: bool,
     out: &mut dyn Write,
 ) -> Result<()> {
     for item in summaries {
         for ses in &item.recent_sessions {
-            let brt = match ses.evaluate_brt(
-                Utc::now(),
-                DEFAULT_BRT_REMAINING_TURNS,
-                &BrtConfig::default(),
-            ) {
-                Some(CompactionDecision::Compact { .. }) => "compact",
-                Some(CompactionDecision::Defer { .. }) => "defer",
-                None => "-",
+            let brt_suffix = if show_brt {
+                let brt = match ses.evaluate_brt(
+                    Utc::now(),
+                    DEFAULT_BRT_REMAINING_TURNS,
+                    &BrtConfig::default(),
+                ) {
+                    Some(CompactionDecision::Compact { .. }) => "compact",
+                    Some(CompactionDecision::Defer { .. }) => "defer",
+                    None => "-",
+                };
+                format!("  BRT: {brt}")
+            } else {
+                String::new()
             };
             writeln!(
                 out,
-                "Account: {}  Session: {}  Model: {}  Compactions: {}  BRT: {}",
+                "Account: {}  Session: {}  Model: {}  Compactions: {}{}",
                 item.account_id,
                 ses.session_id,
                 ses.model.as_deref().unwrap_or("-"),
                 ses.compaction_count(),
-                brt,
+                brt_suffix,
             )?;
             writeln!(
                 out,

@@ -312,6 +312,15 @@ impl App {
         if let Some(rules) = adapter.launch_rules() {
             rules.before_launch(&env_profile, &arguments);
         }
+        crate::run::autocompact::evaluate_before_resume(
+            &self.config,
+            run.project,
+            &account,
+            &env_profile,
+            adapter.as_ref(),
+            &executable,
+            run.request.resume.as_ref(),
+        );
         let ran_model = model_asked_for(provider, &arguments);
         let arguments = self.with_status_line(&account, &run.cwd, arguments);
         let started_at = Utc::now();

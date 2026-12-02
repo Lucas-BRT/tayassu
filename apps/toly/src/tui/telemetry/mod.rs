@@ -6,7 +6,8 @@ mod view;
 
 use crossterm::event::{KeyCode, KeyModifiers};
 use toly_core::{
-    AccountId, AccountTelemetrySummary, SessionTelemetrySummary, SessionTurnPoint, TokenUsage,
+    AccountId, AccountTelemetrySummary, AutocompactMode, SessionTelemetrySummary, SessionTurnPoint,
+    TokenUsage,
 };
 pub(in crate::tui) use view::{TelemetryFrame, side_panel_lines};
 
@@ -34,10 +35,15 @@ pub(in crate::tui) struct TelemetryState {
     pub(in crate::tui::telemetry) selected: usize,
     pub(in crate::tui::telemetry) selected_session: usize,
     pub(in crate::tui::telemetry) focus: TelemetryFocus,
+    pub(in crate::tui::telemetry) autocompact_mode: AutocompactMode,
     pub(in crate::tui::telemetry) help: bool,
 }
 
 impl TelemetryState {
+    /// Updates the effective autocompact mode used for BRT advisory display.
+    pub(in crate::tui) fn set_autocompact_mode(&mut self, mode: AutocompactMode) {
+        self.autocompact_mode = mode;
+    }
     /// Replaces the displayed summaries, preserving the selected account and session when possible.
     pub(in crate::tui) fn set_summaries(
         &mut self,

@@ -2,8 +2,8 @@ use super::*;
 use crate::tui::testing::{rows_drawn, with_single_spaces};
 use crate::tui::theme::Theme;
 use toly_core::{
-    AccountId, ContextOccupancy, ProviderKind, SessionTelemetrySummary, SessionTurnPoint,
-    TokenUsage,
+    AccountId, AutocompactMode, ContextOccupancy, ProviderKind, SessionTelemetrySummary,
+    SessionTurnPoint, TokenUsage,
 };
 
 fn sample_summaries() -> Vec<AccountTelemetrySummary> {
@@ -122,6 +122,7 @@ fn telemetry_observer_renders_totals_and_recent_sessions() {
     assert!(text.contains("compact"), "{text}");
 
     // Switch focus to Sessions pane and verify session-scoped header + legend.
+    state.set_autocompact_mode(AutocompactMode::Observe);
     state.handle_key(KeyCode::Tab, KeyModifiers::NONE);
     assert_eq!(state.focus, TelemetryFocus::Sessions);
     let session_rows = rows_drawn(|frame| {
@@ -137,4 +138,5 @@ fn telemetry_observer_renders_totals_and_recent_sessions() {
         "{session_text}"
     );
     assert!(session_text.contains("cmp 1"), "{session_text}");
+    assert!(session_text.contains("brt:"), "{session_text}");
 }
