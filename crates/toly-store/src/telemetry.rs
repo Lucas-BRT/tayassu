@@ -1116,4 +1116,62 @@ mod tests {
         assert_eq!(claude_daily.groups.len(), 1);
         assert_eq!(claude_daily.groups[0].key, "2026-11-30");
     }
+
+    #[test]
+    fn concurrent_locked_updates_preserve_all_sessions_and_compaction_events() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("telemetry.json");
+        let now = Utc::now();
+
+        std::thread::scope(|scope| {
+            for worker in 0..4 {
+                let path = &path;
+                scope.spawn(move || {
+                    let account_id: AccountId = format!("acc-{worker}").parse().expect("id");
+                    let mut ses = SessionTelemetrySummary {
+                        session_id: format!("ses-{worker}"),
+                        model: Some("claude-sonnet-5-5".to_owned()),
+                        ..SessionTelemetrySummary::default()
+                    };
+                    ses.record_turn(
+                        Some(now),
+                        TokenUsage {
+                            uncached_input: 1_000,
+                            cache_read: 9_000,
+                            output: 200,
+                            ..TokenUsage::default()
+                        },
+                        Some(ContextOccupancy {
+                            context_tokens: 50_000,
+                            context_window: Some(200_000),
+                        }),
+                    );
+                    TelemetryStore::update_locked(path, |store| {
+                        store.record_session_snapshot(&account_id, ProviderKind::Claude, &ses, now);
+                        store.record_compaction_event(CompactionEventRecord {
+                            timestamp: now,
+                            account_id: account_id.clone(),
+                            provider: ProviderKind::Claude,
+                            model: Some("claude-sonnet-5-5".to_owned()),
+                            session_id: format!("ses-{worker}"),
+                            mode: AutocompactMode::Observe,
+                            context_tokens: 50_000,
+                            context_window: Some(200_000),
+                            decision: "defer".to_owned(),
+                            expected_delta_units: 1_000.0,
+                            estimated_savings_usd: None,
+                            break_even_turns: Some(12.0),
+                            cache_cold: false,
+                            external_triggered: false,
+                        });
+                    })
+                    .expect("locked update");
+                });
+            }
+        });
+
+        let loaded = TelemetryStore::load(&path).expect("reload");
+        assert_eq!(loaded.sessions.len(), 4);
+        assert_eq!(loaded.compaction_events.len(), 4);
+    }
 }

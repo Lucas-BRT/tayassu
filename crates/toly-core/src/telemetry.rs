@@ -1423,4 +1423,29 @@ mod tests {
         let est_usd = profile.estimated_usd(&usage);
         assert!((est_usd - 3.40).abs() < 1e-6, "est_usd={est_usd}");
     }
+
+    #[test]
+    fn brt_config_applies_long_context_multipliers_strictly_above_cliff() {
+        let profile = default_model_profile(ProviderKind::Codex, Some("gpt-6.2-sol"));
+        let at_cliff = BrtConfig::from_profile(&profile, 272_000);
+        assert!((at_cliff.read_weight - profile.read_weight).abs() < 1e-9);
+        assert!((at_cliff.write_weight - profile.write_weight).abs() < 1e-9);
+        assert!((at_cliff.output_weight - profile.output_weight).abs() < 1e-9);
+
+        let over_cliff = BrtConfig::from_profile(&profile, 272_001);
+        assert!(
+            (over_cliff.read_weight - profile.read_weight * profile.long_context_input_mult).abs()
+                < 1e-9
+        );
+        assert!(
+            (over_cliff.write_weight - profile.write_weight * profile.long_context_input_mult)
+                .abs()
+                < 1e-9
+        );
+        assert!(
+            (over_cliff.output_weight - profile.output_weight * profile.long_context_output_mult)
+                .abs()
+                < 1e-9
+        );
+    }
 }
