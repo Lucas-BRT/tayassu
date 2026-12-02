@@ -91,11 +91,17 @@ fn read_brain_session(id: SessionId, transcript: &Path) -> Option<ProviderSessio
         }
     }
 
+    let file_ts = mtime_utc(transcript);
+    let updated_at = if file_ts > DateTime::<Utc>::UNIX_EPOCH {
+        file_ts
+    } else {
+        updated_at.unwrap_or(file_ts)
+    };
     Some(ProviderSession {
         id,
         title,
         directory: None,
-        updated_at: updated_at.unwrap_or_else(|| mtime_utc(transcript)),
+        updated_at,
         in_use: false,
     })
 }
@@ -143,7 +149,7 @@ mod tests {
         let listed = list_sessions(&SessionQuery {
             executable: Path::new("agy"),
             profile: &env,
-            directory: None,
+            directory: Some(Path::new("/repo/current")),
             limit: 10,
             caller: &TestCaller,
         });

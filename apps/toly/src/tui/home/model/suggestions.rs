@@ -119,7 +119,12 @@ impl HomeData<'_> {
         {
             lines.push(login.clone());
         }
-        lines.push(Entry::new("Browse sessions", "", Action::Sessions(None)));
+        let browse_account = lines.first().and_then(|entry| self.account_of(entry));
+        lines.push(Entry::new(
+            "Browse sessions",
+            "",
+            Action::Sessions(browse_account),
+        ));
         if self.routes.len() > 1 {
             lines.push(Entry::new(
                 "Run another agent...",

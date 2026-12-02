@@ -42,10 +42,10 @@ pub(crate) struct ListedSession {
 }
 
 impl ListedSession {
-    /// Whether this session or its owning account currently has an active process.
+    /// Whether this specific session is currently locked/open in another process.
     #[must_use]
     pub(crate) const fn is_active(&self) -> bool {
-        self.session.in_use || self.account_active_pids > 0
+        self.session.in_use
     }
 }
 

@@ -31,12 +31,15 @@ pub(crate) fn mtime_utc(path: &Path) -> DateTime<Utc> {
 }
 
 /// Whether `session_dir` matches `filter` (canonicalized when possible).
+///
+/// Sessions whose provider does not record a directory (`None`) are kept so they
+/// remain discoverable in folder-scoped views.
 pub(crate) fn matches_directory(session_dir: Option<&Path>, filter: Option<&Path>) -> bool {
     let Some(target) = filter else {
         return true;
     };
     let Some(actual) = session_dir else {
-        return false;
+        return true;
     };
     if actual == target {
         return true;
