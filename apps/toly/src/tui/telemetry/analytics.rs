@@ -92,7 +92,7 @@ fn render_captured_totals(
         Line::from(vec![
             Span::styled("SAVED    ", theme.leaf()),
             Span::raw(format!(
-                "total {} ({} eq)  cache {} ({} eq)  brt {} ({} eq)",
+                "tot {} ({})  cache {} ({})  brt {} ({})",
                 format_signed_usd(tot.total_saved_usd()),
                 compact_units(tot.total_saved_eq_tokens()),
                 format_signed_usd(tot.cache_saved_usd),
@@ -103,7 +103,7 @@ fn render_captured_totals(
         ]),
         Line::styled(
             format!(
-                "SPEND    eff ${:.2} (rep ${:.2} / est ${:.2})  brt advised opportunity +${:.2}",
+                "SPEND    eff ${:.2} (rep ${:.2} / est ${:.2})  brt adv +${:.2}",
                 tot.effective_cost_usd(),
                 tot.reported_cost_usd,
                 tot.estimated_cost_usd,
@@ -242,9 +242,9 @@ fn render_selected_detail(
 ) {
     let lines = vec![
         Line::from(vec![
-            Span::styled(format!("[{}] ", truncate(&row.key, 24)), theme.accent()),
+            Span::styled(format!("[{}] ", truncate(&row.key, 18)), theme.accent()),
             Span::raw(format!(
-                "read {}  wr {}  new {}  out {}  peak {}",
+                "r {} w {} n {} o {} pk {}",
                 compact_tokens(row.usage.cache_read),
                 compact_tokens(row.usage.cache_write_total()),
                 compact_tokens(row.usage.uncached_input),
