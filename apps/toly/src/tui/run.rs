@@ -121,7 +121,7 @@ impl Interface {
 
     fn load_telemetry(&mut self, host: &mut impl Host, focus: Option<&AccountId>) {
         if let Ok(prefs) = host.preferences() {
-            self.telemetry.set_autocompact_mode(prefs.autocompact_mode);
+            self.telemetry.set_autocompact(prefs.autocompact);
         }
         let summaries = host.account_telemetry(None);
         for item in &summaries {

@@ -5,8 +5,21 @@ use crate::tui::theme::Theme;
 use crate::tui::view::{choice_line, panel, render_footer, render_keys};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::symbols::Marker;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Paragraph, Wrap};
+use ratatui::widgets::{Axis, Chart, Dataset, GraphType, Paragraph, Wrap};
+use toly_core::{AutocompactMode, BrtSimulation, ModelTelemetryProfile, ProviderKind};
+
+/// Minimum padded body width needed to show the side-by-side BRT preview on `autocompact`.
+const MIN_PREVIEW_SPLIT_WIDTH: u16 = 68;
+/// Padded body width threshold above which the left settings column expands to avoid wrapping.
+const WIDE_PREVIEW_SPLIT_WIDTH: u16 = 96;
+/// Width of the left settings column on compact terminals (`80x24`).
+const SETTINGS_COLUMN_WIDTH: u16 = 36;
+/// Width of the left settings column on wider terminals.
+const SETTINGS_COLUMN_WIDE_WIDTH: u16 = 44;
+/// Number of turns simulated in the synchronized Figura 5 charts.
+const SIM_TURNS: usize = 40;
 
 /// Rows of the answer to a choice.
 const NOTICE_ROWS: u16 = 2;
@@ -58,14 +71,44 @@ impl SettingsFrame<'_> {
         };
         frame.render_widget(Paragraph::new(self.tab_line()), padded(tabs));
         if let Some(preferences) = &self.state.preferences {
+            let body_area = padded(body);
+            let split_preview =
+                self.state.tab == Tab::Autocompact && body_area.width >= MIN_PREVIEW_SPLIT_WIDTH;
+            let list_width = if split_preview {
+                if body_area.width >= WIDE_PREVIEW_SPLIT_WIDTH {
+                    SETTINGS_COLUMN_WIDE_WIDTH
+                } else {
+                    SETTINGS_COLUMN_WIDTH
+                }
+            } else {
+                body_area.width
+            };
             let lines = self.state.chooser.as_ref().map_or_else(
-                || self.setting_lines(preferences),
-                |chooser| self.chooser_lines(chooser),
+                || {
+                    self.setting_lines(
+                        preferences,
+                        usize::from(body.height),
+                        usize::from(list_width),
+                    )
+                },
+                |chooser| {
+                    self.chooser_lines(
+                        chooser,
+                        preferences,
+                        usize::from(body.height),
+                        usize::from(list_width),
+                    )
+                },
             );
-            frame.render_widget(
-                Paragraph::new(lines).wrap(Wrap { trim: false }),
-                padded(body),
-            );
+            if split_preview {
+                let [left, right] =
+                    Layout::horizontal([Constraint::Length(list_width), Constraint::Min(30)])
+                        .areas(body_area);
+                frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), left);
+                self.render_autocompact_preview(frame, right, preferences);
+            } else {
+                frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), body_area);
+            }
             if preferences.older_accounts > 0 {
                 let accounts = match preferences.older_accounts {
                     1 => "1 account shares".to_owned(),
@@ -114,45 +157,456 @@ impl SettingsFrame<'_> {
         Line::from(spans)
     }
 
-    fn setting_lines(&self, preferences: &Preferences) -> Vec<Line<'static>> {
-        let settings = self.state.tab.lines();
-        let mut lines: Vec<_> = settings
+    fn setting_lines(
+        &self,
+        preferences: &Preferences,
+        body_height: usize,
+        list_width: usize,
+    ) -> Vec<Line<'static>> {
+        let settings = self.state.tab.lines(Some(preferences));
+        let hint_line = settings
+            .get(self.state.line)
+            .map(|setting| Line::styled(setting.hint(), self.theme.muted()));
+        let hint_rows = hint_line
+            .as_ref()
+            .map_or(0, |line| 1 + wrapped_rows(line, list_width));
+        let visible_rows = body_height.saturating_sub(hint_rows).max(1);
+        let rendered: Vec<(Line<'static>, usize)> = settings
             .iter()
             .enumerate()
             .map(|(at, setting)| {
-                let name = setting.name();
-                let value = setting.value(preferences);
+                let name = setting.name(Some(preferences));
+                let value = self.state.setting_value(*setting, preferences);
                 let text = format!("{name:<NAME_WIDTH$}{value}");
-                choice_line(self.theme, at == self.state.line, &text)
+                let line = choice_line(self.theme, at == self.state.line, &text);
+                let rows = wrapped_rows(&line, list_width);
+                (line, rows)
             })
             .collect();
-        if let Some(setting) = settings.get(self.state.line) {
+        let mut lines = visible_window(rendered, self.state.line, visible_rows);
+        if let Some(hint) = hint_line {
             lines.push(Line::raw(""));
-            lines.push(Line::styled(setting.hint(), self.theme.muted()));
+            lines.push(hint);
         }
         lines
     }
 
-    fn chooser_lines(&self, chooser: &Chooser) -> Vec<Line<'static>> {
-        let mut lines = vec![
-            Line::styled(
-                chooser.setting.name().trim().to_owned(),
-                self.theme.heading(),
-            ),
-            Line::raw(""),
-        ];
-        lines.extend(
-            chooser
-                .choices
-                .iter()
-                .enumerate()
-                .map(|(at, (label, _, in_force))| {
-                    let now = if *in_force { "  (now)" } else { "" };
-                    choice_line(self.theme, at == chooser.cursor, &format!("{label}{now}"))
-                }),
+    fn chooser_lines(
+        &self,
+        chooser: &Chooser,
+        preferences: &Preferences,
+        body_height: usize,
+        list_width: usize,
+    ) -> Vec<Line<'static>> {
+        let heading = Line::styled(
+            chooser.setting.name(Some(preferences)).trim().to_owned(),
+            self.theme.heading(),
         );
+        let hint_line = Line::styled(chooser.setting.hint(), self.theme.muted());
+        let overhead =
+            1 + wrapped_rows(&heading, list_width) + 1 + wrapped_rows(&hint_line, list_width);
+        let visible_rows = body_height.saturating_sub(overhead).max(1);
+        let rendered: Vec<(Line<'static>, usize)> = chooser
+            .choices
+            .iter()
+            .enumerate()
+            .map(|(at, (label, _, in_force))| {
+                let now = if *in_force { "  (now)" } else { "" };
+                let line = choice_line(self.theme, at == chooser.cursor, &format!("{label}{now}"));
+                let rows = wrapped_rows(&line, list_width);
+                (line, rows)
+            })
+            .collect();
+        let mut lines = vec![heading, Line::raw("")];
+        lines.extend(visible_window(rendered, chooser.cursor, visible_rows));
         lines.push(Line::raw(""));
-        lines.push(Line::styled(chooser.setting.hint(), self.theme.muted()));
+        lines.push(hint_line);
         lines
     }
+
+    fn render_autocompact_preview(&self, frame: &mut Frame<'_>, area: Rect, now: &Preferences) {
+        let block =
+            panel(" BRT Preview ".to_owned(), false, self.theme).border_style(self.theme.line());
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        if inner.height < 6 || inner.width < 24 {
+            return;
+        }
+
+        let (model_key, autocompact) = self.state.preview_autocompact(now);
+        let (provider, model_name) = match model_key.split_once('/') {
+            Some((prov, model)) => (
+                prov.parse::<ProviderKind>().unwrap_or(ProviderKind::Claude),
+                model,
+            ),
+            None => (ProviderKind::Claude, model_key.as_str()),
+        };
+        let (profile, used_observed) = autocompact.resolve_model_profile_with_observed(
+            provider,
+            Some(model_name),
+            now.observed_models.get(&model_key),
+        );
+        let eff_mode = autocompact
+            .providers
+            .get(&provider)
+            .copied()
+            .unwrap_or(autocompact.mode);
+        let sim = profile.simulate_brt(SIM_TURNS, eff_mode);
+
+        let pad = Rect::new(
+            inner.x + 1,
+            inner.y,
+            inner.width.saturating_sub(2),
+            inner.height,
+        );
+        let header_lines = preview_header_lines(
+            model_name,
+            &profile,
+            used_observed,
+            &sim,
+            autocompact.intuitive_warning,
+            now.statusline.show_compact_warning,
+            self.theme,
+        );
+        if pad.height >= 16 {
+            let [hdr, ctx_title, ctx_chart, cost_title, cost_chart] = Layout::vertical([
+                Constraint::Length(3),
+                Constraint::Length(1),
+                Constraint::Fill(1),
+                Constraint::Length(1),
+                Constraint::Fill(1),
+            ])
+            .areas(pad);
+            frame.render_widget(Paragraph::new(header_lines).wrap(Wrap { trim: true }), hdr);
+            frame.render_widget(
+                Paragraph::new(Line::styled(
+                    "Panel A: Live context L(t) vs No compact",
+                    self.theme.muted(),
+                )),
+                ctx_title,
+            );
+            self.render_context_sim_chart(frame, ctx_chart, &sim);
+            frame.render_widget(
+                Paragraph::new(Line::styled(
+                    "Panel B: Cumulative cost (Compact vs No compact)",
+                    self.theme.muted(),
+                )),
+                cost_title,
+            );
+            self.render_cost_sim_chart(frame, cost_chart, &sim);
+        } else {
+            let [hdr, cost_title, cost_chart] = Layout::vertical([
+                Constraint::Length(3),
+                Constraint::Length(1),
+                Constraint::Fill(1),
+            ])
+            .areas(pad);
+            frame.render_widget(Paragraph::new(header_lines).wrap(Wrap { trim: true }), hdr);
+            frame.render_widget(
+                Paragraph::new(Line::styled(
+                    "Cumulative cost (Compact vs No compact)",
+                    self.theme.muted(),
+                )),
+                cost_title,
+            );
+            self.render_cost_sim_chart(frame, cost_chart, &sim);
+        }
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    fn render_context_sim_chart(&self, frame: &mut Frame<'_>, area: Rect, sim: &BrtSimulation) {
+        let base_pts: Vec<(f64, f64)> = sim
+            .turns
+            .iter()
+            .map(|pt| (pt.turn as f64, pt.base_ctx_k))
+            .collect();
+        let compact_pts: Vec<(f64, f64)> = sim
+            .turns
+            .iter()
+            .map(|pt| (pt.turn as f64, pt.compact_ctx_k))
+            .collect();
+        let warn_pts: Vec<(f64, f64)> = sim
+            .turns
+            .iter()
+            .filter(|pt| pt.brt_warning)
+            .map(|pt| (pt.turn as f64, pt.compact_ctx_k))
+            .collect();
+        let mut max_y = base_pts
+            .iter()
+            .chain(compact_pts.iter())
+            .map(|(_, y)| *y)
+            .fold(40.0_f64, f64::max);
+        let cliff_line = sim.cliff_k.filter(|&c| c <= max_y * 1.4).map(|c| {
+            max_y = max_y.max(c * 1.05);
+            [(0.0, c), (SIM_TURNS as f64, c)]
+        });
+        let top_y = (max_y * 1.1).ceil();
+        let mid_y = top_y / 2.0;
+
+        let mut datasets = vec![
+            Dataset::default()
+                .marker(Marker::Braille)
+                .graph_type(GraphType::Line)
+                .style(self.theme.muted())
+                .data(&base_pts),
+            Dataset::default()
+                .marker(Marker::Braille)
+                .graph_type(GraphType::Line)
+                .style(self.theme.accent())
+                .data(&compact_pts),
+        ];
+        if let Some(cliff) = &cliff_line {
+            datasets.push(
+                Dataset::default()
+                    .marker(Marker::Braille)
+                    .graph_type(GraphType::Line)
+                    .style(self.theme.warn())
+                    .data(cliff),
+            );
+        }
+        if !warn_pts.is_empty() {
+            datasets.push(
+                Dataset::default()
+                    .marker(Marker::Dot)
+                    .graph_type(GraphType::Scatter)
+                    .style(self.theme.warn())
+                    .data(&warn_pts),
+            );
+        }
+
+        let chart = Chart::new(datasets)
+            .legend_position(None)
+            .x_axis(
+                Axis::default()
+                    .style(self.theme.line())
+                    .bounds([0.0, SIM_TURNS as f64])
+                    .labels([Span::raw("t=0"), Span::raw("t=20"), Span::raw("t=40")]),
+            )
+            .y_axis(
+                Axis::default()
+                    .style(self.theme.line())
+                    .bounds([0.0, top_y])
+                    .labels([
+                        Span::raw("0k"),
+                        Span::raw(format!("{mid_y:.0}k")),
+                        Span::raw(format!("{top_y:.0}k")),
+                    ]),
+            );
+        frame.render_widget(chart, area);
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    fn render_cost_sim_chart(&self, frame: &mut Frame<'_>, area: Rect, sim: &BrtSimulation) {
+        let base_pts: Vec<(f64, f64)> = sim
+            .turns
+            .iter()
+            .map(|pt| (pt.turn as f64, pt.base_cum_k_eq))
+            .collect();
+        let compact_pts: Vec<(f64, f64)> = sim
+            .turns
+            .iter()
+            .map(|pt| (pt.turn as f64, pt.compact_cum_k_eq))
+            .collect();
+        let top_y = base_pts
+            .iter()
+            .chain(compact_pts.iter())
+            .map(|(_, y)| *y)
+            .fold(10.0_f64, f64::max)
+            * 1.1;
+        let mid_y = top_y / 2.0;
+
+        let mut datasets = vec![
+            Dataset::default()
+                .marker(Marker::Braille)
+                .graph_type(GraphType::Line)
+                .style(self.theme.danger())
+                .data(&base_pts),
+            Dataset::default()
+                .marker(Marker::Braille)
+                .graph_type(GraphType::Line)
+                .style(self.theme.leaf())
+                .data(&compact_pts),
+        ];
+        let cross_dot = sim
+            .crossover_turn
+            .zip(sim.crossover_cost_k_eq)
+            .map(|(x, y)| [(x, y)]);
+        if let Some(dot) = &cross_dot {
+            datasets.push(
+                Dataset::default()
+                    .marker(Marker::Dot)
+                    .graph_type(GraphType::Scatter)
+                    .style(self.theme.warn())
+                    .data(dot),
+            );
+        }
+
+        let chart = Chart::new(datasets)
+            .legend_position(None)
+            .x_axis(
+                Axis::default()
+                    .style(self.theme.line())
+                    .bounds([0.0, SIM_TURNS as f64])
+                    .labels([Span::raw("t=0"), Span::raw("t=20"), Span::raw("t=40")]),
+            )
+            .y_axis(
+                Axis::default()
+                    .style(self.theme.line())
+                    .bounds([0.0, top_y])
+                    .labels([
+                        Span::raw("0"),
+                        Span::raw(format!("{mid_y:.0}k")),
+                        Span::raw(format!("{top_y:.0}k")),
+                    ]),
+            );
+        frame.render_widget(chart, area);
+    }
+}
+
+fn preview_header_lines(
+    model_name: &str,
+    profile: &ModelTelemetryProfile,
+    used_observed: bool,
+    sim: &BrtSimulation,
+    intuitive_warning: bool,
+    show_compact_warning: bool,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    let obs_tag = if used_observed { "(obs)" } else { "" };
+    let ttl_label = if profile.cache_ttl_secs >= 3_600 {
+        format!("{}h", profile.cache_ttl_secs / 3_600)
+    } else {
+        format!("{}m", profile.cache_ttl_secs / 60)
+    };
+    let cliff_suffix = profile
+        .long_context_cliff
+        .map_or_else(String::new, |c| format!("  cliff {}k", c / 1_000));
+    let virada = match (sim.crossover_turn, sim.crossover_base_ctx_k) {
+        (Some(t), Some(ctx_k)) => format!("t={t:.1} ({ctx_k:.0}k)"),
+        _ => "none/40t".to_owned(),
+    };
+    let usd = sim
+        .savings_usd_at_end
+        .map_or_else(String::new, |u| format!(" (+${u:.2})"));
+    let freq = match sim.mode {
+        AutocompactMode::Observe => format!(
+            "{} warns / {}x cap",
+            sim.warning_count, sim.compaction_count
+        ),
+        AutocompactMode::Native | AutocompactMode::Adaptive => {
+            if sim.compaction_count == 0 {
+                "0x/40t".to_owned()
+            } else {
+                format!(
+                    "{}x/40t (~1x/{}t)",
+                    sim.compaction_count,
+                    SIM_TURNS / sim.compaction_count
+                )
+            }
+        }
+    };
+    let warn_label = if !show_compact_warning {
+        "off"
+    } else if intuitive_warning {
+        "intuit"
+    } else {
+        "on"
+    };
+
+    vec![
+        Line::from(vec![
+            Span::styled(model_name.to_owned(), theme.heading()),
+            Span::styled(
+                format!(
+                    "  {}k{obs_tag}/{ttl_label}{cliff_suffix}  {}",
+                    profile.context_window / 1_000,
+                    sim.mode,
+                ),
+                theme.muted(),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled("virada ", theme.muted()),
+            Span::styled(virada, theme.ink()),
+            Span::styled("  saldo ", theme.muted()),
+            Span::styled(
+                format!("{:+.0}%{usd}", -sim.savings_pct_at_end),
+                if sim.savings_pct_at_end > 0.0 {
+                    theme.leaf()
+                } else {
+                    theme.danger()
+                },
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled("freq ", theme.muted()),
+            Span::styled(freq, theme.ink()),
+            Span::styled(
+                format!(
+                    "  ${:.2}/M  {}t  w:{warn_label}",
+                    profile.input_usd_per_mtok, profile.remaining_turns
+                ),
+                theme.muted(),
+            ),
+        ]),
+    ]
+}
+
+/// Estimates how many visual rows `line` occupies when word-wrapped at `width`.
+fn wrapped_rows(line: &Line<'_>, width: usize) -> usize {
+    if width == 0 {
+        return 1;
+    }
+    let text: String = line
+        .spans
+        .iter()
+        .map(|span| span.content.as_ref())
+        .collect();
+    if text.is_empty() {
+        return 1;
+    }
+    let mut rows = 1;
+    let mut col = 0;
+    for chunk in text.split_inclusive(char::is_whitespace) {
+        let len = chunk.chars().count();
+        if col > 0 && col + len > width {
+            rows += 1;
+            col = len;
+        } else {
+            col += len;
+        }
+        while col > width {
+            rows += 1;
+            col -= width;
+        }
+    }
+    rows
+}
+
+/// Returns the sub-slice of pre-measured `rendered` lines that fits `visible_rows` around `cursor`.
+fn visible_window(
+    rendered: Vec<(Line<'static>, usize)>,
+    cursor: usize,
+    visible_rows: usize,
+) -> Vec<Line<'static>> {
+    let selected = cursor.min(rendered.len().saturating_sub(1));
+    let mut start = selected;
+    let mut used = rendered.get(selected).map_or(0, |(_, rows)| *rows);
+    while start > 0 && used + rendered[start - 1].1 <= visible_rows {
+        start -= 1;
+        used += rendered[start].1;
+    }
+    let mut total = 0;
+    rendered
+        .into_iter()
+        .skip(start)
+        .take_while(|(_, rows)| {
+            let fits = total == 0 || total + *rows <= visible_rows;
+            if fits {
+                total += *rows;
+            }
+            fits
+        })
+        .map(|(line, _)| line)
+        .collect()
 }

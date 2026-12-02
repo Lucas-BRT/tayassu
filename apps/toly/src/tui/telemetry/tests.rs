@@ -122,7 +122,11 @@ fn telemetry_observer_renders_totals_and_recent_sessions() {
     assert!(text.contains("compact"), "{text}");
 
     // Switch focus to Sessions pane and verify session-scoped header + legend.
-    state.set_autocompact_mode(AutocompactMode::Observe);
+    state.set_autocompact(toly_store::AutocompactSettings {
+        mode: AutocompactMode::Observe,
+        intuitive_warning: false,
+        ..toly_store::AutocompactSettings::default()
+    });
     state.handle_key(KeyCode::Tab, KeyModifiers::NONE);
     assert_eq!(state.focus, TelemetryFocus::Sessions);
     let session_rows = rows_drawn(|frame| {

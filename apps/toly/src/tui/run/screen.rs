@@ -54,7 +54,7 @@ pub(in crate::tui::run) enum Screen {
 }
 
 /// What a key asks of the event loop.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(in crate::tui::run) enum Step {
     Stay,
     Probe,
@@ -93,7 +93,7 @@ pub(in crate::tui::run) fn import_notice(imported: &[Imported]) -> String {
 
 /// A change to the accounts, or something to read for one, done without leaving the
 /// interface.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(in crate::tui::run) enum Manage {
     SetEnabled(AccountId, bool),
     Edit(AccountChange),

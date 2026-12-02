@@ -143,7 +143,10 @@ impl tui::Host for DashHost<'_> {
     fn preferences(&mut self) -> Result<tui::Preferences> {
         self.app.config =
             AppConfig::load(&self.app.paths.config_file).context("failed to load config.toml")?;
-        Ok(tui::Preferences::of(&self.app.config))
+        let observed = toly_store::TelemetryStore::load(&self.app.paths.telemetry_file)
+            .map(|store| store.models)
+            .unwrap_or_default();
+        Ok(tui::Preferences::of(&self.app.config).with_observed_models(observed))
     }
 
     fn set_preference(&mut self, change: tui::PreferenceChange) -> Result<tui::UiOptions> {

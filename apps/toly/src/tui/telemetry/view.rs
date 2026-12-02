@@ -11,8 +11,7 @@ use ratatui::symbols::Marker;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Axis, Block, Borders, Chart, Dataset, GraphType, Padding, Paragraph, Wrap};
 use toly_core::{
-    AccountTelemetrySummary, BrtConfig, CompactionDecision, ContextOccupancy,
-    DEFAULT_BRT_REMAINING_TURNS, SessionTurnPoint, TokenUsage,
+    AccountTelemetrySummary, CompactionDecision, ContextOccupancy, SessionTurnPoint, TokenUsage,
 };
 
 /// Rows of the footer rule and key hint bar.
@@ -514,40 +513,51 @@ impl TelemetryFrame<'_> {
 
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     fn brt_header_span(&self, account: &AccountTelemetrySummary) -> Option<Span<'static>> {
-        if !self.state.autocompact_mode.collects_telemetry() {
+        let mode = self
+            .state
+            .autocompact
+            .mode_for(account.provider, &account.account_id);
+        if !mode.collects_telemetry() {
             return None;
         }
         let session = match self.state.focus {
             TelemetryFocus::Sessions => self.state.selected_session_summary(),
             TelemetryFocus::Accounts => account.recent_sessions.first(),
         }?;
-        let decision = session.evaluate_brt(
-            Utc::now(),
-            DEFAULT_BRT_REMAINING_TURNS,
-            &BrtConfig::default(),
-        )?;
-        Some(match decision {
+        let profile = self
+            .state
+            .autocompact
+            .resolve_model_profile(account.provider, session.model.as_deref());
+        let decision = session.evaluate_brt_with_profile(Utc::now(), &profile)?;
+        match decision {
             CompactionDecision::Compact {
                 expected_delta_units,
                 break_even_turns,
                 cache_cold,
             } => {
+                let save = decision.estimated_savings_usd(&profile).map_or_else(
+                    || format!("+{}", compact_tokens(expected_delta_units.max(0.0) as u64)),
+                    |usd| format!("+${usd:.2}"),
+                );
                 let tag = if cache_cold { "cold" } else { "warm" };
-                Span::styled(
-                    format!(
-                        "  brt: compact (+{}, N*={break_even_turns:.1}, {tag})",
-                        compact_tokens(expected_delta_units.max(0.0) as u64)
-                    ),
-                    self.theme.leaf(),
-                )
+                Some(Span::styled(
+                    format!("  ! brt: compact ({save}, N*={break_even_turns:.1}, {tag})"),
+                    self.theme.warn(),
+                ))
             }
             CompactionDecision::Defer {
                 break_even_turns, ..
             } => {
+                if self.state.autocompact.intuitive_warning {
+                    return None;
+                }
                 let be = break_even_turns.map_or_else(|| "-".to_owned(), |n| format!("{n:.1}"));
-                Span::styled(format!("  brt: defer (N*={be})"), self.theme.muted())
+                Some(Span::styled(
+                    format!("  brt: defer (N*={be})"),
+                    self.theme.muted(),
+                ))
             }
-        })
+        }
     }
 
     fn render_timeline_charts(

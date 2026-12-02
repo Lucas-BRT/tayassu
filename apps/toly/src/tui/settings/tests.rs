@@ -42,7 +42,7 @@ fn each_tab_shows_its_settings_and_their_values() {
     shows(
         &state,
         &[
-            "[interface] quota status line updates routing",
+            "[interface] quota status line autocompact updates routing",
             "> animations auto",
             "theme auto",
             "mouse off",
@@ -68,10 +68,23 @@ fn each_tab_shows_its_settings_and_their_values() {
             "style percent",
             "color mascot",
             "show reset off",
-            "agy on",
-            "claude on",
-            "codex on",
-            "opencode on",
+            "show telemetry off",
+            "compact warning off",
+        ],
+    );
+    press(&mut state, KeyCode::Tab);
+    shows(
+        &state,
+        &[
+            "[autocompact]",
+            "> mode native",
+            "intuitive warning on",
+            "telemetry panel off",
+            "compact warning off",
+            "cache ttl 5 min",
+            "warm margin 10k eq",
+            "cold margin 2k eq",
+            "turn horizon 8 turns",
         ],
     );
     press(&mut state, KeyCode::Tab);
@@ -148,4 +161,188 @@ fn older_accounts_are_warned_about_and_escape_goes_back() {
     press(&mut state, KeyCode::Enter);
     assert_eq!(press(&mut state, KeyCode::Esc), SettingsEffect::None);
     assert_eq!(press(&mut state, KeyCode::Esc), SettingsEffect::Back);
+}
+
+#[test]
+fn autocompact_tab_shows_live_brt_preview_panel() {
+    let mut state = opened();
+    press(&mut state, KeyCode::Tab);
+    press(&mut state, KeyCode::Tab);
+    press(&mut state, KeyCode::Tab);
+    shows(
+        &state,
+        &[
+            "BRT Preview",
+            "claude-opus-5-5",
+            "virada",
+            "saldo ",
+            "freq ",
+            "Cumulative cost",
+            "t=0",
+            "t=40",
+        ],
+    );
+}
+
+#[test]
+fn autocompact_preview_uses_observed_context_window_when_unoverridden() {
+    use toly_core::{ProviderKind, TokenUsage};
+    use toly_store::ObservedModelStats;
+
+    let mut prefs = Preferences::of(&AppConfig::default());
+    prefs.observed_models.insert(
+        "claude/claude-opus-5-5".to_owned(),
+        ObservedModelStats {
+            provider: ProviderKind::Claude,
+            model: "claude-opus-5-5".to_owned(),
+            sessions: 1,
+            turns: 10,
+            compactions: 0,
+            total_usage: TokenUsage::default(),
+            total_reported_cost_usd: 0.0,
+            max_context_tokens: 83_501,
+            observed_context_window: Some(200_000),
+            avg_cache_hit_percent: None,
+            last_seen: None,
+        },
+    );
+    let mut state = SettingsState::default();
+    state.open();
+    state.show(prefs);
+    press(&mut state, KeyCode::Tab);
+    press(&mut state, KeyCode::Tab);
+    press(&mut state, KeyCode::Tab);
+    shows(&state, &["200k(obs)"]);
+}
+
+#[test]
+fn autocompact_tab_lists_observed_and_provider_wildcard_models_in_selector() {
+    use toly_core::{ProviderKind, TokenUsage};
+    use toly_store::ObservedModelStats;
+
+    let mut prefs = Preferences::of(&AppConfig::default());
+    prefs.observed_models.insert(
+        "codex/gpt-5.4".to_owned(),
+        ObservedModelStats {
+            provider: ProviderKind::Codex,
+            model: "gpt-5.4".to_owned(),
+            sessions: 1,
+            turns: 3,
+            compactions: 0,
+            total_usage: TokenUsage::default(),
+            total_reported_cost_usd: 0.0,
+            max_context_tokens: 120_000,
+            observed_context_window: Some(400_000),
+            avg_cache_hit_percent: None,
+            last_seen: None,
+        },
+    );
+    let mut state = SettingsState::default();
+    state.open();
+    state.show(prefs);
+    press(&mut state, KeyCode::Tab);
+    press(&mut state, KeyCode::Tab);
+    press(&mut state, KeyCode::Tab);
+    let select_idx = Tab::Autocompact
+        .lines(state.preferences.as_ref())
+        .iter()
+        .position(|s| *s == Setting::ModelSelect)
+        .expect("ModelSelect");
+    for _ in 0..select_idx {
+        press(&mut state, KeyCode::Down);
+    }
+    press(&mut state, KeyCode::Enter);
+    shows(&state, &["codex/gpt-5.4", "claude/*", "codex/*"]);
+    press(&mut state, KeyCode::Up);
+    shows(&state, &["> opencode/*"]);
+}
+
+#[test]
+fn autocompact_tab_edits_account_override_and_remaining_model_fields() {
+    use toly_core::{
+        AccountConfig, AccountId, AutocompactMode, ModelProfileOverride, ProviderKind,
+    };
+
+    let account_id: AccountId = "claude-work".parse().expect("account id");
+    let mut config = AppConfig {
+        accounts: vec![AccountConfig::new(
+            account_id.clone(),
+            ProviderKind::Claude,
+            "Claude Work".parse().expect("label"),
+        )],
+        ..AppConfig::default()
+    };
+    config.autocompact.models.insert(
+        "claude/claude-opus-5-5".to_owned(),
+        ModelProfileOverride {
+            output_usd_per_mtok: Some(12.50),
+            ..ModelProfileOverride::default()
+        },
+    );
+
+    let mut state = SettingsState::default();
+    state.open();
+    state.show(Preferences::of(&config));
+    press(&mut state, KeyCode::Tab);
+    press(&mut state, KeyCode::Tab);
+    press(&mut state, KeyCode::Tab);
+
+    let lines = Tab::Autocompact.lines(state.preferences.as_ref());
+    let acc_idx = lines
+        .iter()
+        .position(|s| matches!(s, Setting::AutocompactAccount(0)))
+        .expect("AutocompactAccount");
+    for _ in 0..acc_idx {
+        press(&mut state, KeyCode::Down);
+    }
+    shows(&state, &["> claude-work inherit"]);
+    press(&mut state, KeyCode::Enter);
+    shows(
+        &state,
+        &["> inherit (now)", "native", "observe", "adaptive"],
+    );
+    press(&mut state, KeyCode::Down);
+    press(&mut state, KeyCode::Down);
+    let SettingsEffect::Save(change) = press(&mut state, KeyCode::Enter) else {
+        panic!("expected account override save");
+    };
+    assert_eq!(
+        change,
+        PreferenceChange::AutocompactAccount(account_id.clone(), Some(AutocompactMode::Observe))
+    );
+    change.apply(&mut config);
+    assert_eq!(
+        config.autocompact.accounts.get(&account_id).copied(),
+        Some(AutocompactMode::Observe)
+    );
+
+    let output_usd_idx = lines
+        .iter()
+        .position(|s| *s == Setting::ModelOutputUsd)
+        .expect("ModelOutputUsd");
+    for _ in acc_idx..output_usd_idx {
+        press(&mut state, KeyCode::Down);
+    }
+    shows(
+        &state,
+        &[
+            "long-ctx in mult default (1.0x)",
+            "long-ctx out mult default (1.0x)",
+            "> output $/MTok $12.50",
+        ],
+    );
+
+    let key = "claude/claude-opus-5-5".to_owned();
+    PreferenceChange::ModelLongContextInputMult(key.clone(), Some(2.0)).apply(&mut config);
+    PreferenceChange::ModelLongContextOutputMult(key.clone(), Some(1.5)).apply(&mut config);
+    PreferenceChange::ModelOutputUsd(key.clone(), Some(15.0)).apply(&mut config);
+    let ovr = config.autocompact.models.get(&key).expect("override");
+    assert_eq!(ovr.long_context_input_mult, Some(2.0));
+    assert_eq!(ovr.long_context_output_mult, Some(1.5));
+    assert_eq!(ovr.output_usd_per_mtok, Some(15.0));
+
+    PreferenceChange::ModelLongContextInputMult(key.clone(), None).apply(&mut config);
+    PreferenceChange::ModelLongContextOutputMult(key.clone(), None).apply(&mut config);
+    PreferenceChange::ModelOutputUsd(key.clone(), None).apply(&mut config);
+    assert!(!config.autocompact.models.contains_key(&key));
 }
