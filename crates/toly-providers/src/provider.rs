@@ -62,6 +62,11 @@ pub trait CompactionControl: Send + Sync {
     /// Whether this provider exposes a non-interactive compaction interface.
     fn supports_external_compaction(&self) -> bool;
 
+    /// Whether this provider supports compaction over a live control socket during a session.
+    fn supports_live_socket_compaction(&self) -> bool {
+        false
+    }
+
     /// Requests compaction for `request.session_id`.
     ///
     /// # Errors
@@ -71,6 +76,20 @@ pub trait CompactionControl: Send + Sync {
         &self,
         request: &CompactionRequest<'_>,
     ) -> Result<CompactionOutcome, ProviderError>;
+
+    /// Requests compaction only over an active control socket (never spawns a new CLI).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProviderError`] if communicating with the live control socket fails.
+    fn trigger_live_compaction(
+        &self,
+        _request: &CompactionRequest<'_>,
+    ) -> Result<CompactionOutcome, ProviderError> {
+        Ok(CompactionOutcome::NotSupported {
+            reason: "provider has no live control socket compaction",
+        })
+    }
 }
 
 /// Parameters for listing resumable sessions of one account profile.

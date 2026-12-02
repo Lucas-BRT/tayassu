@@ -342,6 +342,16 @@ impl App {
         };
         let arguments = self.with_status_line(&account, &run.cwd, arguments);
         let started_at = Utc::now();
+        let _watcher = crate::run::autocompact::LiveCompactionWatcher::start(
+            &self.config,
+            run.project,
+            &account,
+            run.request.autocompact,
+            &env_profile,
+            &executable,
+            started_at,
+            Some(&self.paths.telemetry_file),
+        );
         let outcome =
             spawn_capturing_stderr(&account, &executable, &env_profile, &self.paths, &arguments)?;
 
