@@ -117,8 +117,13 @@ impl Interface {
             ended: None,
         }
     }
-    fn start_sessions_job(&mut self, host: &impl Host, state: &RuntimeState) {
-        let job = host.sessions_job(state, self.sessions.filter());
+    fn start_sessions_job_with(
+        &mut self,
+        host: &impl Host,
+        state: &RuntimeState,
+        filter: &SessionFilter,
+    ) {
+        let job = host.sessions_job(state, filter);
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let _ = tx.send(job());
@@ -126,7 +131,17 @@ impl Interface {
         self.sessions_job = Some(rx);
     }
 
-    fn load_telemetry(&mut self, host: &mut impl Host, focus: Option<&AccountId>) {
+    fn start_sessions_job(&mut self, host: &impl Host, state: &RuntimeState) {
+        let filter = self.sessions.filter().clone();
+        self.start_sessions_job_with(host, state, &filter);
+    }
+
+    fn load_telemetry(
+        &mut self,
+        host: &mut impl Host,
+        runtime_state: &RuntimeState,
+        focus: Option<&AccountId>,
+    ) {
         if let Ok(prefs) = host.preferences() {
             self.telemetry.set_autocompact(prefs.autocompact);
         }
@@ -134,6 +149,9 @@ impl Interface {
         self.telemetry.set_store(host.telemetry_store());
         self.apply_telemetry_summaries(summaries, focus);
         self.telemetry_refreshed_at = Some(Instant::now());
+        if self.sessions_job.is_none() {
+            self.start_sessions_job_with(host, runtime_state, &SessionFilter::for_directory(None));
+        }
     }
 
     fn apply_telemetry_summaries(
@@ -193,11 +211,21 @@ impl Interface {
         }
     }
 
+    fn poll_background(&mut self, host: &impl Host) {
+        self.receive_release();
+        self.receive_sessions();
+        if self.receive_telemetry() {
+            self.telemetry.set_store(host.telemetry_store());
+        }
+        self.maybe_refresh_telemetry(host);
+    }
+
     fn receive_sessions(&mut self) {
         let Some(rx) = &self.sessions_job else {
             return;
         };
         if let Ok(report) = rx.try_recv() {
+            self.telemetry.set_session_states(&report.sessions);
             self.sessions.set_report(report);
             self.sessions_job = None;
         }
@@ -250,12 +278,7 @@ pub(crate) fn run_with_sessions(
         if crate::run::session::INTERRUPTS.pending() {
             break;
         }
-        interface.receive_release();
-        interface.receive_sessions();
-        if interface.receive_telemetry() {
-            interface.telemetry.set_store(host.telemetry_store());
-        }
-        interface.maybe_refresh_telemetry(host);
+        interface.poll_background(host);
         interface.restyle(&mut guard, &mut feed)?;
         interface.describe(host, &mut surroundings);
         feed.sync(runtime_state, &mut interface.status);
@@ -317,7 +340,9 @@ pub(crate) fn run_with_sessions(
             Step::Stay => {}
             Step::Quit => break,
             Step::LoadSessions => interface.start_sessions_job(host, runtime_state),
-            Step::LoadTelemetry(focus) => interface.load_telemetry(host, focus.as_ref()),
+            Step::LoadTelemetry(focus) => {
+                interface.load_telemetry(host, runtime_state, focus.as_ref());
+            }
             Step::Update(tag) => {
                 if interface.update(&mut guard, host, &tag)? {
                     break;
