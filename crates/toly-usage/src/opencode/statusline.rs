@@ -22,10 +22,20 @@ use crate::UsageError;
 const CONFIG_DIR: &str = ".config/opencode";
 /// `OpenCode` CLI/TUI configuration filename.
 const CLI_CONFIG_FILE: &str = "cli.json";
-/// Plugin filename written by `toly` next to `cli.json`.
-const PLUGIN_FILE: &str = ".toly-statusline.tsx";
-/// Relative specifier added to `"plugins"` in `cli.json`.
-const PLUGIN_SPEC: &str = "./.toly-statusline.tsx";
+/// Plugin directory written by `toly` next to `cli.json` (`OpenCode` ignores single-file local plugins).
+const PLUGIN_DIR: &str = ".toly-statusline";
+/// Package manifest inside [`PLUGIN_DIR`] pointing `./tui` to [`PLUGIN_ENTRY`].
+const PLUGIN_MANIFEST: &str = "package.json";
+/// TUI plugin entrypoint inside [`PLUGIN_DIR`].
+const PLUGIN_ENTRY: &str = "tui.tsx";
+/// Relative directory specifier added to `"plugins"` in `cli.json`.
+const PLUGIN_SPEC: &str = "./.toly-statusline";
+/// Legacy single-file plugin name cleaned up on install/restore.
+const LEGACY_PLUGIN_FILE: &str = ".toly-statusline.tsx";
+/// Legacy single-file specifier cleaned up from `cli.json`.
+const LEGACY_PLUGIN_SPEC: &str = "./.toly-statusline.tsx";
+/// Package manifest contents exposing the TUI entrypoint.
+const PLUGIN_MANIFEST_JSON: &str = r#"{"name":"toly-statusline","exports":{"./tui":"./tui.tsx"}}"#;
 /// Backup metadata file inside `profile_dir` tracking what `toly` added.
 const BACKUP_FILE: &str = ".toly-opencode-statusline-backup.json";
 /// Polling interval (ms) for checking `config.toml` and `state.json` mtime changes.
@@ -71,17 +81,29 @@ impl OpencodeStatusLine {
         self.config_dir().join(CLI_CONFIG_FILE)
     }
 
+    fn plugin_dir(&self) -> PathBuf {
+        self.config_dir().join(PLUGIN_DIR)
+    }
+
+    fn plugin_manifest_path(&self) -> PathBuf {
+        self.plugin_dir().join(PLUGIN_MANIFEST)
+    }
+
     fn plugin_path(&self) -> PathBuf {
-        self.config_dir().join(PLUGIN_FILE)
+        self.plugin_dir().join(PLUGIN_ENTRY)
+    }
+
+    fn legacy_plugin_path(&self) -> PathBuf {
+        self.config_dir().join(LEGACY_PLUGIN_FILE)
     }
 
     fn backup_path(&self) -> PathBuf {
         self.profile_dir.join(BACKUP_FILE)
     }
 
-    /// Installs `.toly-statusline.tsx` and registers it in `cli.json`.
+    /// Installs `.toly-statusline/` (`package.json` + `tui.tsx`) and registers it in `cli.json`.
     ///
-    /// Returns `Ok(false)` without modifying files if `cli.json` or `.toly-statusline.tsx`
+    /// Returns `Ok(false)` without modifying files if `cli.json` or any plugin target
     /// is a symlink, or if `cli.json` cannot be parsed as a JSON object with a `"plugins"` array.
     ///
     /// # Errors
@@ -95,8 +117,14 @@ impl OpencodeStatusLine {
         state_file: &Path,
     ) -> Result<bool, UsageError> {
         let cli_path = self.cli_config_path();
+        let plugin_dir = self.plugin_dir();
+        let manifest_path = self.plugin_manifest_path();
         let plugin_path = self.plugin_path();
-        if is_symlink(&cli_path)? || is_symlink(&plugin_path)? {
+        if is_symlink(&cli_path)?
+            || is_symlink(&plugin_dir)?
+            || is_symlink(&manifest_path)?
+            || is_symlink(&plugin_path)?
+        {
             return Ok(false);
         }
 
@@ -111,13 +139,22 @@ impl OpencodeStatusLine {
             return Ok(false);
         };
 
+        let legacy_path = self.legacy_plugin_path();
+        if !is_symlink(&legacy_path)? {
+            remove_if_present(&legacy_path)?;
+        }
+
         let plugin_source = render_plugin_source(toly, account, config_file, state_file)?;
+        write_bytes_atomic(&manifest_path, PLUGIN_MANIFEST_JSON.as_bytes())?;
         write_bytes_atomic(&plugin_path, plugin_source.as_bytes())?;
 
+        let before = plugins.len();
+        plugins.retain(|entry| entry.as_str() != Some(LEGACY_PLUGIN_SPEC));
+        let removed_legacy = plugins.len() != before;
         let already_registered = plugins
             .iter()
             .any(|entry| entry.as_str() == Some(PLUGIN_SPEC));
-        if !already_registered {
+        if !already_registered || removed_legacy {
             let backup_path = self.backup_path();
             if !backup_path.exists() {
                 let backup = serde_json::to_vec_pretty(&BackupState {
@@ -127,7 +164,9 @@ impl OpencodeStatusLine {
                 .map_err(|err| io_err(&backup_path, err.into()))?;
                 write_bytes_atomic(&backup_path, &backup)?;
             }
-            plugins.push(Value::String(PLUGIN_SPEC.to_owned()));
+            if !already_registered {
+                plugins.push(Value::String(PLUGIN_SPEC.to_owned()));
+            }
             let body =
                 serde_json::to_vec_pretty(&root).map_err(|err| io_err(&cli_path, err.into()))?;
             write_bytes_atomic(&cli_path, &body)?;
@@ -136,15 +175,19 @@ impl OpencodeStatusLine {
         Ok(true)
     }
 
-    /// Removes `.toly-statusline.tsx` and unregisters it from `cli.json`.
+    /// Removes `.toly-statusline/` and unregisters it from `cli.json`.
     ///
     /// # Errors
     ///
     /// Returns [`UsageError`] on I/O failure.
     pub fn restore(&self) -> Result<(), UsageError> {
-        let plugin_path = self.plugin_path();
-        if !is_symlink(&plugin_path)? {
-            remove_if_present(&plugin_path)?;
+        let plugin_dir = self.plugin_dir();
+        if !is_symlink(&plugin_dir)? {
+            remove_dir_if_present(&plugin_dir)?;
+        }
+        let legacy_path = self.legacy_plugin_path();
+        if !is_symlink(&legacy_path)? {
+            remove_if_present(&legacy_path)?;
         }
 
         let backup_path = self.backup_path();
@@ -161,7 +204,9 @@ impl OpencodeStatusLine {
             && let Some(Value::Array(plugins)) = root.get_mut(PLUGINS_KEY)
         {
             let before = plugins.len();
-            plugins.retain(|entry| entry.as_str() != Some(PLUGIN_SPEC));
+            plugins.retain(|entry| {
+                entry.as_str() != Some(PLUGIN_SPEC) && entry.as_str() != Some(LEGACY_PLUGIN_SPEC)
+            });
             let changed = plugins.len() != before;
             if changed {
                 let empty_plugins = plugins.is_empty();
@@ -212,6 +257,14 @@ fn read_cli_json(path: &Path) -> Result<Option<CliJson>, UsageError> {
 
 fn remove_if_present(path: &Path) -> Result<(), UsageError> {
     match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(io_err(path, err).into()),
+    }
+}
+
+fn remove_dir_if_present(path: &Path) -> Result<(), UsageError> {
+    match fs::remove_dir_all(path) {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
         Err(err) => Err(io_err(path, err).into()),
@@ -416,6 +469,8 @@ mod tests {
             )
             .expect("install");
         assert!(installed);
+        assert!(mgr.plugin_dir().is_dir());
+        assert!(mgr.plugin_manifest_path().is_file());
         assert!(mgr.plugin_path().is_file());
         let cli_json: Value =
             serde_json::from_str(&fs::read_to_string(mgr.cli_config_path()).expect("cli.json"))
@@ -442,6 +497,7 @@ mod tests {
         assert_eq!(cli_json["plugins"], serde_json::json!([PLUGIN_SPEC]));
 
         mgr.restore().expect("restore");
+        assert!(!mgr.plugin_dir().exists());
         assert!(!mgr.plugin_path().exists());
         assert!(!mgr.cli_config_path().exists());
         assert!(!mgr.backup_path().exists());
