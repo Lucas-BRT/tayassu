@@ -8,6 +8,7 @@ pub mod isolation;
 pub mod migration;
 pub mod mirror;
 pub mod process;
+mod process_scan;
 pub mod provider;
 mod session_util;
 mod translation;
@@ -29,6 +30,7 @@ pub use migration::{
 pub use provider::{
     AuthFlow, CompactionControl, CompactionOutcome, CompactionRequest, CredentialTransfer,
     FailedRun, HostToken, LaunchRules, Provider, ProviderSession, SessionCatalog, SessionQuery,
+    SessionState,
 };
 pub use translation::{
     ArgDialect, LaunchIntent, Loss, LossKind, Translation, is_headless, model_asked_for,

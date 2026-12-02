@@ -10,6 +10,7 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use std::path::Path;
+use toly_providers::SessionState;
 
 /// Every key of the sessions screen.
 const KEYS: &[(&str, &str)] = &[
@@ -164,10 +165,10 @@ impl SessionsFrame<'_> {
         width: u16,
     ) -> Line<'static> {
         let marker = if selected { "> " } else { "  " };
-        let status = if item.is_active() {
-            "● active "
-        } else {
-            "open     "
+        let (status, status_style) = match item.state() {
+            SessionState::Active => ("● active ", self.theme.leaf()),
+            SessionState::LikelyActive => ("◐ recent ", self.theme.warn()),
+            SessionState::Saved => ("open     ", self.theme.muted()),
         };
         let age = relative_age(now, item.session.updated_at);
         let mut title = item
@@ -197,14 +198,7 @@ impl SessionsFrame<'_> {
                     self.theme.ink()
                 },
             ),
-            Span::styled(
-                status,
-                if item.is_active() {
-                    self.theme.leaf()
-                } else {
-                    self.theme.muted()
-                },
-            ),
+            Span::styled(status, status_style),
             Span::styled(format!("{age:>4}  "), self.theme.muted()),
             Span::styled(
                 title_trimmed,
