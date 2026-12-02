@@ -90,7 +90,7 @@ impl Execute for Resume {
                         provider: item.provider.as_str(),
                         account: item.account_id.as_str(),
                         session_id: item.session.id.as_str(),
-                        status: if item.is_active() { "active" } else { "open" },
+                        status: item.state().label(),
                         updated_at: item.session.updated_at.to_rfc3339(),
                         title: item.session.title.as_deref(),
                         directory: item
@@ -206,7 +206,7 @@ fn write_table(sessions: &[ListedSession], show_dir: bool, out: &mut dyn Write) 
         )?;
     }
     for item in sessions {
-        let status = if item.is_active() { "active" } else { "open" };
+        let status = item.state().label();
         let secs = (now - item.session.updated_at).num_seconds().max(0);
         let age = if secs < 60 {
             format!("{secs}s")

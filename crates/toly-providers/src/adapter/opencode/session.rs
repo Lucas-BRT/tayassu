@@ -7,7 +7,8 @@
 //! Shapes as `OpenCode` 2.4.2 prints them.
 
 use crate::process::run_bounded_output;
-use crate::provider::{FailedRun, ProviderSession, SessionQuery};
+use crate::process_scan::scan_profile_activity;
+use crate::provider::{FailedRun, ProviderSession, SessionQuery, SessionState};
 use crate::session_util::{clean_title, finalize_sessions, matches_directory};
 use chrono::DateTime;
 use serde::Deserialize;
@@ -15,7 +16,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
-use toly_core::{ModelBucket, SessionId};
+use toly_core::{ModelBucket, ProviderKind, SessionId};
 use tracing::debug;
 
 /// How many of the newest sessions are looked at.
@@ -97,7 +98,24 @@ pub(super) fn list_sessions(query: &SessionQuery<'_>) -> Vec<ProviderSession> {
             return Vec::new();
         }
     };
-    parse_listed_sessions(&output.stdout, query.directory, query.limit)
+    let mut sessions = parse_listed_sessions(&output.stdout, query.directory, query.limit);
+    let activity = scan_profile_activity(ProviderKind::Opencode, query.profile, false);
+    for session in &mut sessions {
+        if activity.explicit_ids.contains(&session.id) {
+            session.state = SessionState::Active;
+        }
+    }
+    let mut remaining_unmatched = activity.unmatched_interactive;
+    for session in &mut sessions {
+        if remaining_unmatched == 0 {
+            break;
+        }
+        if session.state == SessionState::Saved {
+            session.state = SessionState::LikelyActive;
+            remaining_unmatched -= 1;
+        }
+    }
+    sessions
 }
 
 fn parse_listed_sessions(
@@ -122,7 +140,7 @@ fn parse_listed_sessions(
                 title: item.title.as_deref().and_then(clean_title),
                 directory: dir,
                 updated_at,
-                in_use: false,
+                state: SessionState::Saved,
             })
         })
         .collect();

@@ -1,6 +1,7 @@
 //! Reading saved and active Codex sessions from `CODEX_HOME`.
 
-use crate::provider::{ProviderSession, SessionQuery};
+use crate::process_scan::scan_profile_activity;
+use crate::provider::{ProviderSession, SessionQuery, SessionState};
 use crate::session_util::{clean_title, finalize_sessions, matches_directory, mtime_utc};
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
@@ -8,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use toly_core::SessionId;
+use toly_core::{ProviderKind, SessionId};
 
 /// Index file recording Codex session IDs, titles, and update timestamps.
 const SESSION_INDEX_FILE: &str = "session_index.jsonl";
@@ -54,6 +55,7 @@ pub(super) fn list_sessions(query: &SessionQuery<'_>) -> Vec<ProviderSession> {
     };
 
     let active_locks = read_active_locks(&state_root.join(WRITER_LOCKS_DIR));
+    let activity = scan_profile_activity(ProviderKind::Codex, query.profile, false);
     let cwds = read_session_cwds(&state_root.join(SESSIONS_DIR));
     let fallback_ts = mtime_utc(&index_path);
 
@@ -78,13 +80,17 @@ pub(super) fn list_sessions(query: &SessionQuery<'_>) -> Vec<ProviderSession> {
         if !matches_directory(directory.as_deref(), query.directory) {
             continue;
         }
-        let in_use = active_locks.contains(&id);
+        let state = if active_locks.contains(&id) || activity.explicit_ids.contains(&id) {
+            SessionState::Active
+        } else {
+            SessionState::Saved
+        };
         let session = ProviderSession {
             id: id.clone(),
             title: entry.thread_name.as_deref().and_then(clean_title),
             directory,
             updated_at,
-            in_use,
+            state,
         };
         by_id
             .entry(id)
@@ -218,8 +224,8 @@ mod tests {
         });
         assert_eq!(all.len(), 2);
         assert_eq!(all[0].id.as_str(), "01a23442-f554-7b30-a605-bd5f8417fe6d");
-        assert!(all[0].in_use);
-        assert!(!all[1].in_use);
+        assert_eq!(all[0].state, SessionState::Active);
+        assert_eq!(all[1].state, SessionState::Saved);
 
         let filtered = list_sessions(&SessionQuery {
             executable: Path::new("codex"),

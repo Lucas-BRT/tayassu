@@ -1,6 +1,7 @@
 //! Reading saved Claude Code sessions from `<CLAUDE_CONFIG_DIR>/projects`.
 
-use crate::provider::{ProviderSession, SessionQuery};
+use crate::process_scan::scan_profile_activity;
+use crate::provider::{ProviderSession, SessionQuery, SessionState};
 use crate::session_util::{clean_title, finalize_sessions, matches_directory, mtime_utc};
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
@@ -8,7 +9,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use toly_core::SessionId;
+use toly_core::{ProviderKind, SessionId};
 
 /// Subdirectory inside `CLAUDE_CONFIG_DIR` holding per-project JSONL transcripts.
 const PROJECTS_DIR: &str = "projects";
@@ -82,9 +83,21 @@ pub(super) fn list_sessions(query: &SessionQuery<'_>) -> Vec<ProviderSession> {
         list_subdirs(&projects_root)
     };
 
+    let activity = scan_profile_activity(ProviderKind::Claude, query.profile, true);
     let mut by_id: HashMap<SessionId, ProviderSession> = HashMap::new();
     for dir in project_dirs {
         collect_project_dir(&dir, query.directory, &mut by_id);
+    }
+    for session in by_id.values_mut() {
+        let needle = session.id.as_str();
+        if activity.explicit_ids.contains(&session.id)
+            || activity
+                .open_fds
+                .iter()
+                .any(|p| p.to_string_lossy().contains(needle))
+        {
+            session.state = SessionState::Active;
+        }
     }
 
     finalize_sessions(by_id.into_values().collect(), query.limit)
@@ -142,7 +155,7 @@ fn collect_project_dir(
                     title,
                     directory: entry.project_path,
                     updated_at,
-                    in_use: false,
+                    state: SessionState::Saved,
                 },
             );
         }
@@ -224,7 +237,7 @@ fn read_jsonl_session(path: &Path) -> Option<ProviderSession> {
         title,
         directory: cwd,
         updated_at: latest_ts.unwrap_or_else(|| mtime_utc(path)),
-        in_use: false,
+        state: SessionState::Saved,
     })
 }
 

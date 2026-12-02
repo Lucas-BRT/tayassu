@@ -6,7 +6,7 @@ use std::cmp::Reverse;
 use std::path::PathBuf;
 use toly_core::{AccountConfig, AccountId, ProviderKind, ResumeMode};
 use toly_providers::process::{Caller, account_executable};
-use toly_providers::{AdapterRegistry, ProviderSession, SessionQuery};
+use toly_providers::{AdapterRegistry, ProviderSession, SessionQuery, SessionState};
 use toly_store::{AppConfig, RuntimeState, XdgPaths};
 
 /// Default maximum sessions read per account when listing.
@@ -42,10 +42,10 @@ pub(crate) struct ListedSession {
 }
 
 impl ListedSession {
-    /// Whether this specific session is currently locked/open in another process.
+    /// Live activity state of this session (`Active`, `LikelyActive`, or `Saved`).
     #[must_use]
-    pub(crate) const fn is_active(&self) -> bool {
-        self.session.in_use
+    pub(crate) const fn state(&self) -> SessionState {
+        self.session.state
     }
 }
 

@@ -1,11 +1,12 @@
 //! Reading saved GitHub Copilot CLI sessions from `<COPILOT_HOME>/session-state`.
 
-use crate::provider::{ProviderSession, SessionQuery};
+use crate::process_scan::scan_profile_activity;
+use crate::provider::{ProviderSession, SessionQuery, SessionState};
 use crate::session_util::{clean_title, finalize_sessions, matches_directory, mtime_utc};
 use chrono::{DateTime, Utc};
 use std::fs;
 use std::path::{Path, PathBuf};
-use toly_core::SessionId;
+use toly_core::{ProviderKind, SessionId};
 
 /// Directory inside `COPILOT_HOME` holding one subdirectory per session.
 const SESSION_STATE_DIR: &str = "session-state";
@@ -22,6 +23,7 @@ pub(super) fn list_sessions(query: &SessionQuery<'_>) -> Vec<ProviderSession> {
         return Vec::new();
     };
 
+    let activity = scan_profile_activity(ProviderKind::Copilot, query.profile, true);
     let mut sessions = Vec::new();
     for entry in entries.flatten() {
         let dir = entry.path();
@@ -32,9 +34,18 @@ pub(super) fn list_sessions(query: &SessionQuery<'_>) -> Vec<ProviderSession> {
         if !workspace.is_file() {
             continue;
         }
-        if let Some(session) = parse_workspace_yaml(&dir, &workspace)
+        if let Some(mut session) = parse_workspace_yaml(&dir, &workspace)
             && matches_directory(session.directory.as_deref(), query.directory)
         {
+            let needle = session.id.as_str();
+            if activity.explicit_ids.contains(&session.id)
+                || activity
+                    .open_fds
+                    .iter()
+                    .any(|p| p.to_string_lossy().contains(needle))
+            {
+                session.state = SessionState::Active;
+            }
             sessions.push(session);
         }
     }
@@ -82,7 +93,7 @@ fn parse_workspace_yaml(session_dir: &Path, workspace_path: &Path) -> Option<Pro
         title: name.or(summary),
         directory: cwd,
         updated_at: updated_at.unwrap_or_else(|| mtime_utc(workspace_path)),
-        in_use: false,
+        state: SessionState::Saved,
     })
 }
 
