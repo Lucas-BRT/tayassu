@@ -109,6 +109,7 @@ fn automatic() -> RunRequest {
         dry_run: false,
         require_quota: false,
         failover: true,
+        resume: None,
         args: Vec::new(),
     }
 }
