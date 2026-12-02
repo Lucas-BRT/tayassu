@@ -212,14 +212,15 @@ when the analytical BRT criterion recommends compacting.
 
 ## telemetry
 
-`toly telemetry [--account <ID>] [--sessions] [--session <PREFIX>] [--history] [--report] [--limit <N>] [--json]`
+`toly telemetry [--account <ID>] [--sessions] [--session <PREFIX>] [--history] [--report] [--group-by <DIM>] [--limit <N>] [--json]`
 
 Reads local token, cache-hit, context-occupancy, and compaction telemetry
 across accounts (`--sessions` lists per-session totals; `--session <PREFIX>`
 prints turn-by-turn history and BRT compaction advice when `autocompact` is
 `observe` or `adaptive`; `--history` shows stored history in `telemetry.json`;
 `--report` compares theoretical vs. observed windows, session turn medians,
-and BRT compaction triggers per model).
+and BRT compaction triggers per model; `--group-by <provider|account|model|day|month|mode>`
+aggregates captured tokens, cost, and cache/BRT savings by dimension).
 
 ## cooldown
 
