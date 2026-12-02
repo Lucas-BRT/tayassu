@@ -255,3 +255,130 @@ fn captured_view_groups_by_dimension_and_renders_savings_and_charts() {
     state.handle_key(KeyCode::Char('v'), KeyModifiers::NONE);
     assert_eq!(state.view, TelemetryViewMode::Live);
 }
+
+#[test]
+fn captured_view_handles_empty_single_day_and_negative_savings_in_memory() {
+    use crate::tui::testing::{
+        VIEWPORTS, assert_frame_invariants, count_braille_cells, rows_drawn_at,
+    };
+    use chrono::{TimeZone, Utc};
+    use toly_store::{TelemetryGroupBy, TelemetryStore};
+
+    let theme = Theme::default();
+
+    // 1. Empty store across minimum and wide viewports.
+    let mut empty = TelemetryState::default();
+    empty.handle_key(KeyCode::Char('v'), KeyModifiers::NONE);
+    for &(w, h) in &VIEWPORTS {
+        assert_frame_invariants(w, h, &["CAPTURED", "No captured history"], |frame| {
+            TelemetryFrame {
+                state: &empty,
+                theme: &theme,
+            }
+            .render(frame, frame.area());
+        });
+    }
+
+    // 2. Single-day negative cache net savings (cold writes, zero cache reads) formats cleanly (`-$...`, never `+$-`).
+    let mut store = TelemetryStore::default();
+    let acc: AccountId = "claude-cold".parse().expect("id");
+    let day = Utc.with_ymd_and_hms(2026, 12, 2, 12, 0, 0).unwrap();
+    let mut ses = SessionTelemetrySummary {
+        session_id: "ses-cold".to_owned(),
+        model: Some("claude-opus-5-5".to_owned()),
+        ..SessionTelemetrySummary::default()
+    };
+    ses.record_turn(
+        Some(day),
+        TokenUsage {
+            uncached_input: 1_000,
+            cache_read: 0,
+            cache_write_5m: 100_000,
+            output: 200,
+            ..TokenUsage::default()
+        },
+        None,
+    );
+    store.record_session_snapshot(&acc, ProviderKind::Claude, &ses, day);
+
+    let mut state = TelemetryState::default();
+    state.set_store(store);
+    state.handle_key(KeyCode::Char('v'), KeyModifiers::NONE);
+
+    for _ in TelemetryGroupBy::ALL {
+        for &(w, h) in &VIEWPORTS {
+            let pill = format!("[{}]", state.group_by);
+            let rendered = assert_frame_invariants(w, h, &["SAVED", "SPEND", &pill], |frame| {
+                TelemetryFrame {
+                    state: &state,
+                    theme: &theme,
+                }
+                .render(frame, frame.area());
+            });
+            assert!(
+                !rendered.contains("+$-"),
+                "malformed signed usd:\n{rendered}"
+            );
+            let cells = rows_drawn_at(w, h, |frame| {
+                TelemetryFrame {
+                    state: &state,
+                    theme: &theme,
+                }
+                .render(frame, frame.area());
+            });
+            assert!(
+                count_braille_cells(&cells) > 0,
+                "expected Braille chart at {w}x{h}"
+            );
+        }
+        state.handle_key(KeyCode::Tab, KeyModifiers::NONE);
+    }
+}
+
+proptest::proptest! {
+    #[test]
+    fn telemetry_screen_invariants_hold_for_arbitrary_keys_and_sizes(
+        actions in proptest::collection::vec(0u8..12, 1..40),
+        width in 80u16..140,
+        height in 24u16..42,
+    ) {
+        use crate::tui::testing::assert_frame_invariants;
+
+        let mut state = TelemetryState::default();
+        state.set_summaries(sample_summaries(), None);
+
+        for op in actions {
+            let key = match op {
+                0 => KeyCode::Char('v'),
+                1 => KeyCode::Char('g'),
+                2 => KeyCode::Tab,
+                3 => KeyCode::BackTab,
+                4 => KeyCode::Down,
+                5 => KeyCode::Up,
+                6 => KeyCode::Home,
+                7 => KeyCode::End,
+                8 => KeyCode::Char('?'),
+                9 => KeyCode::Char('h'),
+                10 => KeyCode::Char('l'),
+                _ => KeyCode::Esc,
+            };
+            let effect = state.handle_key(key, KeyModifiers::NONE);
+            if matches!(effect, TelemetryEffect::Back) && state.help {
+                state.help = false;
+            }
+        }
+
+        let theme = Theme::default();
+        let required: &[&str] = match state.view {
+            TelemetryViewMode::Live => &["Telemetry", "TOTAL"],
+            TelemetryViewMode::Captured => &["Telemetry", "CAPTURED"],
+        };
+        assert_frame_invariants(width, height, required, |frame| {
+            TelemetryFrame {
+                state: &state,
+                theme: &theme,
+            }
+            .render(frame, frame.area());
+        });
+    }
+}

@@ -346,3 +346,103 @@ fn autocompact_tab_edits_account_override_and_remaining_model_fields() {
     PreferenceChange::ModelOutputUsd(key.clone(), None).apply(&mut config);
     assert!(!config.autocompact.models.contains_key(&key));
 }
+
+#[test]
+fn settings_autocompact_tab_keeps_cursor_and_hint_visible_on_every_row_across_viewports() {
+    use crate::tui::testing::{VIEWPORTS, assert_frame_invariants};
+    use toly_core::{AccountConfig, AccountId, ProviderKind};
+
+    let account_id: AccountId = "claude-enterprise-prod".parse().expect("id");
+    let config = AppConfig {
+        accounts: vec![AccountConfig::new(
+            account_id,
+            ProviderKind::Claude,
+            "Enterprise".parse().expect("label"),
+        )],
+        ..AppConfig::default()
+    };
+    let mut state = SettingsState::default();
+    state.open();
+    state.show(Preferences::of(&config));
+    press(&mut state, KeyCode::Tab);
+    press(&mut state, KeyCode::Tab);
+    press(&mut state, KeyCode::Tab);
+    assert_eq!(state.tab, Tab::Autocompact);
+
+    let total_lines = state.tab.lines(state.preferences.as_ref()).len();
+    let theme = Theme::default();
+    for _ in 0..total_lines {
+        let setting = state.tab.lines(state.preferences.as_ref())[state.line];
+        let label = setting.name(state.preferences.as_ref());
+        let label = label.trim();
+        for &(w, h) in &VIEWPORTS {
+            assert_frame_invariants(w, h, &["[autocompact]", "> ", label], |frame| {
+                SettingsFrame {
+                    state: &state,
+                    theme: &theme,
+                }
+                .render(frame, frame.area());
+            });
+        }
+        press(&mut state, KeyCode::Down);
+    }
+}
+
+proptest::proptest! {
+    #[test]
+    fn settings_screen_invariants_hold_for_arbitrary_keys_and_sizes(
+        actions in proptest::collection::vec(0u8..8, 1..40),
+        width in 80u16..140,
+        height in 24u16..42,
+    ) {
+        use crate::tui::testing::assert_frame_invariants;
+        use toly_core::{AccountConfig, AccountId, ProviderKind};
+
+        let acc: AccountId = "codex-staging".parse().expect("id");
+        let config = AppConfig {
+            accounts: vec![AccountConfig::new(
+                acc,
+                ProviderKind::Codex,
+                "Staging".parse().expect("label"),
+            )],
+            ..AppConfig::default()
+        };
+        let mut state = SettingsState::default();
+        state.open();
+        state.show(Preferences::of(&config));
+
+        for op in actions {
+            let key = match op {
+                0 => KeyCode::Tab,
+                1 => KeyCode::BackTab,
+                2 => KeyCode::Down,
+                3 => KeyCode::Up,
+                4 => KeyCode::Enter,
+                5 => KeyCode::Esc,
+                6 => KeyCode::Char('?'),
+                _ => KeyCode::Char('j'),
+            };
+            let effect = press(&mut state, key);
+            if let SettingsEffect::Save(change) = effect {
+                let mut updated = config.clone();
+                change.apply(&mut updated);
+                state.show(Preferences::of(&updated));
+            }
+        }
+
+        let theme = Theme::default();
+        let tab_marker = format!("[{}]", state.tab.name());
+        let text = assert_frame_invariants(width, height, &[&tab_marker], |frame| {
+            SettingsFrame {
+                state: &state,
+                theme: &theme,
+            }
+            .render(frame, frame.area());
+        });
+        if !state.help && state.chooser.is_none() {
+            let current = state.tab.lines(state.preferences.as_ref())[state.line];
+            let label = current.name(state.preferences.as_ref());
+            proptest::prop_assert!(text.contains(label.trim()), "missing `{}` in:\n{text}", label.trim());
+        }
+    }
+}

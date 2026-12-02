@@ -1925,6 +1925,8 @@ dependencies = [
  "crossterm",
  "flate2",
  "mockall",
+ "portable-pty",
+ "proptest",
  "ratatui",
  "semver",
  "serde",
@@ -1942,6 +1944,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "ureq",
+ "vt100",
 ]
 
 [[package]]
