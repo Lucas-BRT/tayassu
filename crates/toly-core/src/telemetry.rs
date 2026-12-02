@@ -974,6 +974,40 @@ impl ModelTelemetryProfile {
             + SIM_OUTPUT_PER_TURN * cfg.output_weight)
             / 1_000.0
     }
+
+    #[allow(clippy::cast_precision_loss)]
+    fn weighted_input_eq(&self, usage: &TokenUsage) -> f64 {
+        let write_5m = usage
+            .cache_write_5m
+            .saturating_add(usage.cache_write_unknown) as f64;
+        let write_1h_weight = WEIGHT_CACHE_WRITE_1H.max(self.write_weight);
+        (usage.uncached_input as f64)
+            + (usage.cache_read as f64) * self.read_weight
+            + write_5m * self.write_weight
+            + (usage.cache_write_1h as f64) * write_1h_weight
+    }
+
+    /// Net equivalent input tokens saved by prompt caching relative to uncached `1.0x` input.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)]
+    pub fn cache_saved_eq_tokens(&self, usage: &TokenUsage) -> f64 {
+        (usage.total_input() as f64) - self.weighted_input_eq(usage)
+    }
+
+    /// Net USD saved by prompt caching using this profile's `input_usd_per_mtok`.
+    #[must_use]
+    pub fn cache_saved_usd(&self, usage: &TokenUsage) -> f64 {
+        (self.cache_saved_eq_tokens(usage) * self.input_usd_per_mtok) / TOKENS_PER_MTOK
+    }
+
+    /// Theoretical USD spend estimated from `usage` and this profile's weights/prices.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)]
+    pub fn estimated_usd(&self, usage: &TokenUsage) -> f64 {
+        let input_usd = (self.weighted_input_eq(usage) * self.input_usd_per_mtok) / TOKENS_PER_MTOK;
+        let output_usd = ((usage.output as f64) * self.output_usd_per_mtok) / TOKENS_PER_MTOK;
+        input_usd + output_usd
+    }
 }
 
 /// Analytical BRT configuration parameters (Equations 1–3).
@@ -1363,5 +1397,30 @@ mod tests {
             (40_000..=80_000).contains(&trigger_16),
             "trigger_16={trigger_16}"
         );
+    }
+
+    #[test]
+    fn model_profile_computes_cache_savings_and_estimated_usd() {
+        let profile = default_model_profile(ProviderKind::Claude, Some("claude-opus-5-5"));
+        let usage = TokenUsage {
+            uncached_input: 100_000,
+            cache_read: 1_000_000,
+            cache_write_5m: 200_000,
+            cache_write_1h: 100_000,
+            cache_write_unknown: 0,
+            output: 50_000,
+            reasoning_output: 0,
+        };
+        // Net saved eq = 1_000_000 * (1 - 0.05) - 200_000 * (1.25 - 1) - 100_000 * (2.0 - 1)
+        //              = 950_000 - 50_000 - 100_000 = 800_000
+        let saved_eq = profile.cache_saved_eq_tokens(&usage);
+        assert!((saved_eq - 800_000.0).abs() < 1e-6, "saved_eq={saved_eq}");
+        // 800k * $4.00/M = $3.20
+        let saved_usd = profile.cache_saved_usd(&usage);
+        assert!((saved_usd - 3.20).abs() < 1e-6, "saved_usd={saved_usd}");
+        // Actual input eq = 100k + 1M*0.05 + 200k*1.25 + 100k*2.0 = 600k -> $2.40
+        // Output = 50k * $20/M = $1.00 -> total $3.40
+        let est_usd = profile.estimated_usd(&usage);
+        assert!((est_usd - 3.40).abs() < 1e-6, "est_usd={est_usd}");
     }
 }
