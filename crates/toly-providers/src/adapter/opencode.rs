@@ -172,6 +172,19 @@ impl Provider for OpencodeAdapter {
     fn launch_rules(&self) -> Option<&dyn LaunchRules> {
         Some(self)
     }
+
+    fn session_catalog(&self) -> Option<&dyn crate::provider::SessionCatalog> {
+        Some(self)
+    }
+}
+
+impl crate::provider::SessionCatalog for OpencodeAdapter {
+    fn list_sessions(
+        &self,
+        query: &crate::provider::SessionQuery<'_>,
+    ) -> Result<Vec<crate::provider::ProviderSession>, crate::ProviderError> {
+        Ok(session::list_sessions(query))
+    }
 }
 
 impl AuthFlow for OpencodeAdapter {

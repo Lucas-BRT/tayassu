@@ -1,6 +1,7 @@
 //! Codex CLI.
 
 mod dialect;
+mod session;
 
 use crate::adapter::ProviderAdapter;
 use crate::adapter::spec::{AllowlistSpec, HostMigrationSpec, ProviderSpec};
@@ -121,6 +122,19 @@ impl Provider for CodexAdapter {
 
     fn launch_rules(&self) -> Option<&dyn LaunchRules> {
         Some(self)
+    }
+
+    fn session_catalog(&self) -> Option<&dyn crate::provider::SessionCatalog> {
+        Some(self)
+    }
+}
+
+impl crate::provider::SessionCatalog for CodexAdapter {
+    fn list_sessions(
+        &self,
+        query: &crate::provider::SessionQuery<'_>,
+    ) -> Result<Vec<crate::provider::ProviderSession>, crate::ProviderError> {
+        Ok(session::list_sessions(query))
     }
 }
 

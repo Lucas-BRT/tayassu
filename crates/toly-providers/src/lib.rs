@@ -9,6 +9,7 @@ pub mod migration;
 pub mod mirror;
 pub mod process;
 pub mod provider;
+mod session_util;
 mod translation;
 
 pub use adapter::{
@@ -25,7 +26,10 @@ pub use isolation::{
 pub use migration::{
     DiscoveredAgent, HostDiscovery, MigrationFile, MigrationMode, MigrationSummary,
 };
-pub use provider::{AuthFlow, CredentialTransfer, FailedRun, HostToken, LaunchRules, Provider};
+pub use provider::{
+    AuthFlow, CredentialTransfer, FailedRun, HostToken, LaunchRules, Provider, ProviderSession,
+    SessionCatalog, SessionQuery,
+};
 pub use translation::{
     ArgDialect, LaunchIntent, Loss, LossKind, Translation, is_headless, model_asked_for,
     resume_arguments, resumes_conversation, translate,
