@@ -7,6 +7,7 @@ mod collect;
 mod copilot;
 mod error;
 mod opencode;
+mod opencode_telemetry;
 mod rpc;
 mod snapshot;
 mod source;

@@ -3,6 +3,7 @@
 //! Only numeric token, cache, context-occupancy, timing, cost, model, and timestamp
 //! fields are read. Prompt, thinking, and response text are never retained.
 
+use crate::opencode_telemetry::{collect_sessions_from_db, parse_export_bytes};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -35,60 +36,48 @@ pub fn collect_account_telemetry(
     }
 
     let state_root = profile.state_root();
-    let files = match account.provider {
-        ProviderKind::Claude => collect_newest_jsonl(&state_root.join("projects"), 2, max_sessions),
-        ProviderKind::Codex => {
-            collect_newest_jsonl(&state_root.join("sessions"), MAX_SCAN_DEPTH, max_sessions)
-        }
-        ProviderKind::Agy => collect_agy_transcripts(
-            &state_root.join(".gemini/antigravity-cli/brain"),
-            max_sessions,
-        ),
-        ProviderKind::Copilot | ProviderKind::Opencode => Vec::new(),
+    let mut sessions = if account.provider == ProviderKind::Opencode {
+        collect_sessions_from_db(&state_root, max_sessions)
+    } else {
+        let files = match account.provider {
+            ProviderKind::Claude => {
+                collect_newest_jsonl(&state_root.join("projects"), 2, max_sessions)
+            }
+            ProviderKind::Codex => {
+                collect_newest_jsonl(&state_root.join("sessions"), MAX_SCAN_DEPTH, max_sessions)
+            }
+            ProviderKind::Agy => collect_agy_transcripts(
+                &state_root.join(".gemini/antigravity-cli/brain"),
+                max_sessions,
+            ),
+            ProviderKind::Copilot | ProviderKind::Opencode => Vec::new(),
+        };
+        collect_file_sessions(account.provider, files)
     };
 
-    let mut sessions = Vec::new();
     let mut ttft_sum: u128 = 0;
     let mut ttft_count: u64 = 0;
     let mut total_cost: f64 = 0.0;
     let mut has_cost = false;
 
-    for (session_id, path) in files {
-        let Ok(meta) = fs::metadata(&path) else {
-            continue;
-        };
-        if meta.len() > MAX_SESSION_FILE_BYTES {
-            continue;
+    for session in &sessions {
+        summary.turns = summary.turns.saturating_add(session.turns);
+        summary.usage.add_assign(&session.usage);
+        if let Some(cost) = session.reported_cost_usd {
+            total_cost += cost;
+            has_cost = true;
         }
-        let Ok(bytes) = fs::read(&path) else {
-            continue;
-        };
-        let parsed = match account.provider {
-            ProviderKind::Claude => parse_claude_transcript_bytes(&session_id, &bytes),
-            ProviderKind::Codex => parse_codex_rollout_bytes(&session_id, &bytes),
-            ProviderKind::Agy => parse_agy_transcript_bytes(&session_id, &bytes),
-            ProviderKind::Copilot | ProviderKind::Opencode => None,
-        };
-        if let Some(session) = parsed {
-            summary.turns = summary.turns.saturating_add(session.turns);
-            summary.usage.add_assign(&session.usage);
-            if let Some(cost) = session.reported_cost_usd {
-                total_cost += cost;
-                has_cost = true;
-            }
-            if let Some(ttft) = session.avg_ttft_ms {
-                ttft_sum = ttft_sum.saturating_add(u128::from(ttft));
-                ttft_count = ttft_count.saturating_add(1);
-            }
-            if session.last_activity > summary.last_activity {
-                summary.last_activity = session.last_activity;
-                if session.latest_context.is_some() {
-                    summary.latest_context = session.latest_context;
-                }
-            } else if summary.latest_context.is_none() {
+        if let Some(ttft) = session.avg_ttft_ms {
+            ttft_sum = ttft_sum.saturating_add(u128::from(ttft));
+            ttft_count = ttft_count.saturating_add(1);
+        }
+        if session.last_activity > summary.last_activity {
+            summary.last_activity = session.last_activity;
+            if session.latest_context.is_some() {
                 summary.latest_context = session.latest_context;
             }
-            sessions.push(session);
+        } else if summary.latest_context.is_none() {
+            summary.latest_context = session.latest_context;
         }
     }
 
@@ -100,6 +89,28 @@ pub fn collect_account_telemetry(
     summary.reported_cost_usd = has_cost.then_some(total_cost);
     summary.recent_sessions = sessions;
     summary
+}
+
+fn collect_file_sessions(
+    provider: ProviderKind,
+    files: Vec<(String, PathBuf)>,
+) -> Vec<SessionTelemetrySummary> {
+    files
+        .into_iter()
+        .filter_map(|(session_id, path)| {
+            let meta = fs::metadata(&path).ok()?;
+            if meta.len() > MAX_SESSION_FILE_BYTES {
+                return None;
+            }
+            let bytes = fs::read(&path).ok()?;
+            match provider {
+                ProviderKind::Claude => parse_claude_transcript_bytes(&session_id, &bytes),
+                ProviderKind::Codex => parse_codex_rollout_bytes(&session_id, &bytes),
+                ProviderKind::Agy => parse_agy_transcript_bytes(&session_id, &bytes),
+                ProviderKind::Copilot | ProviderKind::Opencode => None,
+            }
+        })
+        .collect()
 }
 
 /// Parses Claude Code project `.jsonl` transcript bytes into a session telemetry summary.
@@ -345,87 +356,7 @@ pub fn parse_opencode_export_bytes(
     session_id: &str,
     bytes: &[u8],
 ) -> Option<SessionTelemetrySummary> {
-    let root = serde_json::from_slice::<Value>(bytes).ok()?;
-    let messages = root.get("messages").and_then(Value::as_array)?;
-    let mut summary = SessionTelemetrySummary {
-        session_id: session_id.to_owned(),
-        ..SessionTelemetrySummary::default()
-    };
-    let mut ttft_sum: u128 = 0;
-    let mut ttft_count: u64 = 0;
-    let mut cost_sum: f64 = 0.0;
-    let mut has_cost = false;
-
-    for msg in messages {
-        let Some(tokens) = msg.get("tokens").and_then(Value::as_object) else {
-            continue;
-        };
-        let input = tokens.get("input").and_then(Value::as_u64).unwrap_or(0);
-        let output = tokens.get("output").and_then(Value::as_u64).unwrap_or(0);
-        let reasoning = tokens.get("reasoning").and_then(Value::as_u64).unwrap_or(0);
-        let cache = tokens.get("cache").and_then(Value::as_object);
-        let cache_read = cache
-            .and_then(|c| c.get("read"))
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        let cache_write = cache
-            .and_then(|c| c.get("write"))
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-
-        let turn_usage = TokenUsage {
-            uncached_input: input,
-            cache_read,
-            cache_write_5m: 0,
-            cache_write_1h: 0,
-            cache_write_unknown: cache_write,
-            output,
-            reasoning_output: reasoning,
-        };
-        let mut ts = None;
-        if let Some(cost) = msg.get("cost").and_then(Value::as_f64) {
-            cost_sum += cost;
-            has_cost = true;
-        }
-        if let Some(model) = msg.get("modelID").and_then(Value::as_str) {
-            summary.model = Some(model.to_owned());
-        }
-        if let Some(time) = msg.get("time").and_then(Value::as_object) {
-            if let (Some(created), Some(first)) = (
-                time.get("created").and_then(Value::as_i64),
-                time.get("firstToken").and_then(Value::as_i64),
-            ) && first >= created
-            {
-                let ttft = u64::try_from(first - created).unwrap_or(0);
-                ttft_sum = ttft_sum.saturating_add(u128::from(ttft));
-                ttft_count = ttft_count.saturating_add(1);
-            }
-            if let Some(ms) = time
-                .get("completed")
-                .or_else(|| time.get("created"))
-                .and_then(Value::as_i64)
-            {
-                ts = DateTime::from_timestamp_millis(ms);
-            }
-        }
-        summary.record_turn(
-            ts,
-            turn_usage,
-            Some(ContextOccupancy {
-                context_tokens: turn_usage.total_input(),
-                context_window: None,
-            }),
-        );
-    }
-
-    if summary.turns == 0 {
-        return None;
-    }
-    summary.avg_ttft_ms = u64::try_from(ttft_sum.checked_div(u128::from(ttft_count)).unwrap_or(0))
-        .ok()
-        .filter(|_| ttft_count > 0);
-    summary.reported_cost_usd = has_cost.then_some(cost_sum);
-    Some(summary)
+    parse_export_bytes(session_id, bytes)
 }
 
 /// Standard Claude context window size (200k tokens).
