@@ -10,6 +10,10 @@ pub(in crate::tui::home) enum Action {
     Run(AgentTarget),
     /// Run one account's agent on that account.
     RunOn(AccountId),
+    /// Open the sessions browser, optionally filtered to one account.
+    Sessions(Option<AccountId>),
+    /// Continue the most recent session of one account in the current folder.
+    ResumeLast(AccountId),
     /// Open the run options on one account.
     Options(AccountId),
     /// Leave the interface and sign the account in.

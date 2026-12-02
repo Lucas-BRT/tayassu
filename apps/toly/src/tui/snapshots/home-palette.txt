@@ -4,6 +4,8 @@
 │        │> /_                                                        │        │
 │        ╰────────────────────────────────────────────────────────────╯        │
 │ > /run                          Route to the best account and run its CLI    │
+│   /sessions                     List and resume saved or active sessions     │
+│   /resume                       Resume a saved or active session             │
 │   /accounts                     Quotas, cooldowns and sessions               │
 │   /add                          Register an account and log in               │
 │   /import                       Copy credentials from installed CLIs         │
@@ -16,8 +18,6 @@
 │   /update                       Update toly or provider CLIs                 │
 │   /help                         Keys of this screen                          │
 │   /quit                         Leave toly                                   │
-│   /uninstall                    Remove toly                                  │
-│                                                                              │
 │ ~/Projects/demo, main, policy most-quota (project)                           │
 │──────────────────────────────────────────────────────────────────────────────│
 │ up/down choose  enter open  tab complete  esc close                          │

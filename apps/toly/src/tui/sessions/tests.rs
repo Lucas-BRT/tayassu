@@ -1,0 +1,114 @@
+use super::*;
+use crate::tui::testing::{rows_drawn, with_single_spaces};
+use crate::tui::theme::Theme;
+use chrono::{Duration, Utc};
+use std::path::Path;
+use toly_core::{ProviderKind, ResumeMode};
+use toly_providers::ProviderSession;
+
+fn sample_report() -> SessionScanReport {
+    let now = Utc::now();
+    SessionScanReport {
+        sessions: vec![
+            ListedSession {
+                account_id: "codex-work".parse().expect("id"),
+                provider: ProviderKind::Codex,
+                session: ProviderSession {
+                    id: "01a2343b-7a3b-7bf0-a1cc-4d02cf6075e5".parse().expect("sid"),
+                    title: Some("Fix MCP auth".to_owned()),
+                    directory: Some(PathBuf::from("/repo/toly")),
+                    updated_at: now - Duration::minutes(5),
+                    in_use: true,
+                },
+                account_active_pids: 1,
+            },
+            ListedSession {
+                account_id: "claude-main".parse().expect("id"),
+                provider: ProviderKind::Claude,
+                session: ProviderSession {
+                    id: "52b5f9f1-87f7-41c9-a126-08096f396a66".parse().expect("sid"),
+                    title: Some("Refactor routing".to_owned()),
+                    directory: Some(PathBuf::from("/repo/toly")),
+                    updated_at: now - Duration::hours(2),
+                    in_use: false,
+                },
+                account_active_pids: 0,
+            },
+        ],
+        warnings: vec![],
+    }
+}
+
+fn screen(state: &SessionsState) -> String {
+    let theme = Theme::default();
+    with_single_spaces(&rows_drawn(|frame| {
+        SessionsFrame {
+            state,
+            theme: &theme,
+        }
+        .render(frame, frame.area());
+    }))
+}
+
+#[test]
+fn renders_active_and_open_sessions_and_filters_with_slash() {
+    let mut state = SessionsState::new(
+        PathBuf::from("/repo/toly"),
+        SessionFilter::for_directory(Some(PathBuf::from("/repo/toly"))),
+        vec![],
+    );
+    assert!(screen(&state).contains("Scanning provider profiles"));
+
+    state.set_report(sample_report());
+    let rendered = screen(&state);
+    assert!(rendered.contains("codex codex-work ● active"));
+    assert!(rendered.contains("Fix MCP auth"));
+    assert!(rendered.contains("claude claude-main open"));
+    assert!(rendered.contains("Refactor routing"));
+
+    assert_eq!(
+        state.handle_key(KeyCode::Char('/'), KeyModifiers::NONE),
+        SessionsEffect::None
+    );
+    for ch in "Refactor".chars() {
+        state.handle_key(KeyCode::Char(ch), KeyModifiers::NONE);
+    }
+    state.handle_key(KeyCode::Enter, KeyModifiers::NONE);
+    let filtered = screen(&state);
+    assert!(filtered.contains("Refactor routing"));
+    assert!(!filtered.contains("Fix MCP auth"));
+
+    let SessionsEffect::Launch(boxed) = state.handle_key(KeyCode::Enter, KeyModifiers::NONE) else {
+        panic!("expected Launch");
+    };
+    let (_, req) = *boxed;
+    assert_eq!(
+        req.resume,
+        Some(ResumeMode::Id(
+            "52b5f9f1-87f7-41c9-a126-08096f396a66".parse().expect("sid")
+        ))
+    );
+    assert!(!req.failover);
+}
+
+#[test]
+fn toggles_scope_between_folder_and_all() {
+    let mut state = SessionsState::new(
+        PathBuf::from("/repo/toly"),
+        SessionFilter::for_directory(Some(PathBuf::from("/repo/toly"))),
+        vec![],
+    );
+    assert_eq!(
+        state.handle_key(KeyCode::Char('a'), KeyModifiers::NONE),
+        SessionsEffect::Reload
+    );
+    assert!(state.filter().directory.is_none());
+    assert_eq!(
+        state.handle_key(KeyCode::Char('a'), KeyModifiers::NONE),
+        SessionsEffect::Reload
+    );
+    assert_eq!(
+        state.filter().directory.as_deref(),
+        Some(Path::new("/repo/toly"))
+    );
+}

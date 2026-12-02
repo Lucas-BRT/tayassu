@@ -1,6 +1,7 @@
 //! Copilot CLI.
 
 mod dialect;
+mod session;
 
 use crate::adapter::spec::{AllowlistSpec, HostMigrationSpec, ProviderSpec};
 use crate::adapter::{ENV_GNOME_KEYRING_CONTROL, ProviderAdapter};
@@ -105,6 +106,19 @@ impl Provider for CopilotAdapter {
 
     fn kind(&self) -> ProviderKind {
         COPILOT_SPEC.kind
+    }
+
+    fn session_catalog(&self) -> Option<&dyn crate::provider::SessionCatalog> {
+        Some(self)
+    }
+}
+
+impl crate::provider::SessionCatalog for CopilotAdapter {
+    fn list_sessions(
+        &self,
+        query: &crate::provider::SessionQuery<'_>,
+    ) -> Result<Vec<crate::provider::ProviderSession>, crate::ProviderError> {
+        Ok(session::list_sessions(query))
     }
 }
 

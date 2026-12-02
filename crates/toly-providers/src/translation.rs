@@ -13,7 +13,7 @@ pub(crate) mod parse;
 mod tests;
 
 use crate::AdapterRegistry;
-use toly_core::{ModelBucket, ProviderKind};
+use toly_core::{ModelBucket, ProviderKind, ResumeMode};
 
 /// What the arguments of a run ask for, in no CLI's words.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -97,6 +97,10 @@ pub trait ArgDialect: Send + Sync {
     /// Whether `args` resume a conversation of this CLI.
     fn resumes(&self, args: &[String]) -> bool;
 
+    /// CLI arguments to resume a conversation according to `mode`, or `None` when
+    /// the CLI has no native support for that mode.
+    fn resume_args(&self, mode: &ResumeMode) -> Option<Vec<String>>;
+
     /// Reads `args` as this CLI would.
     fn parse(&self, args: &[String]) -> (LaunchIntent, Vec<Loss>);
 
@@ -111,6 +115,16 @@ pub fn resumes_conversation(provider: ProviderKind, args: &[String]) -> bool {
         .adapter_for(provider)
         .arg_dialect()
         .resumes(args)
+}
+
+/// CLI arguments to resume a conversation on `provider` according to `mode`, or `None`
+/// when `provider` has no native flag/subcommand for that mode.
+#[must_use]
+pub fn resume_arguments(provider: ProviderKind, mode: &ResumeMode) -> Option<Vec<String>> {
+    AdapterRegistry
+        .adapter_for(provider)
+        .arg_dialect()
+        .resume_args(mode)
 }
 
 /// Whether `args`, written for `provider`, ask its CLI to answer headless without an

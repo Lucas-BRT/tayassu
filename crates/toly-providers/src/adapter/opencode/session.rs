@@ -7,13 +7,15 @@
 //! Shapes as `OpenCode` 2.4.2 prints them.
 
 use crate::process::run_bounded_output;
-use crate::provider::FailedRun;
+use crate::provider::{FailedRun, ProviderSession, SessionQuery};
+use crate::session_util::{clean_title, finalize_sessions, matches_directory};
+use chrono::DateTime;
 use serde::Deserialize;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
-use toly_core::ModelBucket;
+use toly_core::{ModelBucket, SessionId};
 use tracing::debug;
 
 /// How many of the newest sessions are looked at.
@@ -30,6 +32,8 @@ const FAILED_FINISH: &str = "error";
 #[derive(Deserialize)]
 struct Listed {
     id: String,
+    #[serde(default)]
+    title: Option<String>,
     directory: PathBuf,
     /// Milliseconds since the Unix epoch, as every time here.
     updated: i64,
@@ -57,6 +61,72 @@ struct Model {
     #[serde(rename = "providerID")]
     provider: String,
     id: String,
+}
+
+/// Lists resumable `OpenCode` sessions by invoking `opencode session list --format json`.
+pub(super) fn list_sessions(query: &SessionQuery<'_>) -> Vec<ProviderSession> {
+    if query.limit == 0 {
+        return Vec::new();
+    }
+    let fetch_limit = if query.directory.is_some() {
+        query.limit.saturating_mul(4).max(40)
+    } else {
+        query.limit
+    };
+    let limit_arg = fetch_limit.to_string();
+    let mut command = Command::new(query.executable);
+    command.args(["session", "list", "--format", "json", "-n", &limit_arg]);
+    if let Some(dir) = query.directory {
+        command.current_dir(dir);
+    }
+    query.profile.apply_to_command(&mut command);
+    let output = match run_bounded_output(
+        &mut command,
+        TIMEOUT,
+        MAX_OUTPUT_BYTES,
+        "OpenCode session list",
+        query.caller,
+    ) {
+        Ok(output) if output.status.success() => output,
+        Ok(output) => {
+            debug!(status = %output.status, "OpenCode session list failed");
+            return Vec::new();
+        }
+        Err(err) => {
+            debug!(error = %err, "OpenCode session list failed");
+            return Vec::new();
+        }
+    };
+    parse_listed_sessions(&output.stdout, query.directory, query.limit)
+}
+
+fn parse_listed_sessions(
+    stdout: &[u8],
+    directory: Option<&Path>,
+    limit: usize,
+) -> Vec<ProviderSession> {
+    let Ok(items) = serde_json::from_slice::<Vec<Listed>>(stdout) else {
+        return Vec::new();
+    };
+    let sessions = items
+        .into_iter()
+        .filter_map(|item| {
+            let id = SessionId::parse(&item.id).ok()?;
+            let updated_at = DateTime::from_timestamp_millis(item.updated)?;
+            let dir = Some(item.directory);
+            if !matches_directory(dir.as_deref(), directory) {
+                return None;
+            }
+            Some(ProviderSession {
+                id,
+                title: item.title.as_deref().and_then(clean_title),
+                directory: dir,
+                updated_at,
+                in_use: false,
+            })
+        })
+        .collect();
+    finalize_sessions(sessions, limit)
 }
 
 /// The model of the message that failed in `run`. `None` unless exactly one session of

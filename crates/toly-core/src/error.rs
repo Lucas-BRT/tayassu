@@ -56,6 +56,15 @@ pub enum CoreError {
         reason: String,
     },
 
+    /// Session identifier failed validation.
+    #[error("invalid session id '{value}': {reason}")]
+    InvalidSessionId {
+        /// Raw rejected input.
+        value: String,
+        /// Human-readable validation reason.
+        reason: String,
+    },
+
     /// A label with characters that would act on the terminal.
     #[error("invalid account label '{}': it cannot have control characters", value.escape_debug())]
     InvalidAccountLabel {

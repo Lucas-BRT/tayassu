@@ -31,7 +31,7 @@ pub(in crate::tui::run) fn key_of(event: &Event) -> Option<(KeyCode, KeyModifier
     }
 }
 
-pub(in crate::tui::run) fn is_quit(code: KeyCode, modifiers: KeyModifiers) -> bool {
+pub(in crate::tui) fn is_quit(code: KeyCode, modifiers: KeyModifiers) -> bool {
     matches!(code, KeyCode::Char('q') | KeyCode::Esc)
         || (code == KeyCode::Char('c') && modifiers.contains(KeyModifiers::CONTROL))
 }
@@ -48,6 +48,7 @@ pub(in crate::tui::run) enum Screen {
     Settings,
     Doctor,
     Maintenance,
+    Sessions,
     Welcome,
 }
 
@@ -56,6 +57,7 @@ pub(in crate::tui::run) enum Screen {
 pub(in crate::tui::run) enum Step {
     Stay,
     Probe,
+    LoadSessions,
     Manage(Manage),
     Add(Box<Addition>),
     /// Install the release with this tag, which takes the terminal.

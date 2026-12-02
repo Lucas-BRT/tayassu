@@ -39,6 +39,7 @@ impl AgentTarget {
             dry_run,
             require_quota: false,
             failover: true,
+            resume: None,
             args: Vec::new(),
         }
     }
@@ -56,6 +57,7 @@ impl RunRequest {
             dry_run: false,
             require_quota: false,
             failover: false,
+            resume: None,
             args: Vec::new(),
         }
     }

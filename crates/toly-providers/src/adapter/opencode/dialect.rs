@@ -4,6 +4,7 @@ use crate::translation::parse::Takes::{Nothing, One, Optional};
 use crate::translation::parse::{Grammar, Opt, Role, Words};
 use crate::translation::{ArgDialect, LaunchIntent, Loss, LossKind, Translation, owned};
 use LossKind::{Other, Session, Widens};
+use toly_core::ResumeMode;
 
 const OPENCODE_GRAMMAR: Grammar = Grammar {
     options: &[
@@ -67,6 +68,14 @@ pub(super) static DIALECT: OpencodeDialect = OpencodeDialect;
 impl ArgDialect for OpencodeDialect {
     fn resumes(&self, args: &[String]) -> bool {
         OPENCODE_GRAMMAR.resumes(args)
+    }
+
+    fn resume_args(&self, mode: &ResumeMode) -> Option<Vec<String>> {
+        match mode {
+            ResumeMode::Last => Some(owned(&["--continue"])),
+            ResumeMode::Id(id) => Some(owned(&["--session", id.as_str()])),
+            ResumeMode::Picker => None,
+        }
     }
 
     fn parse(&self, args: &[String]) -> (LaunchIntent, Vec<Loss>) {

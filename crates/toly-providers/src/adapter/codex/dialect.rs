@@ -4,6 +4,7 @@ use crate::translation::parse::Takes::{Many, Nothing, One};
 use crate::translation::parse::{Grammar, Opt, Role, Words};
 use crate::translation::{ArgDialect, LaunchIntent, Loss, LossKind, Translation, owned};
 use LossKind::{Other, Restricts, Unknown, Widens};
+use toly_core::ResumeMode;
 
 fn codex_sandbox(mode: &str) -> LossKind {
     match mode {
@@ -117,6 +118,14 @@ pub(super) static DIALECT: CodexDialect = CodexDialect;
 impl ArgDialect for CodexDialect {
     fn resumes(&self, args: &[String]) -> bool {
         CODEX_GRAMMAR.resumes(args)
+    }
+
+    fn resume_args(&self, mode: &ResumeMode) -> Option<Vec<String>> {
+        match mode {
+            ResumeMode::Last => Some(owned(&["resume", "--last"])),
+            ResumeMode::Id(id) => Some(owned(&["resume", id.as_str()])),
+            ResumeMode::Picker => Some(owned(&["resume"])),
+        }
     }
 
     fn parse(&self, args: &[String]) -> (LaunchIntent, Vec<Loss>) {

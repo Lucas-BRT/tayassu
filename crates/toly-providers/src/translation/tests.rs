@@ -358,3 +358,67 @@ fn is_headless_detects_headless_invocations_per_dialect() {
         assert!(!headless(provider, &args), "{provider} {args:?}");
     }
 }
+
+#[test]
+fn resume_arguments_match_each_provider_dialect() {
+    use crate::AdapterRegistry;
+    use toly_core::{ResumeMode, SessionId};
+
+    let id: SessionId = "ses_abc123".parse().expect("valid session id");
+    for (provider, expected_last, expected_id, expected_picker) in [
+        (
+            ProviderKind::Agy,
+            Some(words(&["--continue"])),
+            Some(words(&["--resume", "ses_abc123"])),
+            None,
+        ),
+        (
+            ProviderKind::Claude,
+            Some(words(&["--continue"])),
+            Some(words(&["--resume", "ses_abc123"])),
+            Some(words(&["--resume"])),
+        ),
+        (
+            ProviderKind::Codex,
+            Some(words(&["resume", "--last"])),
+            Some(words(&["resume", "ses_abc123"])),
+            Some(words(&["resume"])),
+        ),
+        (
+            ProviderKind::Copilot,
+            Some(words(&["--continue"])),
+            Some(words(&["--resume", "ses_abc123"])),
+            Some(words(&["--resume"])),
+        ),
+        (
+            ProviderKind::Opencode,
+            Some(words(&["--continue"])),
+            Some(words(&["--session", "ses_abc123"])),
+            None,
+        ),
+    ] {
+        assert_eq!(
+            super::resume_arguments(provider, &ResumeMode::Last),
+            expected_last,
+            "{provider} Last"
+        );
+        assert_eq!(
+            super::resume_arguments(provider, &ResumeMode::Id(id.clone())),
+            expected_id,
+            "{provider} Id"
+        );
+        assert_eq!(
+            super::resume_arguments(provider, &ResumeMode::Picker),
+            expected_picker,
+            "{provider} Picker"
+        );
+    }
+
+    let adapter = AdapterRegistry.adapter_for(ProviderKind::Codex);
+    let codex_rules = adapter.launch_rules().expect("codex launch rules");
+    assert_eq!(
+        codex_rules.model_option_index(&words(&["resume", "--last"])),
+        1
+    );
+    assert_eq!(codex_rules.model_option_index(&words(&["--search"])), 0);
+}

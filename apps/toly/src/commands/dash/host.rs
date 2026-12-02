@@ -249,6 +249,30 @@ impl tui::Host for DashHost<'_> {
     fn profile_of(&self, account: &AccountConfig) -> String {
         from_home(self.app, &self.profile_dir(account))
     }
+
+    fn cwd(&self) -> &Path {
+        &self.cwd
+    }
+
+    fn sessions_job(
+        &self,
+        state: &RuntimeState,
+        filter: &crate::ops::sessions::SessionFilter,
+    ) -> tui::SessionsJob {
+        let config = self.app.config.clone();
+        let state = state.clone();
+        let paths = self.app.paths.clone();
+        let filter = filter.clone();
+        Box::new(move || {
+            crate::ops::sessions::list_sessions(
+                &config,
+                &state,
+                &paths,
+                &filter,
+                &crate::run::session::Console,
+            )
+        })
+    }
 }
 
 impl DashHost<'_> {

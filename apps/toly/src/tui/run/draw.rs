@@ -9,6 +9,7 @@ use crate::tui::options::view::{DryRunFrame, OptionsFrame};
 use crate::tui::routing::RoutingFrame;
 use crate::tui::run::Interface;
 use crate::tui::run::screen::{Screen, Shown};
+use crate::tui::sessions::SessionsFrame;
 use crate::tui::settings::SettingsFrame;
 use crate::tui::view::{fits_minimum, render_backdrop};
 use crate::tui::welcome::WelcomeFrame;
@@ -76,6 +77,11 @@ impl Interface {
                     .render(frame, frame.area()),
                     (Screen::Routing, _) => RoutingFrame {
                         state: &self.routing,
+                        theme: &self.theme,
+                    }
+                    .render(frame, frame.area()),
+                    (Screen::Sessions, _) => SessionsFrame {
+                        state: &self.sessions,
                         theme: &self.theme,
                     }
                     .render(frame, frame.area()),

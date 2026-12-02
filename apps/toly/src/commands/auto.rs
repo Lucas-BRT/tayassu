@@ -185,6 +185,7 @@ impl Execute for Auto {
                         dry_run,
                         require_quota: true,
                         failover: false,
+                        resume: None,
                         args,
                     },
                     &mut Unattended,

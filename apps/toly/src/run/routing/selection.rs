@@ -124,7 +124,7 @@ impl App {
             return None;
         }
         let provider = targets.first()?.provider;
-        if !resumes_conversation(provider, &req.args) {
+        if req.resume.is_none() && !resumes_conversation(provider, &req.args) {
             return None;
         }
         state.last_cwd_account(cwd, provider).cloned()

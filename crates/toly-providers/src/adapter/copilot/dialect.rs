@@ -4,6 +4,7 @@ use crate::translation::parse::Takes::{Many, Nothing, One, Optional};
 use crate::translation::parse::{Grammar, Modes, Opt, Role, Words};
 use crate::translation::{ArgDialect, LaunchIntent, Loss, LossKind, Translation, owned};
 use LossKind::{Other, Restricts, Session, Widens};
+use toly_core::ResumeMode;
 
 const COPILOT_MODES: Modes = Modes {
     ordinary: &["interactive"],
@@ -115,6 +116,14 @@ pub(super) static DIALECT: CopilotDialect = CopilotDialect;
 impl ArgDialect for CopilotDialect {
     fn resumes(&self, args: &[String]) -> bool {
         COPILOT_GRAMMAR.resumes(args)
+    }
+
+    fn resume_args(&self, mode: &ResumeMode) -> Option<Vec<String>> {
+        match mode {
+            ResumeMode::Last => Some(owned(&["--continue"])),
+            ResumeMode::Id(id) => Some(owned(&["--resume", id.as_str()])),
+            ResumeMode::Picker => Some(owned(&["--resume"])),
+        }
     }
 
     fn parse(&self, args: &[String]) -> (LaunchIntent, Vec<Loss>) {

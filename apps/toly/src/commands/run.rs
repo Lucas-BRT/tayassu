@@ -2,13 +2,16 @@ use crate::app::{App, Execute};
 use crate::integrations::shell::{
     chain_candidates, model_candidates, run_account_candidates, run_target_candidates,
 };
+use crate::ops::sessions::{DEFAULT_SESSION_LIMIT, SessionFilter};
 use crate::run::observer::Unattended;
 use crate::run::routing::RunRequest;
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use clap::Args;
 use clap_complete::ArgValueCandidates;
-use std::io::Write;
-use toly_core::{AccountId, ChainName, ModelBucket, ProviderKind, SelectionPolicy};
+use std::io::{IsTerminal, Write};
+use toly_core::{
+    AccountId, ChainName, ModelBucket, ProviderKind, ResumeMode, SelectionPolicy, SessionId,
+};
 
 /// How to pick the account: explicit id, fallback chain, or provider routing.
 #[derive(Debug, Args)]
@@ -69,6 +72,7 @@ impl Target {
 
 /// Select the best account for a provider (or chain) and invoke its CLI, failing over on rate limits.
 #[derive(Debug, Args)]
+#[allow(clippy::struct_excessive_bools, clippy::option_option)]
 pub struct Run {
     #[command(flatten)]
     target: Target,
@@ -81,6 +85,12 @@ pub struct Run {
     /// Do not retry on the next available account when the first hits a rate limit.
     #[arg(long, conflicts_with_all = ["account", "account_arg"])]
     no_failover: bool,
+    /// Continue the most recent conversation in this folder.
+    #[arg(short = 'c', long = "continue", conflicts_with = "resume")]
+    continue_last: bool,
+    /// Resume a specific session id, or open the interactive session picker when omitted.
+    #[arg(short = 'r', long = "resume", num_args = 0..=1, value_name = "SESSION_ID")]
+    resume: Option<Option<SessionId>>,
     /// Extra arguments passed verbatim to the underlying agent CLI (after `--`).
     #[arg(last = true, allow_hyphen_values = true)]
     args: Vec<String>,
@@ -100,9 +110,21 @@ impl Run {
         if account.is_some() && (self.require_quota || self.no_failover) {
             bail!("`--require-quota` and `--no-failover` cannot be used with an explicit account");
         }
+        let resume = if self.continue_last {
+            Some(ResumeMode::Last)
+        } else {
+            match self.resume {
+                Some(Some(id)) => Some(ResumeMode::Id(id)),
+                Some(None) => Some(ResumeMode::Picker),
+                None => None,
+            }
+        };
+        if resume.is_some() && chain.is_some() {
+            bail!("`--continue` and `--resume` cannot be used with `--chain`");
+        }
         Ok(RunRequest {
-            // A named account never fails over.
-            failover: account.is_none() && !self.no_failover,
+            // A named account or resumed session never fails over.
+            failover: account.is_none() && !self.no_failover && resume.is_none(),
             account,
             provider,
             chain,
@@ -110,6 +132,7 @@ impl Run {
             policy,
             dry_run: self.dry,
             require_quota: self.require_quota,
+            resume,
             args: self.args,
         })
     }
@@ -118,6 +141,22 @@ impl Run {
 impl Execute for Run {
     fn execute(self, app: &mut App, mut out: &mut dyn Write) -> Result<()> {
         let request = self.request(app)?;
+        if request.resume == Some(ResumeMode::Picker) {
+            if request.dry_run || !std::io::stdout().is_terminal() {
+                bail!("`--resume` without a session id requires an interactive terminal");
+            }
+            let cwd = std::env::current_dir().context("failed to resolve current directory")?;
+            return super::dash::open_sessions(
+                app,
+                SessionFilter {
+                    provider: request.provider,
+                    account: request.account,
+                    directory: Some(cwd),
+                    limit_per_account: DEFAULT_SESSION_LIMIT,
+                },
+                request.args,
+            );
+        }
         app.run_agent(&request, &mut Unattended, &mut out)?
             .exit_process_if_failed();
         Ok(())
@@ -147,6 +186,7 @@ impl Execute for Where {
                 dry_run: true,
                 require_quota: false,
                 failover: false,
+                resume: None,
                 args: Vec::new(),
             },
             &mut Unattended,

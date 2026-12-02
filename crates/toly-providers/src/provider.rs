@@ -4,12 +4,13 @@
 //! A capability is exposed as an `Option`, so a provider never fakes one, and no provider
 //! refers to another. These traits describe behaviour; the application runs the processes.
 
+use crate::ProviderError;
 use crate::isolation::ProfileEnvironment;
 use crate::process::Caller;
 use crate::translation::ArgDialect;
 use chrono::{DateTime, Utc};
-use std::path::Path;
-use toly_core::{ModelBucket, ProviderKind};
+use std::path::{Path, PathBuf};
+use toly_core::{ModelBucket, ProviderKind, SessionId};
 
 /// The part of a provider that all of them have.
 pub trait Provider: Send + Sync {
@@ -27,6 +28,44 @@ pub trait Provider: Send + Sync {
     fn launch_rules(&self) -> Option<&dyn LaunchRules> {
         None
     }
+
+    /// How resumable sessions are listed for this provider.
+    fn session_catalog(&self) -> Option<&dyn SessionCatalog> {
+        None
+    }
+}
+
+/// Parameters for listing resumable sessions of one account profile.
+pub struct SessionQuery<'a> {
+    pub executable: &'a Path,
+    pub profile: &'a ProfileEnvironment,
+    pub directory: Option<&'a Path>,
+    pub limit: usize,
+    pub caller: &'a dyn Caller,
+}
+
+/// One resumable session discovered in an account profile.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderSession {
+    pub id: SessionId,
+    pub title: Option<String>,
+    pub directory: Option<PathBuf>,
+    pub updated_at: DateTime<Utc>,
+    /// Whether the session appears to be locked/open in another process.
+    pub in_use: bool,
+}
+
+/// Optional capability for listing a provider's saved/open sessions.
+pub trait SessionCatalog: Send + Sync {
+    /// Lists up to `query.limit` sessions, newest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProviderError`] on I/O, command, or parse failure.
+    fn list_sessions(
+        &self,
+        query: &SessionQuery<'_>,
+    ) -> Result<Vec<ProviderSession>, ProviderError>;
 }
 
 /// A token a tool of the real host can hand to the provider's CLI.
