@@ -1,14 +1,16 @@
 //! Telemetry observer screen: cache hit ratios, token classes, context occupancy, and latency.
 
+mod analytics;
 #[cfg(test)]
 mod tests;
 mod view;
 
+use chrono::Utc;
 use crossterm::event::{KeyCode, KeyModifiers};
 use toly_core::{
     AccountId, AccountTelemetrySummary, SessionTelemetrySummary, SessionTurnPoint, TokenUsage,
 };
-use toly_store::AutocompactSettings;
+use toly_store::{AutocompactSettings, TelemetryAggregateReport, TelemetryGroupBy, TelemetryStore};
 pub(in crate::tui) use view::{TelemetryFrame, side_panel_lines};
 
 /// What a key on the telemetry observer asks the event loop to do.
@@ -28,6 +30,14 @@ pub(in crate::tui::telemetry) enum TelemetryFocus {
     Sessions,
 }
 
+/// Active display mode inside the telemetry screen.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(in crate::tui::telemetry) enum TelemetryViewMode {
+    #[default]
+    Live,
+    Captured,
+}
+
 /// Interactive state of the telemetry observer screen.
 #[derive(Debug, Clone, Default)]
 pub(in crate::tui) struct TelemetryState {
@@ -35,6 +45,10 @@ pub(in crate::tui) struct TelemetryState {
     pub(in crate::tui::telemetry) selected: usize,
     pub(in crate::tui::telemetry) selected_session: usize,
     pub(in crate::tui::telemetry) focus: TelemetryFocus,
+    pub(in crate::tui::telemetry) view: TelemetryViewMode,
+    pub(in crate::tui::telemetry) group_by: TelemetryGroupBy,
+    pub(in crate::tui::telemetry) selected_group: usize,
+    pub(in crate::tui::telemetry) store: TelemetryStore,
     pub(in crate::tui::telemetry) autocompact: AutocompactSettings,
     pub(in crate::tui::telemetry) help: bool,
 }
@@ -44,6 +58,16 @@ impl TelemetryState {
     pub(in crate::tui) fn set_autocompact(&mut self, settings: AutocompactSettings) {
         self.autocompact = settings;
     }
+
+    /// Loads persisted telemetry history and merges any live summaries already in memory.
+    pub(in crate::tui) fn set_store(&mut self, mut store: TelemetryStore) {
+        if !self.summaries.is_empty() {
+            store.record_accounts(&self.summaries, Utc::now());
+        }
+        self.store = store;
+        self.clamp_selected_group();
+    }
+
     /// Replaces the displayed summaries, preserving the selected account and session when possible.
     pub(in crate::tui) fn set_summaries(
         &mut self,
@@ -59,6 +83,10 @@ impl TelemetryState {
             .selected_session_summary()
             .map(|session| session.session_id.clone());
         self.summaries = summaries;
+        if !self.summaries.is_empty() {
+            self.store.record_accounts(&self.summaries, Utc::now());
+            self.clamp_selected_group();
+        }
         self.selected = prev_id
             .and_then(|id| self.summaries.iter().position(|s| s.account_id == id))
             .unwrap_or(0)
@@ -136,6 +164,48 @@ impl TelemetryState {
         (turns, usage, has_cost.then_some(cost_sum))
     }
 
+    pub(in crate::tui::telemetry) fn grouped_report(&self) -> TelemetryAggregateReport {
+        self.store.summarize_local(self.group_by, &self.autocompact)
+    }
+
+    pub(in crate::tui::telemetry) fn selected_group_series(
+        &self,
+        report: &TelemetryAggregateReport,
+    ) -> TelemetryAggregateReport {
+        if self.group_by.is_chronological() {
+            return report.clone();
+        }
+        let Some(row) = report.groups.get(self.selected_group) else {
+            return TelemetryAggregateReport {
+                group_by: TelemetryGroupBy::Day,
+                totals: report.totals.clone(),
+                groups: Vec::new(),
+            };
+        };
+        self.store
+            .group_daily_series_local(self.group_by, &row.key, &self.autocompact)
+    }
+
+    fn clamp_selected_group(&mut self) {
+        let len = self.grouped_report().groups.len();
+        self.selected_group = self.selected_group.min(len.saturating_sub(1));
+    }
+
+    fn step_group_by(&mut self, forward: bool) {
+        let all = TelemetryGroupBy::ALL;
+        let idx = all
+            .iter()
+            .position(|dim| *dim == self.group_by)
+            .unwrap_or(0);
+        let next = if forward {
+            (idx + 1) % all.len()
+        } else {
+            (idx + all.len() - 1) % all.len()
+        };
+        self.group_by = all[next];
+        self.selected_group = 0;
+    }
+
     pub(in crate::tui) fn handle_key(
         &mut self,
         code: KeyCode,
@@ -153,10 +223,53 @@ impl TelemetryState {
         match code {
             KeyCode::Char('?') => {
                 self.help = true;
-                TelemetryEffect::None
+                return TelemetryEffect::None;
             }
-            KeyCode::Char('q') | KeyCode::Esc => TelemetryEffect::Back,
-            KeyCode::Char('r') => TelemetryEffect::Refresh,
+            KeyCode::Char('q') | KeyCode::Esc => return TelemetryEffect::Back,
+            KeyCode::Char('r') => return TelemetryEffect::Refresh,
+            KeyCode::Char('v') => {
+                self.view = match self.view {
+                    TelemetryViewMode::Live => TelemetryViewMode::Captured,
+                    TelemetryViewMode::Captured => TelemetryViewMode::Live,
+                };
+                return TelemetryEffect::None;
+            }
+            KeyCode::Char('g') => {
+                if self.view == TelemetryViewMode::Live {
+                    self.view = TelemetryViewMode::Captured;
+                } else {
+                    self.step_group_by(true);
+                }
+                return TelemetryEffect::None;
+            }
+            _ => {}
+        }
+        match self.view {
+            TelemetryViewMode::Live => self.handle_live_key(code),
+            TelemetryViewMode::Captured => self.handle_captured_key(code),
+        }
+    }
+
+    fn handle_captured_key(&mut self, code: KeyCode) -> TelemetryEffect {
+        let len = self.grouped_report().groups.len();
+        match code {
+            KeyCode::Tab | KeyCode::Right | KeyCode::Char('l') => self.step_group_by(true),
+            KeyCode::BackTab | KeyCode::Left | KeyCode::Char('h') => self.step_group_by(false),
+            KeyCode::Down | KeyCode::Char('j') if len > 0 => {
+                self.selected_group = (self.selected_group + 1).min(len - 1);
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.selected_group = self.selected_group.saturating_sub(1);
+            }
+            KeyCode::Home => self.selected_group = 0,
+            KeyCode::End => self.selected_group = len.saturating_sub(1),
+            _ => {}
+        }
+        TelemetryEffect::None
+    }
+
+    fn handle_live_key(&mut self, code: KeyCode) -> TelemetryEffect {
+        match code {
             KeyCode::Tab
             | KeyCode::BackTab
             | KeyCode::Left

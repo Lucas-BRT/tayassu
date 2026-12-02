@@ -1,6 +1,6 @@
 //! Rendering the telemetry observer and compact side-by-side telemetry summary.
 
-use super::{TelemetryFocus, TelemetryState};
+use super::{TelemetryFocus, TelemetryState, TelemetryViewMode, analytics};
 use crate::tui::theme::Theme;
 use crate::tui::view::{panel, render_footer, render_keys};
 use chrono::Utc;
@@ -27,8 +27,9 @@ const PERCENT_MAX: f64 = 100.0;
 
 /// Key hints shown in the telemetry observer help overlay.
 const KEYS: &[(&str, &str)] = &[
-    ("tab, h/l, arrows", "switch accounts / sessions"),
-    ("j k, up/down", "select account or session"),
+    ("v", "toggle Live / Captured view"),
+    ("tab, g, h/l", "switch panes or grouping"),
+    ("j k, up/down", "select row / group"),
     ("Home End", "first or last item"),
     ("r", "refresh local telemetry"),
     ("? or esc", "close this help"),
@@ -138,8 +139,17 @@ pub(in crate::tui) struct TelemetryFrame<'a> {
 
 impl TelemetryFrame<'_> {
     pub(in crate::tui) fn render(&self, frame: &mut Frame<'_>, area: Rect) {
-        let count = format!(" {} accounts ", self.state.summaries.len());
-        let block = panel(" Telemetry ".to_owned(), true, self.theme)
+        let (title, count) = match self.state.view {
+            TelemetryViewMode::Live => (
+                " Telemetry · [Live] Captured ".to_owned(),
+                format!(" {} accounts ", self.state.summaries.len()),
+            ),
+            TelemetryViewMode::Captured => (
+                " Telemetry · Live [Captured] ".to_owned(),
+                format!(" {} sessions ", self.state.store.sessions.len()),
+            ),
+        };
+        let block = panel(title, true, self.theme)
             .title(Line::raw(count).alignment(Alignment::Right))
             .border_style(self.theme.line());
         let inner = block.inner(area);
@@ -153,49 +163,63 @@ impl TelemetryFrame<'_> {
             body.width.saturating_sub(2),
             body.height,
         );
-        let [summary_area, _, main_area] = Layout::vertical([
-            Constraint::Length(2),
-            Constraint::Length(1),
-            Constraint::Min(8),
-        ])
-        .areas(padded);
 
-        self.render_totals(frame, summary_area);
+        let footer: &[(&str, &str)] = match self.state.view {
+            TelemetryViewMode::Live => {
+                let [summary_area, _, main_area] = Layout::vertical([
+                    Constraint::Length(2),
+                    Constraint::Length(1),
+                    Constraint::Min(8),
+                ])
+                .areas(padded);
 
-        if main_area.width >= SPLIT_MIN_WIDTH {
-            let [left_area, _, right_area] = Layout::horizontal([
-                Constraint::Percentage(48),
-                Constraint::Length(1),
-                Constraint::Min(30),
-            ])
-            .areas(main_area);
-            self.render_left_pane(frame, left_area);
-            let divider = Block::default()
-                .borders(Borders::LEFT)
-                .border_style(self.theme.line())
-                .padding(Padding::left(1));
-            let chart_inner = divider.inner(right_area);
-            frame.render_widget(divider, right_area);
-            self.render_timeline_pane(frame, chart_inner);
-        } else {
-            let [top_area, bottom_area] =
-                Layout::vertical([Constraint::Percentage(45), Constraint::Min(6)]).areas(main_area);
-            self.render_left_pane(frame, top_area);
-            self.render_timeline_pane(frame, bottom_area);
-        }
+                self.render_totals(frame, summary_area);
 
-        render_footer(
-            frame,
-            bottom,
-            &[
-                ("tab", "pane"),
-                ("j/k", "select"),
-                ("r", "refresh"),
-                ("?", "help"),
-                ("esc", "back"),
-            ],
-            self.theme,
-        );
+                if main_area.width >= SPLIT_MIN_WIDTH {
+                    let [left_area, _, right_area] = Layout::horizontal([
+                        Constraint::Percentage(48),
+                        Constraint::Length(1),
+                        Constraint::Min(30),
+                    ])
+                    .areas(main_area);
+                    self.render_left_pane(frame, left_area);
+                    let divider = Block::default()
+                        .borders(Borders::LEFT)
+                        .border_style(self.theme.line())
+                        .padding(Padding::left(1));
+                    let chart_inner = divider.inner(right_area);
+                    frame.render_widget(divider, right_area);
+                    self.render_timeline_pane(frame, chart_inner);
+                } else {
+                    let [top_area, bottom_area] =
+                        Layout::vertical([Constraint::Percentage(45), Constraint::Min(6)])
+                            .areas(main_area);
+                    self.render_left_pane(frame, top_area);
+                    self.render_timeline_pane(frame, bottom_area);
+                }
+                &[
+                    ("v", "captured"),
+                    ("tab", "pane"),
+                    ("j/k", "select"),
+                    ("r", "refresh"),
+                    ("?", "help"),
+                    ("esc", "back"),
+                ]
+            }
+            TelemetryViewMode::Captured => {
+                analytics::render_captured_body(frame, padded, self.state, self.theme);
+                &[
+                    ("v", "live"),
+                    ("tab/g", "group"),
+                    ("j/k", "select"),
+                    ("r", "refresh"),
+                    ("?", "help"),
+                    ("esc", "back"),
+                ]
+            }
+        };
+
+        render_footer(frame, bottom, footer, self.theme);
         if self.state.help {
             render_keys(frame, area, KEYS, self.theme);
         }
@@ -832,6 +856,6 @@ fn format_session_row(
     row
 }
 
-fn truncate(value: &str, max_chars: usize) -> String {
+pub(super) fn truncate(value: &str, max_chars: usize) -> String {
     value.chars().take(max_chars).collect()
 }

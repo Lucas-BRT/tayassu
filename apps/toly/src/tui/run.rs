@@ -131,6 +131,7 @@ impl Interface {
             self.telemetry.set_autocompact(prefs.autocompact);
         }
         let summaries = host.account_telemetry(None);
+        self.telemetry.set_store(host.telemetry_store());
         self.apply_telemetry_summaries(summaries, focus);
         self.telemetry_refreshed_at = Some(Instant::now());
     }
@@ -159,19 +160,21 @@ impl Interface {
         self.telemetry_job = Some(rx);
     }
 
-    fn receive_telemetry(&mut self) {
+    fn receive_telemetry(&mut self) -> bool {
         let Some(rx) = &self.telemetry_job else {
-            return;
+            return false;
         };
         match rx.try_recv() {
             Ok((focus, summaries)) => {
                 self.apply_telemetry_summaries(summaries, focus.as_ref());
                 self.telemetry_refreshed_at = Some(Instant::now());
                 self.telemetry_job = None;
+                true
             }
-            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Empty) => false,
             Err(TryRecvError::Disconnected) => {
                 self.telemetry_job = None;
+                false
             }
         }
     }
@@ -249,7 +252,9 @@ pub(crate) fn run_with_sessions(
         }
         interface.receive_release();
         interface.receive_sessions();
-        interface.receive_telemetry();
+        if interface.receive_telemetry() {
+            interface.telemetry.set_store(host.telemetry_store());
+        }
         interface.maybe_refresh_telemetry(host);
         interface.restyle(&mut guard, &mut feed)?;
         interface.describe(host, &mut surroundings);

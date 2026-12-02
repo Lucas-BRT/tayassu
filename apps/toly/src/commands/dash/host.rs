@@ -300,6 +300,10 @@ impl tui::Host for DashHost<'_> {
             )
         })
     }
+
+    fn telemetry_store(&self) -> toly_store::TelemetryStore {
+        toly_store::TelemetryStore::load(&self.app.paths.telemetry_file).unwrap_or_default()
+    }
 }
 
 impl DashHost<'_> {

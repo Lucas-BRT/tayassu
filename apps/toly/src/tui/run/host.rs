@@ -188,6 +188,11 @@ pub(crate) trait Host {
     fn telemetry_job(&self) -> TelemetryJob {
         Box::new(Vec::new)
     }
+
+    /// Loads persisted historical telemetry store (`telemetry.json`) for analytics views.
+    fn telemetry_store(&self) -> toly_store::TelemetryStore {
+        toly_store::TelemetryStore::default()
+    }
 }
 
 /// A search for the newest release.
