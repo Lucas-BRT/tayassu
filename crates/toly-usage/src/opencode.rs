@@ -1,3 +1,5 @@
+pub(crate) mod statusline;
+
 use crate::text::{slugify, split_table_columns};
 use crate::{ProbeCommand, ProbeOutput, QuotaSource, StructuredReading, UsageError};
 use std::collections::BTreeSet;

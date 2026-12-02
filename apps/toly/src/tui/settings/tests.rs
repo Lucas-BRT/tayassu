@@ -42,7 +42,7 @@ fn each_tab_shows_its_settings_and_their_values() {
     shows(
         &state,
         &[
-            "[interface] quota updates routing",
+            "[interface] quota status line updates routing",
             "> animations auto",
             "theme auto",
             "mouse off",
@@ -57,7 +57,21 @@ fn each_tab_shows_its_settings_and_their_values() {
             "> auto refresh on",
             "claude every 10 min",
             "codex every 5 min",
-            "status line off",
+        ],
+    );
+    press(&mut state, KeyCode::Tab);
+    shows(
+        &state,
+        &[
+            "> enabled off",
+            "direction remaining",
+            "style percent",
+            "color mascot",
+            "show reset off",
+            "agy on",
+            "claude on",
+            "codex on",
+            "opencode on",
         ],
     );
     press(&mut state, KeyCode::Tab);
@@ -86,6 +100,17 @@ fn only_another_value_is_saved_and_it_reaches_the_configuration() {
     assert_eq!(config.animations, AnimationSetting::Off);
     PreferenceChange::Interval(ProviderKind::Codex, RefreshInterval::OFF).apply(&mut config);
     assert_eq!(config.refresh.interval(ProviderKind::Codex), None);
+    PreferenceChange::StatuslineDirection(StatuslineDirection::Used).apply(&mut config);
+    PreferenceChange::StatuslineStyle(StatuslineStyle::Ascii).apply(&mut config);
+    PreferenceChange::StatuslineColor(StatuslineColor::Theme).apply(&mut config);
+    PreferenceChange::StatuslineShowReset(true).apply(&mut config);
+    PreferenceChange::StatuslineProvider(ProviderKind::Codex, false).apply(&mut config);
+    let effective = config.effective_statusline();
+    assert_eq!(effective.direction, StatuslineDirection::Used);
+    assert_eq!(effective.style, StatuslineStyle::Ascii);
+    assert_eq!(effective.color, StatuslineColor::Theme);
+    assert!(effective.show_reset);
+    assert!(!effective.providers.codex);
 }
 
 #[test]

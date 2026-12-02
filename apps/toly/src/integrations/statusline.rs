@@ -1,5 +1,12 @@
-//! The status line toly gives Claude Code and `agy`, when asked to: it records the quota
-//! they report and shows the user's own status line as if toly were not there.
+//! The status line toly gives Claude Code, `agy` and Codex, when asked to: it records the
+//! quota they report and shows the user's own status line as if toly were not there.
+
+mod codex;
+pub(crate) mod format;
+
+pub(crate) use codex::{CODEX_COMMAND_NAME, CodexStatusline, codex_profile_line};
+use format::{StatusLineModel, account_coat_rgb};
+use toly_mascot::ColorMode;
 
 use anyhow::{Context, Result};
 use chrono::Utc;
@@ -8,13 +15,15 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use toly_core::{AccountConfig, AccountId, ModelBucket, ProviderKind, QuotaWindow};
+use toly_core::{AccountConfig, AccountId, ProviderKind, QuotaWindow};
 use toly_providers::AdapterRegistry;
 use toly_store::{AppConfig, RuntimeState, XdgPaths};
 use toly_usage::{AgyStatusLine, parse_agy_statusline, parse_claude_statusline};
 
 /// Hidden command Claude Code and `agy` run as their status line.
 pub(crate) const COMMAND_NAME: &str = "__statusline";
+/// Hidden command `OpenCode`'s TUI plugin runs to read the formatted status line JSON.
+pub(crate) const JSON_COMMAND_NAME: &str = "__statusline-json";
 /// Claude Code option that adds settings to one session.
 const SETTINGS_OPTION: &str = "--settings";
 /// Settings key of the status line.
@@ -98,6 +107,17 @@ pub(crate) fn agy_profile_line(paths: &XdgPaths, account: &AccountConfig) -> Agy
     AgyStatusLine::new(&profile.profile_dir, &profile.state_root(), COMMAND_NAME)
 }
 
+/// The TUI status line plugin manager of an `OpenCode` account's profile.
+pub(crate) fn opencode_profile_line(
+    paths: &XdgPaths,
+    account: &AccountConfig,
+) -> toly_usage::OpencodeStatusLine {
+    let profile = AdapterRegistry
+        .adapter_for(account.provider)
+        .build_environment(account, &paths.profiles_dir);
+    toly_usage::OpencodeStatusLine::new(&profile.profile_dir, &profile.state_root())
+}
+
 /// What one status line call reported, and the command the user wants shown.
 struct Report {
     windows: Vec<QuotaWindow>,
@@ -164,15 +184,71 @@ impl Statusline {
         let code = if let Some(command) = &report.users_command {
             show(command, &input)?
         } else {
-            writeln!(out, "{}", own_line(&account.id, &report.windows))?;
+            writeln!(out, "{}", own_line(&config, account, &report.windows))?;
             0
         };
-        if config.statusline_bridge
+        if config.effective_statusline().enabled_for(account.provider)
             && let Err(error) = record(&paths.state_file, &account.id, report.windows)
         {
             tracing::debug!(account = %account.id, %error, "status line quota not saved");
         }
         Ok(code)
+    }
+}
+
+/// Prints the formatted status line JSON payload for `account` (used by the `OpenCode` plugin).
+#[derive(Debug, clap::Args)]
+pub struct StatuslineJson {
+    account: AccountId,
+    /// Optional explicit `config.toml` path (used when `OpenCode` runs under a fake `HOME`).
+    #[arg(long)]
+    config: Option<PathBuf>,
+    /// Optional explicit `state.json` path (used when `OpenCode` runs under a fake `HOME`).
+    #[arg(long)]
+    state: Option<PathBuf>,
+}
+
+impl StatuslineJson {
+    /// Reads `config.toml` and `state.json` and writes one JSON object to `out`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if XDG paths, configuration, or writing fails.
+    pub(crate) fn run(&self, out: &mut dyn Write) -> Result<()> {
+        let (config_file, state_file) =
+            if let (Some(config), Some(state)) = (&self.config, &self.state) {
+                (config.clone(), state.clone())
+            } else {
+                let paths = XdgPaths::from_env().context("failed to resolve XDG directories")?;
+                (
+                    self.config.clone().unwrap_or(paths.config_file),
+                    self.state.clone().unwrap_or(paths.state_file),
+                )
+            };
+        let config = AppConfig::load(&config_file)
+            .with_context(|| format!("failed to load {}", config_file.display()))?;
+        let account = config
+            .accounts
+            .iter()
+            .find(|account| account.id == self.account)
+            .with_context(|| format!("unknown account '{}'", self.account))?;
+        let settings = config.effective_statusline();
+        if !settings.enabled_for(account.provider) {
+            writeln!(
+                out,
+                "{{\"segments\":[],\"compact_segments\":[],\"sidebar_lines\":[]}}"
+            )?;
+            return Ok(());
+        }
+        let windows = RuntimeState::load(&state_file)
+            .ok()
+            .and_then(|state| state.status_for(&account.id).map(|s| s.windows.clone()))
+            .unwrap_or_default();
+        let coat = account_coat_rgb(&config, &account.id, account.provider);
+        let model = StatusLineModel::build(&account.id, coat, &windows, settings, Utc::now());
+        serde_json::to_writer(&mut *out, &model.render_json_payload())?;
+        writeln!(out)?;
+        Ok(())
     }
 }
 
@@ -195,25 +271,20 @@ fn show(command: &str, input: &[u8]) -> Result<i32> {
 }
 
 /// What is shown when the user has no status line of their own.
-fn own_line(account: &AccountId, windows: &[QuotaWindow]) -> String {
-    let mut parts = vec![account.to_string()];
-    for window in windows {
-        let Some(left) = window.remaining else {
-            continue;
-        };
-        let name = window.period().map_or("quota", |period| period.label());
-        let group = if window.bucket == ModelBucket::default_bucket() {
-            String::new()
-        } else {
-            format!("{} ", window.bucket)
-        };
-        parts.push(format!("{group}{name} {}% left", left.value()));
-    }
-    parts.join(" | ")
+fn own_line(config: &AppConfig, account: &AccountConfig, windows: &[QuotaWindow]) -> String {
+    let settings = config.effective_statusline();
+    let coat = account_coat_rgb(config, &account.id, account.provider);
+    let model = StatusLineModel::build(&account.id, coat, windows, settings, Utc::now());
+    let mode = ColorMode::detect(|name| std::env::var_os(name));
+    model.render_ansi(mode)
 }
 
 /// Saves what moved forward, without writing when nothing did.
-fn record(state_file: &Path, account: &AccountId, windows: Vec<QuotaWindow>) -> Result<()> {
+pub(super) fn record(
+    state_file: &Path,
+    account: &AccountId,
+    windows: Vec<QuotaWindow>,
+) -> Result<()> {
     if windows.is_empty() {
         return Ok(());
     }

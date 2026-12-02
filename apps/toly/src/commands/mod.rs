@@ -79,6 +79,12 @@ pub enum Command {
     /// Internal status line of the Claude Code sessions toly launches.
     #[command(name = crate::integrations::statusline::COMMAND_NAME, hide = true)]
     Statusline(crate::integrations::statusline::Statusline),
+    /// Internal MCP status line server for the Codex CLI sessions toly launches.
+    #[command(name = crate::integrations::statusline::CODEX_COMMAND_NAME, hide = true)]
+    StatuslineCodex(crate::integrations::statusline::CodexStatusline),
+    /// Internal JSON status line payload for the `OpenCode` TUI plugin.
+    #[command(name = crate::integrations::statusline::JSON_COMMAND_NAME, hide = true)]
+    StatuslineJson(crate::integrations::statusline::StatuslineJson),
     /// Internal background release check spawned by the update notifier.
     #[command(name = "__check-update", hide = true)]
     CheckUpdate,
@@ -126,6 +132,8 @@ impl Execute for Command {
             Self::Migrate(c) => c.execute(app, out),
             Self::Cooldown(c) => c.execute(app, out),
             Self::Statusline(c) => c.run(out).map(drop),
+            Self::StatuslineCodex(c) => c.run(),
+            Self::StatuslineJson(c) => c.run(out),
             Self::CheckUpdate => crate::release::notifier::UpdateNotifier::refresh_cache(
                 &crate::release::registry::GitHubReleases::new(),
                 &app.paths.state_file,

@@ -1,7 +1,8 @@
 use crate::app::{App, Execute};
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 use clap::{Args, Subcommand, ValueEnum};
 use std::io::Write;
+use toly_core::ProviderKind;
 use toly_store::AppConfig;
 
 /// A user-editable `config.toml` setting.
@@ -21,15 +22,39 @@ enum Setting {
     DefaultPolicy,
     /// Background release check and terminal update notice (`on`/`off`).
     UpdateCheck,
-    /// Record the quota Claude Code reports to its status line (`on`/`off`).
+    /// Show account and quota in launched sessions (`on`/`off`).
     StatuslineBridge,
+    /// Status line quota direction (`remaining`/`used`).
+    StatuslineDirection,
+    /// Status line quota style (`percent`/`ascii`/`blocks`/`compact`).
+    StatuslineStyle,
+    /// Status line color mode (`mascot`/`theme`/`fixed`/`none`).
+    StatuslineColor,
+    /// Include reset time in the status line (`on`/`off`).
+    StatuslineReset,
+    /// Enable status line for `agy` (`on`/`off`).
+    StatuslineAgy,
+    /// Enable status line for `claude` (`on`/`off`).
+    StatuslineClaude,
+    /// Enable status line for `codex` (`on`/`off`).
+    StatuslineCodex,
+    /// Enable status line for `opencode` (`on`/`off`).
+    StatuslineOpencode,
 }
 
 impl Setting {
-    const ALL: [Self; 3] = [
+    const ALL: [Self; 11] = [
         Self::DefaultPolicy,
         Self::UpdateCheck,
         Self::StatuslineBridge,
+        Self::StatuslineDirection,
+        Self::StatuslineStyle,
+        Self::StatuslineColor,
+        Self::StatuslineReset,
+        Self::StatuslineAgy,
+        Self::StatuslineClaude,
+        Self::StatuslineCodex,
+        Self::StatuslineOpencode,
     ];
 }
 
@@ -51,14 +76,31 @@ impl ConfigSetting for Setting {
             Self::DefaultPolicy => "default-policy",
             Self::UpdateCheck => "update-check",
             Self::StatuslineBridge => "statusline-bridge",
+            Self::StatuslineDirection => "statusline-direction",
+            Self::StatuslineStyle => "statusline-style",
+            Self::StatuslineColor => "statusline-color",
+            Self::StatuslineReset => "statusline-reset",
+            Self::StatuslineAgy => "statusline-agy",
+            Self::StatuslineClaude => "statusline-claude",
+            Self::StatuslineCodex => "statusline-codex",
+            Self::StatuslineOpencode => "statusline-opencode",
         }
     }
 
     fn get(&self, config: &AppConfig) -> String {
+        let sl = config.effective_statusline();
         match self {
             Self::DefaultPolicy => config.default_policy.to_string(),
             Self::UpdateCheck => on_or_off(config.update_check).to_owned(),
-            Self::StatuslineBridge => on_or_off(config.statusline_bridge).to_owned(),
+            Self::StatuslineBridge => on_or_off(sl.enabled).to_owned(),
+            Self::StatuslineDirection => sl.direction.to_string(),
+            Self::StatuslineStyle => sl.style.to_string(),
+            Self::StatuslineColor => sl.color.to_string(),
+            Self::StatuslineReset => on_or_off(sl.show_reset).to_owned(),
+            Self::StatuslineAgy => on_or_off(sl.providers.agy).to_owned(),
+            Self::StatuslineClaude => on_or_off(sl.providers.claude).to_owned(),
+            Self::StatuslineCodex => on_or_off(sl.providers.codex).to_owned(),
+            Self::StatuslineOpencode => on_or_off(sl.providers.opencode).to_owned(),
         }
     }
 
@@ -66,7 +108,33 @@ impl ConfigSetting for Setting {
         match self {
             Self::DefaultPolicy => config.default_policy = raw.parse()?,
             Self::UpdateCheck => config.update_check = parse_switch(raw)?,
-            Self::StatuslineBridge => config.statusline_bridge = parse_switch(raw)?,
+            Self::StatuslineBridge => config.set_statusline_enabled(parse_switch(raw)?),
+            Self::StatuslineDirection => {
+                config.statusline.direction = raw.parse().map_err(|err: String| anyhow!(err))?;
+            }
+            Self::StatuslineStyle => {
+                config.statusline.style = raw.parse().map_err(|err: String| anyhow!(err))?;
+            }
+            Self::StatuslineColor => {
+                config.statusline.color = raw.parse().map_err(|err: String| anyhow!(err))?;
+            }
+            Self::StatuslineReset => config.statusline.show_reset = parse_switch(raw)?,
+            Self::StatuslineAgy => config
+                .statusline
+                .providers
+                .set(ProviderKind::Agy, parse_switch(raw)?),
+            Self::StatuslineClaude => config
+                .statusline
+                .providers
+                .set(ProviderKind::Claude, parse_switch(raw)?),
+            Self::StatuslineCodex => config
+                .statusline
+                .providers
+                .set(ProviderKind::Codex, parse_switch(raw)?),
+            Self::StatuslineOpencode => config
+                .statusline
+                .providers
+                .set(ProviderKind::Opencode, parse_switch(raw)?),
         }
         Ok(())
     }

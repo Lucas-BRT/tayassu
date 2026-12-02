@@ -241,6 +241,7 @@ fn the_status_line_bridge_keeps_the_users_line_and_records_what_moved_forward() 
     let status_line = || {
         let mut shell = env.command_for("/bin/sh");
         let mut child = shell
+            .env("NO_COLOR", "1")
             .args(["-c", command])
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
@@ -292,6 +293,7 @@ printf '%s' '{"email":"someone@example.com","quota":{"gemini-5h":{"remaining_fra
         let output = env
             .command()
             .env("GH_TOKEN", "unused")
+            .env("NO_COLOR", "1")
             .args(["run", "agy"])
             .output()
             .expect("spawn toly");

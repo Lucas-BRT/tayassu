@@ -2024,6 +2024,7 @@ dependencies = [
  "toly-core",
  "toly-providers",
  "toly-store",
+ "toml",
  "tracing",
  "ureq",
  "vt100",
