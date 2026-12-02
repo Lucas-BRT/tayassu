@@ -8,3 +8,4 @@ mod quota;
 mod run;
 mod shell;
 mod support;
+mod telemetry;
