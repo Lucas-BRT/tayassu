@@ -20,7 +20,9 @@ Operational conventions for `toly`.
 ## Recipes
 
 The `justfile` holds the recurring commands; `just` lists them. `just check` runs what
-CI checks, and `just hooks` enables the Git hooks. Its `install` and `uninstall` recipes
+CI checks, and `just hooks` enables the Git hooks. `just install` builds this checkout
+into `$CARGO_HOME/bin`: run it before every push, so the branch can be tried with the
+installed binary. Its `install` and `uninstall` recipes
 are for people installing from source: never run them against a real installation to try
 a change; use a temporary `HOME` and `CARGO_INSTALL_ROOT`.
 
