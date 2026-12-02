@@ -319,6 +319,7 @@ impl AddForm {
                 binary: (!binary.is_empty()).then(|| binary.to_owned()),
                 share,
                 isolate_tools: self.isolate_tools,
+                isolate_keyring: false,
                 replace_login: self.old_login == OldLogin::Delete,
             },
             log_in: self.log_in,

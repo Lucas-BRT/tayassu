@@ -701,6 +701,7 @@ fn choosing_a_provider_and_enter_is_enough_to_add_an_account() {
                 binary: None,
                 share: Vec::new(),
                 isolate_tools: false,
+                isolate_keyring: false,
                 replace_login: false,
             },
             log_in: true,
