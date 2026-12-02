@@ -18,6 +18,8 @@ pub(crate) struct UiOptions {
     appearance: Appearance,
     /// Nothing is set up yet, so the interface opens on the setup.
     pub(in crate::tui::run) first_run: bool,
+    /// Whether the optional side-by-side telemetry panel starts open in Account Details.
+    pub(in crate::tui::run) telemetry_panel: bool,
 }
 
 impl UiOptions {
@@ -42,6 +44,7 @@ impl UiOptions {
                 MascotSetting::Text => Appearance::TextOnly,
             },
             first_run: config.accounts.is_empty() && config.setup == SetupProgress::Pending,
+            telemetry_panel: config.telemetry_panel,
         }
     }
 

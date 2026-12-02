@@ -91,6 +91,7 @@ impl World {
                     probed,
                     profile: &profile,
                     status: None,
+                    telemetry: None,
                 }
                 .render(frame, frame.area());
             })

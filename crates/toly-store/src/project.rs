@@ -1,4 +1,5 @@
 use crate::atomic::{Persistable, StorageFormat};
+use crate::config::AutocompactSettings;
 use crate::error::StoreError;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -22,7 +23,7 @@ const GIT_MARKER_NAME: &str = ".git";
 const WORLD_WRITABLE_MASK: u32 = 0o002;
 
 /// Optional per-project overrides loaded from `.toly.toml`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ProjectConfig {
     /// Optional default routing policy for this repository.
     #[serde(default)]
@@ -33,6 +34,9 @@ pub struct ProjectConfig {
     /// Preferred account id per provider (e.g. `claude = "claude-work"`).
     #[serde(default)]
     pub preferred_accounts: BTreeMap<String, AccountId>,
+    /// Optional per-project autocompact/telemetry preference (cannot escalate above global).
+    #[serde(default)]
+    pub autocompact: Option<AutocompactSettings>,
 }
 
 impl Persistable for ProjectConfig {

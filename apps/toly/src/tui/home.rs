@@ -43,6 +43,8 @@ pub(super) enum HomeEffect {
     RunOn(AccountId),
     /// Open the sessions browser, optionally filtered to one account.
     Sessions(Option<AccountId>),
+    /// Open the telemetry observer, optionally focused on one account.
+    Telemetry(Option<AccountId>),
     /// Continue the most recent session of one account in the current folder.
     ResumeLast(AccountId),
     /// Log an account in, which takes the terminal.
@@ -200,6 +202,7 @@ impl HomeState {
             Action::Run(target) => HomeEffect::Run(target),
             Action::RunOn(id) => HomeEffect::RunOn(id),
             Action::Sessions(id) => HomeEffect::Sessions(id),
+            Action::Telemetry(id) => HomeEffect::Telemetry(id),
             Action::ResumeLast(id) => HomeEffect::ResumeLast(id),
             Action::Options(id) => HomeEffect::Options(OptionsStart::Account(id)),
             Action::Login(id) => HomeEffect::Login(id),

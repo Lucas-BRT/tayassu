@@ -310,3 +310,47 @@ codex = false
     );
     assert!(toml::from_str::<AppConfig>("[statusline]\nstyle = \"sparkline\"").is_err());
 }
+
+#[test]
+fn resolve_model_profile_with_observed_respects_manual_overrides() {
+    use crate::ObservedModelStats;
+    use toly_core::{ModelProfileOverride, TokenUsage};
+
+    let observed = ObservedModelStats {
+        provider: ProviderKind::Claude,
+        model: "claude-opus-5-5".to_owned(),
+        sessions: 2,
+        turns: 20,
+        compactions: 0,
+        total_usage: TokenUsage::default(),
+        total_reported_cost_usd: 0.0,
+        max_context_tokens: 90_000,
+        observed_context_window: Some(200_000),
+        avg_cache_hit_percent: None,
+        last_seen: None,
+    };
+
+    let mut cfg = AutocompactSettings::default();
+    let (resolved, used_obs) = cfg.resolve_model_profile_with_observed(
+        ProviderKind::Claude,
+        Some("claude-opus-5-5"),
+        Some(&observed),
+    );
+    assert!(used_obs);
+    assert_eq!(resolved.context_window, 200_000);
+
+    cfg.models.insert(
+        "claude/claude-opus-5-5".to_owned(),
+        ModelProfileOverride {
+            context_window: Some(500_000),
+            ..ModelProfileOverride::default()
+        },
+    );
+    let (manual, used_obs_manual) = cfg.resolve_model_profile_with_observed(
+        ProviderKind::Claude,
+        Some("claude-opus-5-5"),
+        Some(&observed),
+    );
+    assert!(!used_obs_manual);
+    assert_eq!(manual.context_window, 500_000);
+}

@@ -16,6 +16,7 @@ mod resume;
 mod rm;
 mod run;
 mod setup;
+mod telemetry;
 pub(crate) mod uninstall;
 pub(crate) mod update;
 pub(crate) mod use_;
@@ -30,6 +31,8 @@ use std::io::Write;
 pub enum Command {
     /// List accounts with remaining quota and cooldowns (default).
     Ls(ls::Ls),
+    /// Show local token, cache, and context telemetry.
+    Telemetry(telemetry::Telemetry),
     /// Automatic routing and background probing.
     Auto(auto::Auto),
     /// Open an interactive live dashboard.
@@ -112,6 +115,7 @@ impl Execute for Command {
     fn execute(self, app: &mut App, out: &mut dyn Write) -> Result<()> {
         match self {
             Self::Ls(c) => c.execute(app, out),
+            Self::Telemetry(c) => c.execute(app, out),
             Self::Auto(c) => c.execute(app, out),
             Self::Dash(c) => c.execute(app, out),
             Self::Add(c) => c.execute(app, out),

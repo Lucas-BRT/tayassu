@@ -53,6 +53,7 @@ impl TestEnv {
             .env_remove("TOLY_HOST_HOME")
             .env_remove("TOLY_HOST_CONFIG_FILE")
             .env_remove("TOLY_HOST_STATE_FILE")
+            .env_remove("TOLY_HOST_TELEMETRY_FILE")
             .env_remove("TOLY_HOST_PROFILES_DIR")
             .env_remove("GH_TOKEN")
             .env_remove("GITHUB_TOKEN")

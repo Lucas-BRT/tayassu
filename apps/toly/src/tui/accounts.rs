@@ -63,6 +63,10 @@ pub(in crate::tui) enum AccountsEffect {
     /// Look for the installed CLIs to import.
     ReadImport,
     Import(Vec<ProviderKind>),
+    /// Load local telemetry for one account's optional side panel.
+    LoadTelemetry(AccountId),
+    /// Open the full telemetry observer focused on `AccountId`.
+    OpenTelemetry(AccountId),
 }
 
 /// The accounts and what is known about them at one instant.
@@ -91,6 +95,7 @@ impl<'a> AccountsData<'a> {
 /// What the user has chosen on the accounts screens. The selection follows an account,
 /// not a row, so that a probe that reorders the list does not move it elsewhere.
 #[derive(Debug, Clone, Default)]
+#[allow(clippy::struct_excessive_bools)]
 pub(in crate::tui) struct AccountsState {
     selected: Option<AccountId>,
     /// The account whose detail is open.
@@ -106,6 +111,7 @@ pub(in crate::tui) struct AccountsState {
     last_quota_page: Cell<usize>,
     show_models: bool,
     scope_index: usize,
+    show_telemetry: bool,
     help: bool,
     /// The open edit of the account in detail.
     edit: Option<edit::EditForm>,
@@ -120,6 +126,16 @@ pub(in crate::tui) struct AccountsState {
 }
 
 impl AccountsState {
+    /// Sets whether the optional side-by-side telemetry panel is shown in detail view.
+    pub(in crate::tui) fn set_show_telemetry(&mut self, enabled: bool) {
+        self.show_telemetry = enabled;
+    }
+
+    /// Whether the side-by-side telemetry panel is enabled in detail view.
+    pub(in crate::tui) const fn shows_telemetry_panel(&self) -> bool {
+        self.show_telemetry
+    }
+
     /// Opens the list, or the detail of `account` when one is named.
     pub(in crate::tui) fn open(&mut self, account: Option<AccountId>) {
         self.progress = false;
@@ -221,6 +237,19 @@ impl AccountsState {
             KeyCode::Char('e') if self.detail.is_some() => {
                 if let Some(account) = current {
                     self.start_edit(account);
+                }
+            }
+            KeyCode::Char('t') if self.detail.is_some() => {
+                self.show_telemetry = !self.show_telemetry;
+                if self.show_telemetry
+                    && let Some(account) = current
+                {
+                    return AccountsEffect::LoadTelemetry(account.id.clone());
+                }
+            }
+            KeyCode::Char('T') if self.detail.is_some() => {
+                if let Some(account) = current {
+                    return AccountsEffect::OpenTelemetry(account.id.clone());
                 }
             }
             _ if self.detail.is_some() => self.handle_detail_key(code),

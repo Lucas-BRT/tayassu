@@ -28,8 +28,9 @@ pub use migration::{
     DiscoveredAgent, HostDiscovery, MigrationFile, MigrationMode, MigrationSummary,
 };
 pub use provider::{
-    AuthFlow, CredentialTransfer, FailedRun, HostToken, LaunchRules, Provider, ProviderSession,
-    SessionCatalog, SessionQuery, SessionState,
+    AuthFlow, CompactionControl, CompactionOutcome, CompactionRequest, CredentialTransfer,
+    FailedRun, HostToken, LaunchRules, Provider, ProviderSession, SessionCatalog, SessionQuery,
+    SessionState,
 };
 pub use translation::{
     ArgDialect, LaunchIntent, Loss, LossKind, Translation, is_headless, model_asked_for,

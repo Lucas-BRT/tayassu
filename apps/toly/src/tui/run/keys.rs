@@ -19,6 +19,7 @@ use crate::tui::run::Interface;
 use crate::tui::run::screen::{Ended, Manage, Preview, Screen, Shown, Step, launch_of, run_on};
 use crate::tui::sessions::SessionsEffect;
 use crate::tui::settings::SettingsEffect;
+use crate::tui::telemetry::TelemetryEffect;
 use crate::tui::welcome::WelcomeEffect;
 use crossterm::event::{KeyCode, KeyModifiers};
 use std::time::Duration;
@@ -185,6 +186,11 @@ impl Interface {
             AccountsEffect::ReadImport => Step::Manage(Manage::ReadImport),
             AccountsEffect::Import(providers) => Step::Manage(Manage::Import(providers)),
             AccountsEffect::Add(addition) => Step::Add(Box::new(addition)),
+            AccountsEffect::LoadTelemetry(account) => Step::LoadTelemetry(Some(account)),
+            AccountsEffect::OpenTelemetry(account) => {
+                self.screen = Screen::Telemetry;
+                Step::LoadTelemetry(Some(account))
+            }
         }
     }
 
@@ -227,9 +233,17 @@ impl Interface {
                 self.on_accounts_effect(effect, shown.data.accounts)
             }
             HomeEffect::Accounts(account) => {
-                self.accounts.open(account);
+                self.accounts.open(account.clone());
                 self.screen = Screen::Accounts;
-                Step::Stay
+                if account.is_some() {
+                    Step::LoadTelemetry(account)
+                } else {
+                    Step::Stay
+                }
+            }
+            HomeEffect::Telemetry(account) => {
+                self.screen = Screen::Telemetry;
+                Step::LoadTelemetry(account)
             }
             HomeEffect::Run(target) => launch_of(&target),
             HomeEffect::RunOn(id) => run_on(id, shown.data.accounts),
@@ -375,6 +389,12 @@ impl Interface {
                 SessionsEffect::Quit => Step::Quit,
                 SessionsEffect::Reload => Step::LoadSessions,
                 SessionsEffect::Launch(launch) => Step::Launch(launch),
+            },
+            Screen::Telemetry => match self.telemetry.handle_key(code, modifiers) {
+                TelemetryEffect::None => Step::Stay,
+                TelemetryEffect::Back => self.go_home(),
+                TelemetryEffect::Quit => Step::Quit,
+                TelemetryEffect::Refresh => Step::LoadTelemetry(None),
             },
             Screen::Welcome => Self::on_welcome_effect(self.welcome.handle_key(code, modifiers)),
             Screen::Summary => self.on_summary_key(code, modifiers),

@@ -18,6 +18,10 @@ install:
       *":{{ install_root }}/bin:"*) ;;
       *) echo "Add {{ install_root }}/bin to PATH to run toly directly." ;;
     esac
+    resolved="$(command -v toly || true)"
+    if [ -n "$resolved" ] && [ "$resolved" != "{{ toly }}" ]; then
+      echo "Warning: 'toly' in PATH resolves to $resolved instead of {{ toly }}." >&2
+    fi
     # Until data of tayassu, the former name, is moved, toly only runs `migrate`.
     old="${XDG_CONFIG_HOME:-$HOME/.config}/tayassu"
     if [ -d "$old" ] && [ ! -L "$old" ]; then

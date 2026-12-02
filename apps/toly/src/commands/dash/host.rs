@@ -143,7 +143,10 @@ impl tui::Host for DashHost<'_> {
     fn preferences(&mut self) -> Result<tui::Preferences> {
         self.app.config =
             AppConfig::load(&self.app.paths.config_file).context("failed to load config.toml")?;
-        Ok(tui::Preferences::of(&self.app.config))
+        let observed = toly_store::TelemetryStore::load(&self.app.paths.telemetry_file)
+            .map(|store| store.models)
+            .unwrap_or_default();
+        Ok(tui::Preferences::of(&self.app.config).with_observed_models(observed))
     }
 
     fn set_preference(&mut self, change: tui::PreferenceChange) -> Result<tui::UiOptions> {
@@ -272,6 +275,34 @@ impl tui::Host for DashHost<'_> {
                 &crate::run::session::Console,
             )
         })
+    }
+
+    fn account_telemetry(
+        &self,
+        account: Option<&AccountId>,
+    ) -> Vec<toly_core::AccountTelemetrySummary> {
+        crate::ops::telemetry::collect_telemetry(
+            self.app,
+            account,
+            crate::ops::telemetry::default_max_sessions(),
+        )
+    }
+
+    fn telemetry_job(&self) -> tui::TelemetryJob {
+        let config = self.app.config.clone();
+        let paths = self.app.paths.clone();
+        Box::new(move || {
+            crate::ops::telemetry::collect_telemetry_for(
+                &config,
+                &paths,
+                None,
+                crate::ops::telemetry::default_max_sessions(),
+            )
+        })
+    }
+
+    fn telemetry_store(&self) -> toly_store::TelemetryStore {
+        toly_store::TelemetryStore::load(&self.app.paths.telemetry_file).unwrap_or_default()
     }
 }
 

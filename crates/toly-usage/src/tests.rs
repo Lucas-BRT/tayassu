@@ -411,6 +411,7 @@ fn read_with(
         home_dir: dir.path().join("home"),
         config_file: dir.path().join("config.toml"),
         state_file: dir.path().join("state.json"),
+        telemetry_file: dir.path().join("telemetry.json"),
         profiles_dir: dir.path().join("profiles"),
     };
     fs::create_dir_all(&paths.home_dir).expect("home");

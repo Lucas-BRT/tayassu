@@ -34,8 +34,9 @@ const PLUGIN_SPEC: &str = "./.toly-statusline";
 const LEGACY_PLUGIN_FILE: &str = ".toly-statusline.tsx";
 /// Legacy single-file specifier cleaned up from `cli.json`.
 const LEGACY_PLUGIN_SPEC: &str = "./.toly-statusline.tsx";
-/// Package manifest contents exposing the TUI entrypoint.
-const PLUGIN_MANIFEST_JSON: &str = r#"{"name":"toly-statusline","exports":{"./tui":"./tui.tsx"}}"#;
+/// Package manifest contents exposing the TUI entrypoint to every resolution
+/// strategy `OpenCode` may use (package root, `main`, or the `./tui` export).
+const PLUGIN_MANIFEST_JSON: &str = r#"{"name":"toly-statusline","type":"module","main":"./tui.tsx","exports":{".":"./tui.tsx","./tui":"./tui.tsx"}}"#;
 /// Backup metadata file inside `profile_dir` tracking what `toly` added.
 const BACKUP_FILE: &str = ".toly-opencode-statusline-backup.json";
 /// Polling interval (ms) for checking `config.toml` and `state.json` mtime changes.
@@ -472,6 +473,10 @@ mod tests {
         assert!(mgr.plugin_dir().is_dir());
         assert!(mgr.plugin_manifest_path().is_file());
         assert!(mgr.plugin_path().is_file());
+        // `OpenCode` imports the registered spec itself, so the package root must resolve.
+        let manifest: Value = serde_json::from_str(PLUGIN_MANIFEST_JSON).expect("manifest");
+        assert_eq!(manifest["exports"]["."], "./tui.tsx");
+        assert_eq!(manifest["exports"]["./tui"], "./tui.tsx");
         let cli_json: Value =
             serde_json::from_str(&fs::read_to_string(mgr.cli_config_path()).expect("cli.json"))
                 .expect("json");

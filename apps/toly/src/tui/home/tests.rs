@@ -593,7 +593,7 @@ fn the_palette_completes_runs_and_names_the_command_for_what_is_missing() {
     let model = two_accounts().model();
     let mut home = HomeState::default();
     type_text(&mut home, &model, "/");
-    assert_eq!(model.search("/").len(), 16);
+    assert_eq!(model.search("/").len(), 17);
     assert_snapshot("home-palette", &screen(&home, &model));
 
     type_text(&mut home, &model, "setu");

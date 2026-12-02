@@ -14,7 +14,7 @@ mod sessions;
 mod tests;
 
 pub(crate) use appearance::UiOptions;
-pub(crate) use host::{Host, ReleaseCheckJob, SessionsJob, Surroundings};
+pub(crate) use host::{Host, ReleaseCheckJob, SessionsJob, Surroundings, TelemetryJob};
 
 use crate::ops::release::ReleaseCheck;
 use crate::ops::sessions::{SessionFilter, SessionScanReport};
@@ -29,6 +29,7 @@ use crate::tui::run::feed::Feed;
 use crate::tui::run::screen::{Ended, Preview, Screen, Shown, Step, is_quit, key_of};
 use crate::tui::sessions::SessionsState;
 use crate::tui::settings::SettingsState;
+use crate::tui::telemetry::TelemetryState;
 use crate::tui::terminal::TerminalGuard;
 use crate::tui::theme::Theme;
 use crate::tui::view::fits_minimum;
@@ -37,11 +38,15 @@ use anyhow::Context;
 use anyhow::Result;
 use chrono::Utc;
 use crossterm::event;
-use std::sync::mpsc::Receiver;
-use std::time::Instant;
-use toly_core::AccountConfig;
+use std::collections::BTreeMap;
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::{Duration, Instant};
+use toly_core::{AccountConfig, AccountId, AccountTelemetrySummary};
 use toly_mascot::Mascot;
 use toly_store::RuntimeState;
+
+/// Cadence for background telemetry polling while viewing Telemetry or Account Details.
+const TELEMETRY_POLL_INTERVAL: Duration = Duration::from_secs(3);
 
 /// The open screen and what each screen remembers.
 struct Interface {
@@ -56,6 +61,10 @@ struct Interface {
     maintenance: MaintenanceState,
     sessions: SessionsState,
     sessions_job: Option<Receiver<SessionScanReport>>,
+    telemetry: TelemetryState,
+    telemetry_job: Option<Receiver<(Option<AccountId>, Vec<AccountTelemetrySummary>)>>,
+    telemetry_refreshed_at: Option<Instant>,
+    account_telemetry: BTreeMap<AccountId, AccountTelemetrySummary>,
     cwd: std::path::PathBuf,
     welcome: WelcomeState,
     /// The release search that has not ended.
@@ -75,6 +84,8 @@ struct Interface {
 
 impl Interface {
     fn new(options: UiOptions, cwd: std::path::PathBuf) -> Self {
+        let mut accounts = AccountsState::default();
+        accounts.set_show_telemetry(options.telemetry_panel);
         Self {
             screen: if options.first_run {
                 Screen::Welcome
@@ -85,7 +96,7 @@ impl Interface {
             theme: options.theme,
             status: String::new(),
             home: HomeState::default(),
-            accounts: AccountsState::default(),
+            accounts,
             routing: RoutingState::default(),
             settings: SettingsState::default(),
             restyled: None,
@@ -93,6 +104,10 @@ impl Interface {
             maintenance: MaintenanceState::default(),
             sessions: SessionsState::default(),
             sessions_job: None,
+            telemetry: TelemetryState::default(),
+            telemetry_job: None,
+            telemetry_refreshed_at: None,
+            account_telemetry: BTreeMap::new(),
             cwd,
             searching: None,
             redescribe: false,
@@ -109,6 +124,73 @@ impl Interface {
             let _ = tx.send(job());
         });
         self.sessions_job = Some(rx);
+    }
+
+    fn load_telemetry(&mut self, host: &mut impl Host, focus: Option<&AccountId>) {
+        if let Ok(prefs) = host.preferences() {
+            self.telemetry.set_autocompact(prefs.autocompact);
+        }
+        let summaries = host.account_telemetry(None);
+        self.telemetry.set_store(host.telemetry_store());
+        self.apply_telemetry_summaries(summaries, focus);
+        self.telemetry_refreshed_at = Some(Instant::now());
+    }
+
+    fn apply_telemetry_summaries(
+        &mut self,
+        summaries: Vec<AccountTelemetrySummary>,
+        focus: Option<&AccountId>,
+    ) {
+        for item in &summaries {
+            self.account_telemetry
+                .insert(item.account_id.clone(), item.clone());
+        }
+        self.telemetry.set_summaries(summaries, focus);
+    }
+
+    fn start_telemetry_job(&mut self, host: &impl Host, focus: Option<AccountId>) {
+        if self.telemetry_job.is_some() {
+            return;
+        }
+        let job = host.telemetry_job();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send((focus, job()));
+        });
+        self.telemetry_job = Some(rx);
+    }
+
+    fn receive_telemetry(&mut self) -> bool {
+        let Some(rx) = &self.telemetry_job else {
+            return false;
+        };
+        match rx.try_recv() {
+            Ok((focus, summaries)) => {
+                self.apply_telemetry_summaries(summaries, focus.as_ref());
+                self.telemetry_refreshed_at = Some(Instant::now());
+                self.telemetry_job = None;
+                true
+            }
+            Err(TryRecvError::Empty) => false,
+            Err(TryRecvError::Disconnected) => {
+                self.telemetry_job = None;
+                false
+            }
+        }
+    }
+
+    fn maybe_refresh_telemetry(&mut self, host: &impl Host) {
+        let active = self.screen == Screen::Telemetry
+            || (self.screen == Screen::Accounts && self.accounts.shows_telemetry_panel());
+        if !active || self.telemetry_job.is_some() {
+            return;
+        }
+        if self
+            .telemetry_refreshed_at
+            .is_none_or(|ts| ts.elapsed() >= TELEMETRY_POLL_INTERVAL)
+        {
+            self.start_telemetry_job(host, None);
+        }
     }
 
     fn receive_sessions(&mut self) {
@@ -170,6 +252,10 @@ pub(crate) fn run_with_sessions(
         }
         interface.receive_release();
         interface.receive_sessions();
+        if interface.receive_telemetry() {
+            interface.telemetry.set_store(host.telemetry_store());
+        }
+        interface.maybe_refresh_telemetry(host);
         interface.restyle(&mut guard, &mut feed)?;
         interface.describe(host, &mut surroundings);
         feed.sync(runtime_state, &mut interface.status);
@@ -231,6 +317,7 @@ pub(crate) fn run_with_sessions(
             Step::Stay => {}
             Step::Quit => break,
             Step::LoadSessions => interface.start_sessions_job(host, runtime_state),
+            Step::LoadTelemetry(focus) => interface.load_telemetry(host, focus.as_ref()),
             Step::Update(tag) => {
                 if interface.update(&mut guard, host, &tag)? {
                     break;

@@ -11,6 +11,7 @@ use crate::tui::run::Interface;
 use crate::tui::run::screen::{Screen, Shown};
 use crate::tui::sessions::SessionsFrame;
 use crate::tui::settings::SettingsFrame;
+use crate::tui::telemetry::TelemetryFrame;
 use crate::tui::view::{fits_minimum, render_backdrop};
 use crate::tui::welcome::WelcomeFrame;
 use anyhow::Result;
@@ -44,6 +45,7 @@ impl Interface {
             probed: shown.probed,
             profile: shown.profile,
             status,
+            telemetry: Some(&self.account_telemetry),
         };
         let area = terminal
             .draw(|frame| {
@@ -82,6 +84,11 @@ impl Interface {
                     .render(frame, frame.area()),
                     (Screen::Sessions, _) => SessionsFrame {
                         state: &self.sessions,
+                        theme: &self.theme,
+                    }
+                    .render(frame, frame.area()),
+                    (Screen::Telemetry, _) => TelemetryFrame {
+                        state: &self.telemetry,
                         theme: &self.theme,
                     }
                     .render(frame, frame.area()),

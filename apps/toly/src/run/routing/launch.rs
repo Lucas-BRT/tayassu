@@ -312,7 +312,32 @@ impl App {
         if let Some(rules) = adapter.launch_rules() {
             rules.before_launch(&env_profile, &arguments);
         }
+        crate::run::autocompact::evaluate_before_resume(
+            &self.config,
+            run.project,
+            &account,
+            &env_profile,
+            adapter.as_ref(),
+            &executable,
+            run.request.resume.as_ref(),
+            Some(&self.paths.telemetry_file),
+        );
         let ran_model = model_asked_for(provider, &arguments);
+        let mut extra_compact = crate::run::autocompact::adaptive_autocompact_args(
+            &self.config,
+            run.project,
+            &account,
+            ran_model.as_ref().map(ModelBucket::as_str),
+            adapter.as_ref(),
+            &arguments,
+            Some(&self.paths.telemetry_file),
+        );
+        let arguments = if extra_compact.is_empty() {
+            arguments
+        } else {
+            extra_compact.extend(arguments);
+            extra_compact
+        };
         let arguments = self.with_status_line(&account, &run.cwd, arguments);
         let started_at = Utc::now();
         let outcome =

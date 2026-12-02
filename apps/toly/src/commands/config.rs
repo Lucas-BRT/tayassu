@@ -3,7 +3,7 @@ use anyhow::{Result, anyhow, bail};
 use clap::{Args, Subcommand, ValueEnum};
 use std::io::Write;
 use toly_core::ProviderKind;
-use toly_store::AppConfig;
+use toly_store::{AppConfig, TelemetryMetric};
 
 /// A user-editable `config.toml` setting.
 trait ConfigSetting {
@@ -20,6 +20,8 @@ trait ConfigSetting {
 enum Setting {
     /// Default account selection policy.
     DefaultPolicy,
+    /// Autocompact and telemetry policy (`native`/`observe`/`adaptive`).
+    Autocompact,
     /// Background release check and terminal update notice (`on`/`off`).
     UpdateCheck,
     /// Show account and quota in launched sessions (`on`/`off`).
@@ -32,6 +34,14 @@ enum Setting {
     StatuslineColor,
     /// Include reset time in the status line (`on`/`off`).
     StatuslineReset,
+    /// Append live cache hit and context telemetry to the status line (`on`/`off`).
+    StatuslineTelemetry,
+    /// Show a status line warning when BRT recommends manual compaction (`on`/`off`).
+    StatuslineCompactWarning,
+    /// Detail level of status line telemetry (`compact`/`standard`/`full`).
+    StatuslineTelemetryDetail,
+    /// Style override for status line telemetry (`inherit`/`percent`/`ascii`/`blocks`/`compact`).
+    StatuslineTelemetryStyle,
     /// Enable status line for `agy` (`on`/`off`).
     StatuslineAgy,
     /// Enable status line for `claude` (`on`/`off`).
@@ -40,22 +50,91 @@ enum Setting {
     StatuslineCodex,
     /// Enable status line for `opencode` (`on`/`off`).
     StatuslineOpencode,
+    /// Toggle `hit` metric (`inherit`/`on`/`off`).
+    StatuslineMetricHit,
+    /// Style for `hit` metric (`inherit`/`percent`/`ascii`/`blocks`/`compact`).
+    StatuslineMetricHitStyle,
+    /// Toggle `ctx` metric (`inherit`/`on`/`off`).
+    StatuslineMetricCtx,
+    /// Style for `ctx` metric (`inherit`/`percent`/`ascii`/`blocks`/`compact`).
+    StatuslineMetricCtxStyle,
+    /// Toggle `tokens` metric (`inherit`/`on`/`off`).
+    StatuslineMetricTokens,
+    /// Style for `tokens` metric (`inherit`/`percent`/`ascii`/`blocks`/`compact`).
+    StatuslineMetricTokensStyle,
+    /// Toggle `cost` metric (`inherit`/`on`/`off`).
+    StatuslineMetricCost,
+    /// Style for `cost` metric (`inherit`/`percent`/`ascii`/`blocks`/`compact`).
+    StatuslineMetricCostStyle,
+    /// Toggle `ttft` metric (`inherit`/`on`/`off`).
+    StatuslineMetricTtft,
+    /// Style for `ttft` metric (`inherit`/`percent`/`ascii`/`blocks`/`compact`).
+    StatuslineMetricTtftStyle,
+    /// Toggle `turns` metric (`inherit`/`on`/`off`).
+    StatuslineMetricTurns,
+    /// Style for `turns` metric (`inherit`/`percent`/`ascii`/`blocks`/`compact`).
+    StatuslineMetricTurnsStyle,
+    /// Toggle `compact-warning` metric (`inherit`/`on`/`off`).
+    StatuslineMetricCompactWarning,
+    /// Style for `compact-warning` metric (`inherit`/`percent`/`ascii`/`blocks`/`compact`).
+    StatuslineMetricCompactWarningStyle,
 }
 
 impl Setting {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 30] = [
         Self::DefaultPolicy,
+        Self::Autocompact,
         Self::UpdateCheck,
         Self::StatuslineBridge,
         Self::StatuslineDirection,
         Self::StatuslineStyle,
         Self::StatuslineColor,
         Self::StatuslineReset,
+        Self::StatuslineTelemetry,
+        Self::StatuslineCompactWarning,
+        Self::StatuslineTelemetryDetail,
+        Self::StatuslineTelemetryStyle,
         Self::StatuslineAgy,
         Self::StatuslineClaude,
         Self::StatuslineCodex,
         Self::StatuslineOpencode,
+        Self::StatuslineMetricHit,
+        Self::StatuslineMetricHitStyle,
+        Self::StatuslineMetricCtx,
+        Self::StatuslineMetricCtxStyle,
+        Self::StatuslineMetricTokens,
+        Self::StatuslineMetricTokensStyle,
+        Self::StatuslineMetricCost,
+        Self::StatuslineMetricCostStyle,
+        Self::StatuslineMetricTtft,
+        Self::StatuslineMetricTtftStyle,
+        Self::StatuslineMetricTurns,
+        Self::StatuslineMetricTurnsStyle,
+        Self::StatuslineMetricCompactWarning,
+        Self::StatuslineMetricCompactWarningStyle,
     ];
+
+    const fn metric_target(self) -> Option<(TelemetryMetric, bool)> {
+        match self {
+            Self::StatuslineMetricHit => Some((TelemetryMetric::Hit, false)),
+            Self::StatuslineMetricHitStyle => Some((TelemetryMetric::Hit, true)),
+            Self::StatuslineMetricCtx => Some((TelemetryMetric::Ctx, false)),
+            Self::StatuslineMetricCtxStyle => Some((TelemetryMetric::Ctx, true)),
+            Self::StatuslineMetricTokens => Some((TelemetryMetric::Tokens, false)),
+            Self::StatuslineMetricTokensStyle => Some((TelemetryMetric::Tokens, true)),
+            Self::StatuslineMetricCost => Some((TelemetryMetric::Cost, false)),
+            Self::StatuslineMetricCostStyle => Some((TelemetryMetric::Cost, true)),
+            Self::StatuslineMetricTtft => Some((TelemetryMetric::Ttft, false)),
+            Self::StatuslineMetricTtftStyle => Some((TelemetryMetric::Ttft, true)),
+            Self::StatuslineMetricTurns => Some((TelemetryMetric::Turns, false)),
+            Self::StatuslineMetricTurnsStyle => Some((TelemetryMetric::Turns, true)),
+            Self::StatuslineMetricCompactWarning => Some((TelemetryMetric::CompactWarning, false)),
+            Self::StatuslineMetricCompactWarningStyle => {
+                Some((TelemetryMetric::CompactWarning, true))
+            }
+            _ => None,
+        }
+    }
 }
 
 const fn on_or_off(value: bool) -> &'static str {
@@ -70,43 +149,101 @@ fn parse_switch(raw: &str) -> Result<bool> {
     }
 }
 
+fn parse_metric_toggle(raw: &str) -> Result<Option<bool>> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "inherit" | "default" | "auto" => Ok(None),
+        _ => parse_switch(raw).map(Some),
+    }
+}
+
 impl ConfigSetting for Setting {
     fn key(&self) -> &'static str {
         match self {
             Self::DefaultPolicy => "default-policy",
+            Self::Autocompact => "autocompact",
             Self::UpdateCheck => "update-check",
             Self::StatuslineBridge => "statusline-bridge",
             Self::StatuslineDirection => "statusline-direction",
             Self::StatuslineStyle => "statusline-style",
             Self::StatuslineColor => "statusline-color",
             Self::StatuslineReset => "statusline-reset",
+            Self::StatuslineTelemetry => "statusline-telemetry",
+            Self::StatuslineCompactWarning => "statusline-compact-warning",
+            Self::StatuslineTelemetryDetail => "statusline-telemetry-detail",
+            Self::StatuslineTelemetryStyle => "statusline-telemetry-style",
             Self::StatuslineAgy => "statusline-agy",
             Self::StatuslineClaude => "statusline-claude",
             Self::StatuslineCodex => "statusline-codex",
             Self::StatuslineOpencode => "statusline-opencode",
+            Self::StatuslineMetricHit => "statusline-metric-hit",
+            Self::StatuslineMetricHitStyle => "statusline-metric-hit-style",
+            Self::StatuslineMetricCtx => "statusline-metric-ctx",
+            Self::StatuslineMetricCtxStyle => "statusline-metric-ctx-style",
+            Self::StatuslineMetricTokens => "statusline-metric-tokens",
+            Self::StatuslineMetricTokensStyle => "statusline-metric-tokens-style",
+            Self::StatuslineMetricCost => "statusline-metric-cost",
+            Self::StatuslineMetricCostStyle => "statusline-metric-cost-style",
+            Self::StatuslineMetricTtft => "statusline-metric-ttft",
+            Self::StatuslineMetricTtftStyle => "statusline-metric-ttft-style",
+            Self::StatuslineMetricTurns => "statusline-metric-turns",
+            Self::StatuslineMetricTurnsStyle => "statusline-metric-turns-style",
+            Self::StatuslineMetricCompactWarning => "statusline-metric-compact-warning",
+            Self::StatuslineMetricCompactWarningStyle => "statusline-metric-compact-warning-style",
         }
     }
 
     fn get(&self, config: &AppConfig) -> String {
         let sl = config.effective_statusline();
+        if let Some((metric, is_style)) = self.metric_target() {
+            let entry = sl.telemetry_metrics.get(metric);
+            return if is_style {
+                entry.style.to_string()
+            } else {
+                match entry.enabled {
+                    Some(v) => on_or_off(v).to_owned(),
+                    None => format!(
+                        "inherit ({})",
+                        on_or_off(sl.inherited_metric_enabled(metric))
+                    ),
+                }
+            };
+        }
         match self {
             Self::DefaultPolicy => config.default_policy.to_string(),
+            Self::Autocompact => config.autocompact.mode.to_string(),
             Self::UpdateCheck => on_or_off(config.update_check).to_owned(),
             Self::StatuslineBridge => on_or_off(sl.enabled).to_owned(),
             Self::StatuslineDirection => sl.direction.to_string(),
             Self::StatuslineStyle => sl.style.to_string(),
             Self::StatuslineColor => sl.color.to_string(),
             Self::StatuslineReset => on_or_off(sl.show_reset).to_owned(),
+            Self::StatuslineTelemetry => on_or_off(sl.show_telemetry).to_owned(),
+            Self::StatuslineCompactWarning => on_or_off(sl.show_compact_warning).to_owned(),
+            Self::StatuslineTelemetryDetail => sl.telemetry_detail.to_string(),
+            Self::StatuslineTelemetryStyle => sl.telemetry_style.to_string(),
             Self::StatuslineAgy => on_or_off(sl.providers.agy).to_owned(),
             Self::StatuslineClaude => on_or_off(sl.providers.claude).to_owned(),
             Self::StatuslineCodex => on_or_off(sl.providers.codex).to_owned(),
             Self::StatuslineOpencode => on_or_off(sl.providers.opencode).to_owned(),
+            _ => String::new(),
         }
     }
 
     fn set(&self, config: &mut AppConfig, raw: &str) -> Result<()> {
+        if let Some((metric, is_style)) = self.metric_target() {
+            let entry = config.statusline.telemetry_metrics.get_mut(metric);
+            if is_style {
+                entry.style = raw.parse().map_err(|err: String| anyhow!(err))?;
+            } else {
+                entry.enabled = parse_metric_toggle(raw)?;
+            }
+            return Ok(());
+        }
         match self {
             Self::DefaultPolicy => config.default_policy = raw.parse()?,
+            Self::Autocompact => {
+                config.autocompact.mode = raw.parse().map_err(|err: String| anyhow!(err))?;
+            }
             Self::UpdateCheck => config.update_check = parse_switch(raw)?,
             Self::StatuslineBridge => config.set_statusline_enabled(parse_switch(raw)?),
             Self::StatuslineDirection => {
@@ -119,6 +256,18 @@ impl ConfigSetting for Setting {
                 config.statusline.color = raw.parse().map_err(|err: String| anyhow!(err))?;
             }
             Self::StatuslineReset => config.statusline.show_reset = parse_switch(raw)?,
+            Self::StatuslineTelemetry => config.statusline.show_telemetry = parse_switch(raw)?,
+            Self::StatuslineCompactWarning => {
+                config.statusline.show_compact_warning = parse_switch(raw)?;
+            }
+            Self::StatuslineTelemetryDetail => {
+                config.statusline.telemetry_detail =
+                    raw.parse().map_err(|err: String| anyhow!(err))?;
+            }
+            Self::StatuslineTelemetryStyle => {
+                config.statusline.telemetry_style =
+                    raw.parse().map_err(|err: String| anyhow!(err))?;
+            }
             Self::StatuslineAgy => config
                 .statusline
                 .providers
@@ -135,6 +284,7 @@ impl ConfigSetting for Setting {
                 .statusline
                 .providers
                 .set(ProviderKind::Opencode, parse_switch(raw)?),
+            _ => {}
         }
         Ok(())
     }
@@ -182,6 +332,21 @@ impl Execute for Config {
                 writeln!(out, "{} = {}", key.key(), key.get(&app.config))?;
             }
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn telemetry_switch_round_trips_through_its_config_key() -> Result<()> {
+        let mut config = AppConfig::default();
+        Setting::StatuslineTelemetry.set(&mut config, "on")?;
+        assert_eq!(Setting::StatuslineTelemetry.get(&config), "on");
+        Setting::StatuslineTelemetry.set(&mut config, "off")?;
+        assert_eq!(Setting::StatuslineTelemetry.get(&config), "off");
         Ok(())
     }
 }

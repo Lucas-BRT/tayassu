@@ -91,6 +91,7 @@ fn render(
                     probed,
                     profile: &profile,
                     status: None,
+                    telemetry: None,
                 }
                 .render(frame, frame.area());
             }
@@ -208,6 +209,7 @@ fn the_progress_of_a_probe_stays_in_the_middle_of_a_large_terminal() {
             probed: Some(&done),
             profile: &profile,
             status: None,
+            telemetry: None,
         }
         .render(frame, frame.area());
     });

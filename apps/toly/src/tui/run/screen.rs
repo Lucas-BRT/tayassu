@@ -49,15 +49,17 @@ pub(in crate::tui::run) enum Screen {
     Doctor,
     Maintenance,
     Sessions,
+    Telemetry,
     Welcome,
 }
 
 /// What a key asks of the event loop.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(in crate::tui::run) enum Step {
     Stay,
     Probe,
     LoadSessions,
+    LoadTelemetry(Option<AccountId>),
     Manage(Manage),
     Add(Box<Addition>),
     /// Install the release with this tag, which takes the terminal.
@@ -91,7 +93,7 @@ pub(in crate::tui::run) fn import_notice(imported: &[Imported]) -> String {
 
 /// A change to the accounts, or something to read for one, done without leaving the
 /// interface.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(in crate::tui::run) enum Manage {
     SetEnabled(AccountId, bool),
     Edit(AccountChange),

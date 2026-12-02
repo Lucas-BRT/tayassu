@@ -7,6 +7,7 @@ use super::view::AccountsFrame;
 use crate::tui::accounts::AccountsEffect;
 use crate::tui::accounts::AccountsState;
 use crate::tui::quota::{model_scopes, quota_view_lines, span};
+use crate::tui::telemetry::side_panel_lines;
 use crossterm::event::KeyCode;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -20,6 +21,8 @@ const FIELD_MARGIN: usize = 16;
 const BYTES_PER_STEP: u64 = 1024;
 /// Most active cooldowns listed.
 const MAX_COOLDOWNS: usize = 2;
+/// Minimum width to split the quota area side-by-side with the optional telemetry panel.
+const TELEMETRY_SPLIT_MIN_WIDTH: u16 = 56;
 
 /// A folder size in the largest unit that keeps it at least 1.
 fn size_text(size: FolderSize) -> String {
@@ -328,9 +331,36 @@ impl AccountsFrame<'_> {
         ])
         .areas(padded);
         frame.render_widget(Paragraph::new(head), head_area);
-        self.render_quota(frame, quota_title, quota, account);
+        if self.state.show_telemetry && quota.width >= TELEMETRY_SPLIT_MIN_WIDTH {
+            let [left_title, right_title] =
+                Layout::horizontal([Constraint::Percentage(55), Constraint::Percentage(45)])
+                    .areas(quota_title);
+            let [left_quota, right_telemetry] =
+                Layout::horizontal([Constraint::Percentage(55), Constraint::Percentage(45)])
+                    .areas(quota);
+            self.render_quota(frame, left_title, left_quota, account);
+            self.render_telemetry_panel(frame, right_title, right_telemetry, account);
+        } else {
+            self.render_quota(frame, quota_title, quota, account);
+        }
         frame.render_widget(Paragraph::new(tail).wrap(Wrap { trim: false }), tail_area);
         frame.render_widget(Paragraph::new(self.menu_lines(account)), actions);
+    }
+
+    fn render_telemetry_panel(
+        &self,
+        frame: &mut Frame<'_>,
+        title: Rect,
+        body: Rect,
+        account: &AccountConfig,
+    ) {
+        let summary = self.telemetry.and_then(|map| map.get(&account.id));
+        frame.render_widget(
+            Paragraph::new(Line::styled("TELEMETRY", self.theme.accent())),
+            title,
+        );
+        let lines = side_panel_lines(summary, self.theme);
+        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), body);
     }
 }
 

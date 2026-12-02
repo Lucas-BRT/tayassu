@@ -61,6 +61,11 @@ impl HomeModel {
             ),
             ("/help", "Keys of this screen", Action::Help),
             ("/quit", "Leave toly", Action::Quit),
+            (
+                "/telemetry",
+                "Cache hits, token classes, context and latency",
+                Action::Telemetry(None),
+            ),
             ("/uninstall", "Remove toly", Action::Maintenance),
         ]
         .into_iter()

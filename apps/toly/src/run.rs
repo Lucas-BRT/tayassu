@@ -1,6 +1,7 @@
 //! How an agent is chosen, launched and followed.
 
 pub(crate) mod agents;
+pub(crate) mod autocompact;
 pub(crate) mod builtin_chains;
 pub(crate) mod decision;
 pub(crate) mod handover;

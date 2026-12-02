@@ -143,16 +143,61 @@ impl crate::provider::SessionCatalog for ClaudeAdapter {
     }
 }
 
+/// Minimum auto-compact token window accepted by `claude --autocompact`.
+const CLAUDE_MIN_AUTOCOMPACT_TOKENS: u64 = 100_000;
+/// CLI option configuring Claude Code's auto-compact token window.
+const CLAUDE_AUTOCOMPACT_OPTION: &str = "--autocompact";
+
 impl LaunchRules for ClaudeAdapter {
     fn model_for_bucket(&self, bucket: &ModelBucket) -> Option<String> {
         CLAUDE_MODEL_ALIASES
             .contains(&bucket.as_str())
             .then(|| bucket.as_str().to_owned())
     }
+
+    fn autocompact_window_args(&self, existing_args: &[String], target_tokens: u64) -> Vec<String> {
+        let has_explicit = existing_args.iter().any(|arg| {
+            arg.strip_prefix(CLAUDE_AUTOCOMPACT_OPTION)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('='))
+        });
+        if has_explicit {
+            return Vec::new();
+        }
+        let tokens = target_tokens.max(CLAUDE_MIN_AUTOCOMPACT_TOKENS);
+        vec![CLAUDE_AUTOCOMPACT_OPTION.to_owned(), tokens.to_string()]
+    }
 }
 
 impl ProviderAdapter for ClaudeAdapter {
     fn spec(&self) -> &'static ProviderSpec {
         &CLAUDE_SPEC
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn autocompact_window_args_clamps_minimum_and_respects_user_flag() {
+        assert_eq!(
+            ClaudeAdapter.autocompact_window_args(&[], 59_000),
+            vec!["--autocompact".to_owned(), "100000".to_owned()]
+        );
+        assert_eq!(
+            ClaudeAdapter.autocompact_window_args(&[], 220_000),
+            vec!["--autocompact".to_owned(), "220000".to_owned()]
+        );
+        assert_eq!(
+            ClaudeAdapter.autocompact_window_args(
+                &["--autocompact".to_owned(), "150000".to_owned()],
+                220_000
+            ),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            ClaudeAdapter.autocompact_window_args(&["--autocompact=auto".to_owned()], 220_000),
+            Vec::<String>::new()
+        );
     }
 }
