@@ -21,6 +21,7 @@ const CUSTOM_SPEC: ProviderSpec = ProviderSpec {
     mapped_links: &[],
     json_merges: &[],
     seed_files: &[],
+    toml_merges: &[],
     stripped_env_vars: CUSTOM_STRIPPED_ENV_VARS,
     auth_paths: &[],
     login_args: &[],

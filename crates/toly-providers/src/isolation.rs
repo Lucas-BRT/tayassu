@@ -15,6 +15,7 @@ pub use files::write_bytes_atomic;
 pub use seed::OPENCODE_SERVICE_CONFIG;
 pub use strategy::{
     DEFAULT_SHARED_HOME_LINKS, FAKE_HOME_SUBDIR, IsolationStrategy, JsonKeyMerge, SharedLink,
+    TomlKeyMerge,
 };
 
 #[cfg(test)]

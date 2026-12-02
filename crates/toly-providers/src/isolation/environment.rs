@@ -4,9 +4,12 @@ use crate::error::ProviderError;
 use crate::isolation::files::{PROFILE_LOCK_FILE, acquire_profile_lock, create_private_dir_all};
 use crate::isolation::links::reconcile_symlinks;
 use crate::isolation::seed::{
-    OPENCODE_SERVICE_CONFIG, merge_json_keys, seed_missing_files, write_service_port,
+    OPENCODE_SERVICE_CONFIG, merge_json_keys, merge_toml_keys, seed_missing_files,
+    write_service_port,
 };
-use crate::isolation::strategy::{FAKE_HOME_SUBDIR, IsolationStrategy, JsonKeyMerge, SharedLink};
+use crate::isolation::strategy::{
+    FAKE_HOME_SUBDIR, IsolationStrategy, JsonKeyMerge, SharedLink, TomlKeyMerge,
+};
 use crate::mirror::{OTHER_LOGIN_ROOTS, data_roots_rel, mirror_plan, skip_roots};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -44,6 +47,8 @@ pub struct ProfileEnvironment {
     pub extra_links: Vec<SharedLink>,
     /// Selective non-auth JSON merges applied during [`Self::prepare`].
     pub json_merges: Vec<JsonKeyMerge>,
+    /// Selective non-auth TOML merges applied during [`Self::prepare`].
+    pub toml_merges: Vec<TomlKeyMerge>,
     /// Non-JSON config files copied once from `$HOME` when absent in [`Self::state_root`].
     pub seed_files: Vec<SharedLink>,
     /// Whether `prepare` mirrors the real home into a `FakeHome` profile.
@@ -97,6 +102,7 @@ impl ProfileEnvironment {
             service_port: None,
             extra_links: Vec::new(),
             json_merges: Vec::new(),
+            toml_merges: Vec::new(),
             seed_files: Vec::new(),
             mirror: false,
             seed_toml_keys: None,
@@ -147,6 +153,13 @@ impl ProfileEnvironment {
     #[must_use]
     pub fn with_json_merges(mut self, merges: Vec<JsonKeyMerge>) -> Self {
         self.json_merges = merges;
+        self
+    }
+
+    /// Attaches selective TOML merges (such as `features` and `mcp_servers`) for [`Self::prepare`].
+    #[must_use]
+    pub fn with_toml_merges(mut self, merges: Vec<TomlKeyMerge>) -> Self {
+        self.toml_merges = merges;
         self
     }
 
@@ -295,6 +308,9 @@ impl ProfileEnvironment {
         )?;
         for merge in &self.json_merges {
             merge_json_keys(&state_root, real_home, merge)?;
+        }
+        for merge in &self.toml_merges {
+            merge_toml_keys(&state_root, real_home, merge)?;
         }
 
         if let Some(port) = self.service_port {

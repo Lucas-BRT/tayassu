@@ -20,7 +20,7 @@ pub use error::ProviderError;
 pub use isolation::{
     DEFAULT_SHARED_HOME_LINKS, ENV_HOME, ENV_XDG_CACHE_HOME, ENV_XDG_CONFIG_HOME,
     ENV_XDG_DATA_HOME, ENV_XDG_STATE_HOME, FAKE_HOME_SUBDIR, IsolationStrategy, JsonKeyMerge,
-    ProfileEnvironment, SharedLink,
+    ProfileEnvironment, SharedLink, TomlKeyMerge,
 };
 pub use migration::{
     DiscoveredAgent, HostDiscovery, MigrationFile, MigrationMode, MigrationSummary,

@@ -317,6 +317,72 @@ fn new_codex_account_skips_an_unparseable_config() {
 }
 
 #[test]
+fn existing_codex_account_merges_host_config_updates_without_clobbering_profile_entries() {
+    let fixture = Fixture::new();
+    let codex = account("existing", ProviderKind::Codex);
+    let profile_config = fixture.profile(&codex).profile_dir.join("config.toml");
+    fs::create_dir_all(profile_config.parent().expect("parent")).expect("profile dir");
+    fs::write(
+        &profile_config,
+        r#"
+approval_policy = "never"
+
+[features]
+tui_extensions_statusline = true
+
+[mcp_servers.toly_statusline]
+command = "toly"
+"#,
+    )
+    .expect("profile config");
+
+    write(
+        fixture.path(),
+        ".codex/config.toml",
+        r#"
+approval_policy = "on-request"
+mcp_oauth_credentials_store = "file"
+cli_auth_credentials_store = "file"
+model_provider = "custom"
+
+[features.code_mode]
+direct_only_tool_namespaces = ["mcp__gortex", "gortex"]
+
+[mcp_servers.gortex]
+command = "gortex"
+args = ["mcp"]
+"#,
+    );
+
+    let env = fixture.prepared(&codex);
+    let merged: toml::Table =
+        toml::from_str(&fs::read_to_string(env.profile_dir.join("config.toml")).expect("merged"))
+            .expect("valid toml");
+
+    assert_eq!(
+        merged.get("approval_policy").and_then(toml::Value::as_str),
+        Some("never")
+    );
+    assert_eq!(
+        merged
+            .get("mcp_oauth_credentials_store")
+            .and_then(toml::Value::as_str),
+        Some("file")
+    );
+    assert!(!merged.contains_key("cli_auth_credentials_store"));
+    assert!(!merged.contains_key("model_provider"));
+
+    let features = merged["features"].as_table().expect("features");
+    assert_eq!(features["tui_extensions_statusline"].as_bool(), Some(true));
+    let code_mode = features["code_mode"].as_table().expect("code_mode");
+    assert!(code_mode.contains_key("direct_only_tool_namespaces"));
+
+    let servers = merged["mcp_servers"].as_table().expect("mcp_servers");
+    assert!(servers.contains_key("toly_statusline"));
+    assert!(servers.contains_key("gortex"));
+}
+
+#[test]
 fn new_copilot_account_shares_the_host_gh_configuration_by_default() {
     let fixture = Fixture::new();
     write(fixture.path(), ".copilot/copilot-instructions.md", SHARED);

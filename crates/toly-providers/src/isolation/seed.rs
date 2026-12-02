@@ -2,7 +2,7 @@
 
 use crate::error::ProviderError;
 use crate::isolation::files::write_bytes_atomic;
-use crate::isolation::strategy::{JsonKeyMerge, SharedLink};
+use crate::isolation::strategy::{JsonKeyMerge, SharedLink, TomlKeyMerge};
 use serde_json::{Map, Value};
 use std::fs;
 use std::io::ErrorKind;
@@ -164,6 +164,107 @@ pub(in crate::isolation) fn merge_json_keys(
         source: error.into(),
     })?;
     write_bytes_atomic(&path, &body)
+}
+
+impl TomlKeyMerge {
+    /// What the TOML file of the real home has to share: the listed top-level keys that hold
+    /// something. A file that is missing or cannot be parsed has nothing.
+    fn shared_settings(&self, real_home: &Path) -> toml::Table {
+        let path = real_home.join(RelativeLink::declared(self.source_rel));
+        let Some(raw) = path
+            .is_file()
+            .then(|| fs::read_to_string(path).ok())
+            .flatten()
+        else {
+            return toml::Table::new();
+        };
+        let Ok(mut all) = toml::from_str::<toml::Table>(&raw) else {
+            return toml::Table::new();
+        };
+        self.keys
+            .iter()
+            .filter_map(|&key| all.remove(key).map(|value| (key.to_owned(), value)))
+            .filter(|(_, value)| toml_holds_something(value))
+            .collect()
+    }
+
+    /// The settings of the profile TOML file at `path` that more may be added to. `None`
+    /// leaves it as it is: a link, a directory, an unparseable file, or nothing where
+    /// nothing is to be created.
+    fn own_settings(&self, path: &Path) -> Result<Option<toml::Table>, ProviderError> {
+        let io_error = |source| ProviderError::Io {
+            path: path.to_path_buf(),
+            source,
+        };
+        match path.symlink_metadata() {
+            // A link is not a file here, so it is never written through.
+            Ok(meta) if meta.is_file() => {
+                let raw = fs::read_to_string(path).map_err(io_error)?;
+                Ok(toml::from_str(&raw).ok())
+            }
+            Ok(_) => Ok(None),
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                Ok(self.create_if_missing.then(toml::Table::new))
+            }
+            Err(error) => Err(io_error(error)),
+        }
+    }
+}
+
+/// Whether a TOML `value` is worth carrying over: not an empty table or array.
+fn toml_holds_something(value: &toml::Value) -> bool {
+    match value {
+        toml::Value::Table(table) => !table.is_empty(),
+        toml::Value::Array(list) => !list.is_empty(),
+        _ => true,
+    }
+}
+
+/// Recursively adds to `own` what it does not have of `shared`: a missing key whole, and the
+/// missing entries of a key that is a table on both sides. What `own` has always stays.
+/// Returns whether anything was added.
+fn add_missing_toml(own: &mut toml::Table, shared: toml::Table) -> bool {
+    let mut added = false;
+    for (key, value) in shared {
+        match (own.get_mut(&key), value) {
+            (None, value) => {
+                own.insert(key, value);
+                added = true;
+            }
+            (Some(toml::Value::Table(entries)), toml::Value::Table(more)) => {
+                if add_missing_toml(entries, more) {
+                    added = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    added
+}
+
+/// Adds to a TOML file of the profile at `state_root` what the same file of the real
+/// home has to share, writing it only if that added something.
+pub(in crate::isolation) fn merge_toml_keys(
+    state_root: &Path,
+    real_home: &Path,
+    merge: &TomlKeyMerge,
+) -> Result<(), ProviderError> {
+    let shared = merge.shared_settings(real_home);
+    if shared.is_empty() {
+        return Ok(());
+    }
+    let path = state_root.join(RelativeLink::declared(merge.dest_rel));
+    let Some(mut own) = merge.own_settings(&path)? else {
+        return Ok(());
+    };
+    if !add_missing_toml(&mut own, shared) {
+        return Ok(());
+    }
+    let body = toml::to_string_pretty(&own).map_err(|error| ProviderError::Io {
+        path: path.clone(),
+        source: std::io::Error::new(ErrorKind::InvalidData, error),
+    })?;
+    write_bytes_atomic(&path, body.as_bytes())
 }
 
 /// Writes `port` into the service config at `path`, keeping any existing port or other keys.
@@ -380,5 +481,176 @@ mod merge_tests {
         fs::write(fixture.destination(), [0xff, 0xfe]).expect("bytes");
 
         assert!(matches!(fixture.merge(true), Err(ProviderError::Io { .. })));
+    }
+}
+
+#[cfg(test)]
+mod toml_merge_tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    const SOURCE: &str = "host.toml";
+    const DESTINATION: &str = "nested/profile.toml";
+    const KEYS: &[&str] = &["features", "mcp_servers", "model", "list"];
+
+    struct Fixture {
+        home: TempDir,
+        profile: TempDir,
+    }
+
+    impl Fixture {
+        fn new(source: Option<&str>) -> Self {
+            let fixture = Self {
+                home: TempDir::new().expect("home"),
+                profile: TempDir::new().expect("profile"),
+            };
+            if let Some(source) = source {
+                fs::write(fixture.home.path().join(SOURCE), source).expect("source");
+            }
+            fixture
+        }
+
+        fn destination(&self) -> std::path::PathBuf {
+            self.profile.path().join(DESTINATION)
+        }
+
+        fn existing(self, destination: &str) -> Self {
+            let path = self.destination();
+            fs::create_dir_all(path.parent().expect("parent")).expect("directory");
+            fs::write(path, destination).expect("destination");
+            self
+        }
+
+        fn merge(&self, create_if_missing: bool) -> Result<(), ProviderError> {
+            merge_toml_keys(
+                self.profile.path(),
+                self.home.path(),
+                &TomlKeyMerge {
+                    source_rel: SOURCE,
+                    dest_rel: DESTINATION,
+                    keys: KEYS,
+                    create_if_missing,
+                },
+            )
+        }
+
+        fn text(&self) -> String {
+            fs::read_to_string(self.destination()).expect("destination")
+        }
+
+        fn table(&self) -> toml::Table {
+            toml::from_str(&self.text()).expect("toml")
+        }
+    }
+
+    #[test]
+    fn merges_nested_tables_recursively_while_preserving_profile_overrides() {
+        let fixture = Fixture::new(Some(
+            r#"
+model = "host-model"
+cli_auth_credentials_store = "file"
+list = ["host"]
+
+[features]
+tui_extensions_statusline = false
+
+[features.code_mode]
+direct_only_tool_namespaces = ["mcp__gortex", "gortex"]
+enabled = true
+
+[mcp_servers.gortex]
+command = "gortex"
+startup_timeout_sec = 90
+
+[mcp_servers.alphaxiv]
+url = "https://api.alphaxiv.org/mcp/v1"
+"#,
+        ))
+        .existing(
+            r#"
+model = "profile-model"
+
+[features]
+tui_extensions_statusline = true
+
+[features.code_mode]
+enabled = false
+
+[mcp_servers.toly_statusline]
+command = "toly"
+
+[mcp_servers.gortex]
+startup_timeout_sec = 30
+"#,
+        );
+
+        fixture.merge(false).expect("merge");
+
+        let saved = fixture.table();
+        assert_eq!(
+            saved.get("model").and_then(toml::Value::as_str),
+            Some("profile-model")
+        );
+        assert!(!saved.contains_key("cli_auth_credentials_store"));
+        assert_eq!(
+            saved
+                .get("list")
+                .and_then(toml::Value::as_array)
+                .map(Vec::len),
+            Some(1)
+        );
+        let features = saved["features"].as_table().expect("features");
+        assert_eq!(features["tui_extensions_statusline"].as_bool(), Some(true));
+        let code_mode = features["code_mode"].as_table().expect("code_mode");
+        assert_eq!(code_mode["enabled"].as_bool(), Some(false));
+        assert!(code_mode.contains_key("direct_only_tool_namespaces"));
+
+        let servers = saved["mcp_servers"].as_table().expect("mcp_servers");
+        assert!(servers.contains_key("toly_statusline"));
+        assert!(servers.contains_key("alphaxiv"));
+        let gortex = servers["gortex"].as_table().expect("gortex");
+        assert_eq!(gortex["startup_timeout_sec"].as_integer(), Some(30));
+        assert_eq!(gortex["command"].as_str(), Some("gortex"));
+    }
+
+    #[test]
+    fn unchanged_toml_destination_is_not_rewritten() {
+        let mine = "# keep comment\nmodel = \"mine\"\n";
+        let fixture = Fixture::new(Some("model = \"host\"\n")).existing(mine);
+
+        fixture.merge(true).expect("merge");
+
+        assert_eq!(fixture.text(), mine);
+    }
+
+    #[test]
+    fn invalid_source_or_destination_toml_is_ignored() {
+        let fixture = Fixture::new(Some("not = = toml"));
+        fixture.merge(true).expect("merge");
+        assert!(!fixture.destination().exists());
+
+        let invalid_dest = "not = = toml";
+        let fixture = Fixture::new(Some("model = \"host\"\n")).existing(invalid_dest);
+        fixture.merge(true).expect("merge");
+        assert_eq!(fixture.text(), invalid_dest);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_toml_destination_is_never_written_through() {
+        let fixture = Fixture::new(Some("model = \"host\"\n"));
+        let target = fixture.home.path().join("shared.toml");
+        fs::write(&target, "other = true\n").expect("target");
+        let link = fixture.destination();
+        fs::create_dir_all(link.parent().expect("parent")).expect("directory");
+        std::os::unix::fs::symlink(&target, &link).expect("link");
+
+        fixture.merge(true).expect("merge");
+
+        assert_eq!(
+            fs::read_to_string(&target).expect("target"),
+            "other = true\n"
+        );
+        assert!(link.symlink_metadata().expect("link").is_symlink());
     }
 }
