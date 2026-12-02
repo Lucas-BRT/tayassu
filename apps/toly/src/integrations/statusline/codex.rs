@@ -218,11 +218,16 @@ fn render_and_record(account: &AccountId, paths: &XdgPaths, state: &Value) -> Va
         .iter()
         .find(|cfg| &cfg.id == account)
         .and_then(|cfg| latest_session_telemetry(paths, cfg, settings));
-    let model = StatusLineModel::build_with_telemetry(
+    let model_profile = config.autocompact.resolve_model_profile(
+        ProviderKind::Codex,
+        telemetry.as_ref().and_then(|s| s.model.as_deref()),
+    );
+    let model = StatusLineModel::build_with_profile(
         account,
         coat,
         &windows,
         telemetry.as_ref(),
+        &model_profile,
         settings,
         Utc::now(),
     );

@@ -4,8 +4,8 @@ use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::{Value, json};
 use std::fmt::Write as _;
 use toly_core::{
-    AccountConfig, AccountId, MAX_REMAINING_PERCENT, ModelBucket, ProviderKind, QuotaWindow,
-    SessionTelemetrySummary,
+    AccountConfig, AccountId, CompactionDecision, MAX_REMAINING_PERCENT, ModelBucket,
+    ModelTelemetryProfile, ProviderKind, QuotaWindow, SessionTelemetrySummary,
 };
 use toly_mascot::{Coat, ColorMode, Pigment, Rgb};
 use toly_store::{
@@ -123,12 +123,35 @@ impl StatusLineModel {
 
     /// Builds the full, compact, and vertical sidebar representations including optional
     /// live session telemetry (cache hit ratio and context occupancy).
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn build_with_telemetry(
         account: &AccountId,
         coat: Rgb,
         windows: &[QuotaWindow],
         telemetry: Option<&SessionTelemetrySummary>,
+        settings: StatuslineSettings,
+        now: DateTime<Utc>,
+    ) -> Self {
+        Self::build_with_profile(
+            account,
+            coat,
+            windows,
+            telemetry,
+            &ModelTelemetryProfile::default(),
+            settings,
+            now,
+        )
+    }
+
+    /// Builds the status line using the resolved per-provider/per-model [`ModelTelemetryProfile`].
+    #[must_use]
+    pub(crate) fn build_with_profile(
+        account: &AccountId,
+        coat: Rgb,
+        windows: &[QuotaWindow],
+        telemetry: Option<&SessionTelemetrySummary>,
+        profile: &ModelTelemetryProfile,
         settings: StatuslineSettings,
         now: DateTime<Utc>,
     ) -> Self {
@@ -168,11 +191,14 @@ impl StatusLineModel {
             ));
         }
 
-        if settings.show_telemetry
+        let effective_metrics = settings.effective_telemetry_metrics();
+
+        if effective_metrics.any_session_metric_enabled()
             && let Some(session) = telemetry
             && session.turns > 0
         {
-            let telemetry_segs = Self::telemetry_segments(session, settings, coat);
+            let telemetry_segs =
+                Self::telemetry_segments(session, profile, settings, effective_metrics, coat);
             if !telemetry_segs.is_empty() {
                 if let Some(first) = telemetry_segs.first() {
                     compact_segments.push(StyledSegment::new("·", sep_tone));
@@ -186,6 +212,23 @@ impl StatusLineModel {
             }
         }
 
+        if effective_metrics.compact_warning.enabled
+            && let Some(session) = telemetry
+            && let Some(warn_seg) = Self::compact_warning_segment(
+                session,
+                profile,
+                settings,
+                effective_metrics.compact_warning.style,
+                now,
+            )
+        {
+            compact_segments.push(StyledSegment::new("·", sep_tone));
+            compact_segments.push(StyledSegment::new("! cmp", warn_seg.tone));
+            segments.push(StyledSegment::new("|", sep_tone));
+            segments.push(warn_seg.clone());
+            sidebar_lines.push(vec![warn_seg]);
+        }
+
         Self {
             segments,
             compact_segments,
@@ -193,7 +236,49 @@ impl StatusLineModel {
         }
     }
 
-    /// Formats session telemetry segments according to `telemetry_style` and `telemetry_detail`.
+    /// Emits a manual-compaction warning chip when BRT recommends compacting this session.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn compact_warning_segment(
+        session: &SessionTelemetrySummary,
+        profile: &ModelTelemetryProfile,
+        settings: StatuslineSettings,
+        metric_style: toly_store::StatuslineTelemetryStyle,
+        now: DateTime<Utc>,
+    ) -> Option<StyledSegment> {
+        let decision = session.evaluate_brt_with_profile(now, profile)?;
+        let CompactionDecision::Compact {
+            expected_delta_units,
+            break_even_turns,
+            cache_cold,
+        } = decision
+        else {
+            return None;
+        };
+        let tone = if settings.color == StatuslineColor::None {
+            SegmentTone::Plain
+        } else {
+            SegmentTone::Low
+        };
+        let style = metric_style.resolve(settings.telemetry_style.resolve(settings.style));
+        let label = if style == StatuslineStyle::Compact {
+            "! cmp".to_owned()
+        } else {
+            let save = decision.estimated_savings_usd(profile).map_or_else(
+                || {
+                    format!(
+                        "+{}",
+                        Self::compact_count(expected_delta_units.max(0.0) as u64)
+                    )
+                },
+                |usd| format!("+${usd:.2}"),
+            );
+            let tag = if cache_cold { ", cold" } else { "" };
+            format!("! compact ({save}, N*={break_even_turns:.1}{tag})")
+        };
+        Some(StyledSegment::new(label, tone))
+    }
+
+    /// Formats session telemetry segments according to each metric's toggle and style.
     #[allow(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
@@ -201,14 +286,18 @@ impl StatusLineModel {
     )]
     fn telemetry_segments(
         session: &SessionTelemetrySummary,
+        profile: &ModelTelemetryProfile,
         settings: StatuslineSettings,
+        metrics: toly_store::ResolvedTelemetryMetrics,
         coat: Rgb,
     ) -> Vec<StyledSegment> {
-        let style = settings.telemetry_style.resolve(settings.style);
+        let base_style = settings.telemetry_style.resolve(settings.style);
         let detail_tone = separator_tone(settings.color);
         let mut out = Vec::new();
 
-        if let Some(hit) = session.usage.cache_hit_percent() {
+        if metrics.hit.enabled
+            && let Some(hit) = session.usage.cache_hit_percent()
+        {
             let pct = hit.round().clamp(0.0, 100.0) as u8;
             let severity = if pct >= 60 {
                 Severity::Healthy
@@ -217,6 +306,7 @@ impl StatusLineModel {
             } else {
                 Severity::Critical
             };
+            let style = metrics.hit.style.resolve(base_style);
             let label = match style {
                 StatuslineStyle::Percent | StatuslineStyle::Compact => format!("hit {pct}%"),
                 StatuslineStyle::Ascii => {
@@ -234,75 +324,111 @@ impl StatusLineModel {
             ));
         }
 
-        if let Some(ctx) = session.latest_context {
-            let used = Self::compact_count(ctx.context_tokens);
-            let pct_opt = ctx.percent();
-            let severity = match pct_opt {
-                Some(pct) if pct >= 85 => Severity::Critical,
-                Some(pct) if pct >= 60 => Severity::Low,
-                _ => Severity::Healthy,
-            };
-            let ctx_text = match (ctx.context_window, pct_opt) {
-                (Some(win), Some(pct)) => {
-                    let win_str = Self::compact_count(win);
-                    let base = match settings.telemetry_detail {
-                        StatuslineTelemetryDetail::Compact => format!("{used} ({pct}%)"),
-                        StatuslineTelemetryDetail::Standard | StatuslineTelemetryDetail::Full => {
-                            format!("{used}/{win_str} ({pct}%)")
-                        }
-                    };
-                    match style {
-                        StatuslineStyle::Percent | StatuslineStyle::Compact => {
-                            format!("ctx {base}")
-                        }
-                        StatuslineStyle::Ascii => {
-                            let bar = render_bar(pct, '[', '#', '-', ']');
-                            format!("ctx {bar} {base}")
-                        }
-                        StatuslineStyle::Blocks => {
-                            let bar = render_bar(pct, '\0', '█', '░', '\0');
-                            format!("ctx {bar} {base}")
-                        }
-                    }
-                }
-                _ => format!("ctx {used}"),
-            };
-            out.push(StyledSegment::new(
-                ctx_text,
-                window_tone(settings.color, coat, severity),
+        if metrics.ctx.enabled
+            && let Some(ctx) = session.latest_context
+        {
+            out.push(Self::ctx_segment(
+                ctx,
+                profile,
+                settings,
+                metrics.ctx.style.resolve(base_style),
+                coat,
             ));
         }
 
-        if matches!(
-            settings.telemetry_detail,
-            StatuslineTelemetryDetail::Standard | StatuslineTelemetryDetail::Full
-        ) {
-            let tokens = format!(
-                "r {} w {} n {} o {}",
-                Self::compact_count(session.usage.cache_read),
-                Self::compact_count(session.usage.cache_write_total()),
-                Self::compact_count(session.usage.uncached_input),
-                Self::compact_count(session.usage.output),
-            );
+        if metrics.tokens.enabled {
+            let style = metrics.tokens.style.resolve(base_style);
+            let tokens = if style == StatuslineStyle::Compact {
+                format!(
+                    "{}/{}/{}/{}",
+                    Self::compact_count(session.usage.cache_read),
+                    Self::compact_count(session.usage.cache_write_total()),
+                    Self::compact_count(session.usage.uncached_input),
+                    Self::compact_count(session.usage.output),
+                )
+            } else {
+                format!(
+                    "r {} w {} n {} o {}",
+                    Self::compact_count(session.usage.cache_read),
+                    Self::compact_count(session.usage.cache_write_total()),
+                    Self::compact_count(session.usage.uncached_input),
+                    Self::compact_count(session.usage.output),
+                )
+            };
             out.push(StyledSegment::new(tokens, detail_tone));
         }
 
-        if settings.telemetry_detail == StatuslineTelemetryDetail::Full {
-            let mut meta = vec![format!("t={}", session.turns)];
+        let mut meta = Vec::new();
+        if metrics.turns.enabled {
+            meta.push(format!("t={}", session.turns));
             let compactions = session.compaction_count();
             if compactions > 0 {
                 meta.push(format!("cmp={compactions}"));
             }
-            if let Some(ttft) = session.avg_ttft_ms {
+        }
+        if metrics.ttft.enabled
+            && let Some(ttft) = session.avg_ttft_ms
+        {
+            let style = metrics.ttft.style.resolve(base_style);
+            if style == StatuslineStyle::Compact {
+                meta.push(format!("{ttft}ms"));
+            } else {
                 meta.push(format!("ttft {ttft}ms"));
             }
-            if let Some(cost) = session.reported_cost_usd {
-                meta.push(format!("${cost:.3}"));
-            }
+        }
+        if metrics.cost.enabled
+            && let Some(cost) = session.reported_cost_usd
+        {
+            meta.push(format!("${cost:.3}"));
+        }
+        if !meta.is_empty() {
             out.push(StyledSegment::new(meta.join(" · "), detail_tone));
         }
 
         out
+    }
+
+    fn ctx_segment(
+        mut ctx: toly_core::ContextOccupancy,
+        profile: &ModelTelemetryProfile,
+        settings: StatuslineSettings,
+        style: StatuslineStyle,
+        coat: Rgb,
+    ) -> StyledSegment {
+        if ctx.context_window.is_none() && profile.context_window > 0 {
+            ctx.context_window = Some(profile.context_window);
+        }
+        let used = Self::compact_count(ctx.context_tokens);
+        let pct_opt = ctx.percent();
+        let severity = match pct_opt {
+            Some(pct) if pct >= 85 => Severity::Critical,
+            Some(pct) if pct >= 60 => Severity::Low,
+            _ => Severity::Healthy,
+        };
+        let ctx_text = match (ctx.context_window, pct_opt) {
+            (Some(win), Some(pct)) => {
+                let win_str = Self::compact_count(win);
+                let base = match settings.telemetry_detail {
+                    StatuslineTelemetryDetail::Compact => format!("{used} ({pct}%)"),
+                    StatuslineTelemetryDetail::Standard | StatuslineTelemetryDetail::Full => {
+                        format!("{used}/{win_str} ({pct}%)")
+                    }
+                };
+                match style {
+                    StatuslineStyle::Percent | StatuslineStyle::Compact => format!("ctx {base}"),
+                    StatuslineStyle::Ascii => {
+                        let bar = render_bar(pct, '[', '#', '-', ']');
+                        format!("ctx {bar} {base}")
+                    }
+                    StatuslineStyle::Blocks => {
+                        let bar = render_bar(pct, '\0', '█', '░', '\0');
+                        format!("ctx {bar} {base}")
+                    }
+                }
+            }
+            _ => format!("ctx {used}"),
+        };
+        StyledSegment::new(ctx_text, window_tone(settings.color, coat, severity))
     }
 
     #[allow(clippy::cast_precision_loss)]
@@ -692,5 +818,123 @@ mod tests {
         assert!(mono.contains("ctx ███░░ 100k/200k (50%)"), "{mono}");
         assert!(mono.contains("r 80k w 10k n 10k o 2k"), "{mono}");
         assert!(mono.contains("t=1 · ttft 320ms · $0.145"), "{mono}");
+    }
+
+    #[test]
+    fn compact_warning_chip_appears_when_brt_recommends_compacting() {
+        use toly_core::{ContextOccupancy, TokenUsage};
+
+        let account: AccountId = "claude-main".parse().expect("valid account");
+        let coat = Rgb::new(63, 174, 148);
+        let now = Utc::now();
+        let mut session = SessionTelemetrySummary {
+            session_id: "ses-cold".to_owned(),
+            ..SessionTelemetrySummary::default()
+        };
+        // Cold TTL (10 min idle) on 80k context triggers BRT Compact recommendation.
+        session.record_turn(
+            Some(now - TimeDelta::minutes(10)),
+            TokenUsage {
+                uncached_input: 5_000,
+                cache_read: 75_000,
+                output: 500,
+                ..TokenUsage::default()
+            },
+            Some(ContextOccupancy {
+                context_tokens: 80_000,
+                context_window: Some(200_000),
+            }),
+        );
+
+        let model = StatusLineModel::build_with_telemetry(
+            &account,
+            coat,
+            &[],
+            Some(&session),
+            StatuslineSettings {
+                enabled: true,
+                show_compact_warning: true,
+                ..StatuslineSettings::default()
+            },
+            now,
+        );
+        let mono = model.render_ansi(ColorMode::Monochrome);
+        assert!(mono.contains("! compact (+$"), "{mono}");
+        assert!(mono.contains(", N*="), "{mono}");
+        assert!(mono.contains(", cold)"), "{mono}");
+    }
+
+    #[test]
+    fn per_metric_overrides_can_hide_or_force_individual_metrics() {
+        use toly_core::{ContextOccupancy, TokenUsage};
+        use toly_store::{StatuslineTelemetryDetail, StatuslineTelemetryMetrics};
+
+        let account: AccountId = "claude-main".parse().expect("valid account");
+        let coat = Rgb::new(63, 174, 148);
+        let now = Utc::now();
+        let mut session = SessionTelemetrySummary {
+            session_id: "ses-granular".to_owned(),
+            reported_cost_usd: Some(0.12),
+            avg_ttft_ms: Some(450),
+            ..SessionTelemetrySummary::default()
+        };
+        session.record_turn(
+            Some(now),
+            TokenUsage {
+                uncached_input: 1_000,
+                cache_read: 9_000,
+                output: 200,
+                ..TokenUsage::default()
+            },
+            Some(ContextOccupancy {
+                context_tokens: 40_000,
+                context_window: Some(200_000),
+            }),
+        );
+
+        let mut metrics = StatuslineTelemetryMetrics::default();
+        metrics.tokens.enabled = Some(false);
+        metrics.turns.enabled = Some(false);
+        let model = StatusLineModel::build_with_telemetry(
+            &account,
+            coat,
+            &[],
+            Some(&session),
+            StatuslineSettings {
+                enabled: true,
+                show_telemetry: true,
+                telemetry_detail: StatuslineTelemetryDetail::Full,
+                telemetry_metrics: metrics,
+                ..StatuslineSettings::default()
+            },
+            now,
+        );
+        let mono = model.render_ansi(ColorMode::Monochrome);
+        assert!(mono.contains("hit 90%"), "{mono}");
+        assert!(mono.contains("ctx 40k/200k"), "{mono}");
+        assert!(mono.contains("$0.12"), "{mono}");
+        assert!(mono.contains("ttft 450ms"), "{mono}");
+        assert!(!mono.contains("tok "), "{mono}");
+        assert!(!mono.contains("1t"), "{mono}");
+
+        let mut only_cost = StatuslineTelemetryMetrics::default();
+        only_cost.cost.enabled = Some(true);
+        let forced = StatusLineModel::build_with_telemetry(
+            &account,
+            coat,
+            &[],
+            Some(&session),
+            StatuslineSettings {
+                enabled: true,
+                show_telemetry: false,
+                telemetry_metrics: only_cost,
+                ..StatuslineSettings::default()
+            },
+            now,
+        );
+        let forced_mono = forced.render_ansi(ColorMode::Monochrome);
+        assert!(forced_mono.contains("$0.12"), "{forced_mono}");
+        assert!(!forced_mono.contains("hit "), "{forced_mono}");
+        assert!(!forced_mono.contains("ctx "), "{forced_mono}");
     }
 }

@@ -253,11 +253,16 @@ impl StatuslineJson {
         let telemetry = paths
             .as_ref()
             .and_then(|p| latest_session_telemetry(p, account, settings));
-        let model = StatusLineModel::build_with_telemetry(
+        let model_profile = config.autocompact.resolve_model_profile(
+            account.provider,
+            telemetry.as_ref().and_then(|s| s.model.as_deref()),
+        );
+        let model = StatusLineModel::build_with_profile(
             &account.id,
             coat,
             &windows,
             telemetry.as_ref(),
+            &model_profile,
             settings,
             Utc::now(),
         );
@@ -285,13 +290,13 @@ fn show(command: &str, input: &[u8]) -> Result<i32> {
     Ok(status.code().unwrap_or(1))
 }
 
-/// Reads the newest session's telemetry when `settings.show_telemetry` is enabled.
+/// Reads the newest session's telemetry when `show_telemetry` or `show_compact_warning` is enabled.
 pub(super) fn latest_session_telemetry(
     paths: &XdgPaths,
     account: &AccountConfig,
     settings: toly_store::StatuslineSettings,
 ) -> Option<toly_core::SessionTelemetrySummary> {
-    if !settings.show_telemetry {
+    if !settings.collects_session_telemetry() {
         return None;
     }
     let profile = AdapterRegistry
@@ -313,11 +318,16 @@ fn own_line(
     let settings = config.effective_statusline();
     let coat = account_coat_rgb(config, &account.id, account.provider);
     let telemetry = latest_session_telemetry(paths, account, settings);
-    let model = StatusLineModel::build_with_telemetry(
+    let model_profile = config.autocompact.resolve_model_profile(
+        account.provider,
+        telemetry.as_ref().and_then(|s| s.model.as_deref()),
+    );
+    let model = StatusLineModel::build_with_profile(
         &account.id,
         coat,
         windows,
         telemetry.as_ref(),
+        &model_profile,
         settings,
         Utc::now(),
     );
