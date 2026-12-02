@@ -182,6 +182,7 @@ impl Execute for Auto {
                         chain,
                         model: None,
                         policy: None,
+                        autocompact: None,
                         dry_run,
                         require_quota: true,
                         failover: false,

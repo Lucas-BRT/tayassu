@@ -139,6 +139,7 @@ tracked.
 | `--dry-run` | off | Explain the selection and do not start the agent. |
 | `--require-quota` | off | Probe first and [require measured quota](advanced.md#requiring-measured-quota). Not with a named account. |
 | `--no-failover` | failover on | Do not retry after a [rate limit](advanced.md#failover-after-a-rate-limit). Not with a named account. |
+| `--autocompact <MODE>` | from config | Override autocompact mode (`native`, `observe`, `adaptive`) for this run. |
 
 `ARGS` after `--` go to the provider CLI. Without a named account, you need a
 provider, `--chain` or a project chain.

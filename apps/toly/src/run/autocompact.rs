@@ -23,10 +23,12 @@ const ADAPTIVE_FALLBACK_WINDOW_PCT: u64 = 85;
 const ADAPTIVE_NATIVE_CAP_PCT: u64 = 92;
 
 /// Computes provider-specific adaptive autocompact CLI arguments when `mode == Adaptive`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn adaptive_autocompact_args(
     config: &AppConfig,
     project: Option<&ProjectConfig>,
     account: &AccountConfig,
+    cli_override: Option<AutocompactMode>,
     model: Option<&str>,
     adapter: &dyn ProviderAdapter,
     existing_args: &[String],
@@ -35,7 +37,7 @@ pub(crate) fn adaptive_autocompact_args(
     let resolved = resolve_autocompact_mode(
         &config.autocompact,
         project.and_then(|proj| proj.autocompact.as_ref()),
-        None,
+        cli_override,
         account.provider,
         &account.id,
     );
@@ -92,6 +94,7 @@ pub(crate) fn evaluate_before_resume(
     config: &AppConfig,
     project: Option<&ProjectConfig>,
     account: &AccountConfig,
+    cli_override: Option<AutocompactMode>,
     profile: &ProfileEnvironment,
     adapter: &dyn ProviderAdapter,
     executable: &Path,
@@ -104,7 +107,7 @@ pub(crate) fn evaluate_before_resume(
     let resolved = resolve_autocompact_mode(
         &config.autocompact,
         project.and_then(|proj| proj.autocompact.as_ref()),
-        None,
+        cli_override,
         account.provider,
         &account.id,
     );
@@ -366,5 +369,62 @@ mod tests {
         );
         assert_eq!(not_triggered.decision, "compact");
         assert!(!not_triggered.external_triggered);
+    }
+
+    #[test]
+    fn cli_override_sets_autocompact_mode_above_or_below_config() {
+        use toly_core::{AccountId, ProviderKind};
+        use toly_providers::AdapterRegistry;
+
+        let account = AccountConfig::new(
+            "claude-work".parse::<AccountId>().expect("id"),
+            ProviderKind::Claude,
+            "Work".parse().expect("label"),
+        );
+        let adapter = AdapterRegistry.adapter_for(ProviderKind::Claude);
+
+        let mut cfg = AppConfig::default();
+        cfg.autocompact.mode = AutocompactMode::Adaptive;
+        assert_ne!(
+            adaptive_autocompact_args(
+                &cfg,
+                None,
+                &account,
+                None,
+                None,
+                adapter.as_ref(),
+                &[],
+                None,
+            ),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            adaptive_autocompact_args(
+                &cfg,
+                None,
+                &account,
+                Some(AutocompactMode::Observe),
+                None,
+                adapter.as_ref(),
+                &[],
+                None,
+            ),
+            Vec::<String>::new()
+        );
+
+        cfg.autocompact.mode = AutocompactMode::Native;
+        assert_ne!(
+            adaptive_autocompact_args(
+                &cfg,
+                None,
+                &account,
+                Some(AutocompactMode::Adaptive),
+                None,
+                adapter.as_ref(),
+                &[],
+                None,
+            ),
+            Vec::<String>::new()
+        );
     }
 }
