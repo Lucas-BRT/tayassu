@@ -4,7 +4,7 @@ mod dialect;
 
 use crate::adapter::ProviderAdapter;
 use crate::adapter::spec::{AllowlistSpec, HostMigrationSpec, ProviderSpec};
-use crate::isolation::ProfileEnvironment;
+use crate::isolation::{ProfileEnvironment, TomlKeyMerge};
 use crate::provider::{LaunchRules, Provider};
 use crate::translation::ArgDialect;
 use toly_core::ProviderKind;
@@ -40,6 +40,7 @@ const CODEX_ALLOWLIST_CONFIG_KEYS: &[&str] = &[
     "history",
     "instructions",
     "marketplaces",
+    "mcp_oauth_credentials_store",
     "mcp_servers",
     "model",
     "model_instructions_file",
@@ -71,6 +72,12 @@ const CODEX_SPEC: ProviderSpec = ProviderSpec {
     extra_home_links: &[],
     mapped_links: CODEX_MAPPED_LINKS,
     json_merges: &[],
+    toml_merges: &[TomlKeyMerge {
+        source_rel: ".codex/config.toml",
+        dest_rel: "config.toml",
+        keys: CODEX_ALLOWLIST_CONFIG_KEYS,
+        create_if_missing: false,
+    }],
     seed_files: &[(".codex/config.toml", "config.toml")],
     stripped_env_vars: CODEX_STRIPPED_ENV_VARS,
     auth_paths: CODEX_AUTH_PATHS,

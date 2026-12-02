@@ -51,6 +51,19 @@ pub struct JsonKeyMerge {
     pub create_if_missing: bool,
 }
 
+/// Selective non-auth TOML key merge from a host config file into an isolated profile file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TomlKeyMerge {
+    /// Source TOML file relative to the real host `$HOME`.
+    pub source_rel: &'static str,
+    /// Destination TOML file relative to [`ProfileEnvironment::state_root`].
+    pub dest_rel: &'static str,
+    /// Top-level TOML keys safe to synchronize from host (never credential keys).
+    pub keys: &'static [&'static str],
+    /// Whether to create `dest_rel` when missing if at least one key exists in `source_rel`.
+    pub create_if_missing: bool,
+}
+
 /// How a provider isolates one account's credentials and session state on Linux.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IsolationStrategy {

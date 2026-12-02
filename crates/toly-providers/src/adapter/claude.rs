@@ -79,6 +79,7 @@ const CLAUDE_SPEC: ProviderSpec = ProviderSpec {
         },
     ],
     seed_files: &[],
+    toml_merges: &[],
     stripped_env_vars: CLAUDE_STRIPPED_ENV_VARS,
     auth_paths: CLAUDE_AUTH_PATHS,
     login_args: &["auth", "login"],

@@ -62,6 +62,7 @@ const COPILOT_SPEC: ProviderSpec = ProviderSpec {
         create_if_missing: true,
     }],
     seed_files: &[],
+    toml_merges: &[],
     stripped_env_vars: COPILOT_STRIPPED_ENV_VARS,
     auth_paths: COPILOT_AUTH_PATHS,
     login_args: &["login"],

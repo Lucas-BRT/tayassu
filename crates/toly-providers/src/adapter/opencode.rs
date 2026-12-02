@@ -124,6 +124,7 @@ const OPENCODE_SPEC: ProviderSpec = ProviderSpec {
         create_if_missing: true,
     }],
     seed_files: &[],
+    toml_merges: &[],
     stripped_env_vars: OPENCODE_STRIPPED_ENV_VARS,
     auth_paths: OPENCODE_AUTH_PATHS,
     login_args: &["auth", "login"],

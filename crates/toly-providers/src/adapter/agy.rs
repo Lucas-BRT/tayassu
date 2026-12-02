@@ -106,6 +106,7 @@ const AGY_SPEC: ProviderSpec = ProviderSpec {
         },
     ],
     seed_files: &[],
+    toml_merges: &[],
     stripped_env_vars: AGY_STRIPPED_ENV_VARS,
     auth_paths: AGY_AUTH_PATHS,
     login_args: &[],
