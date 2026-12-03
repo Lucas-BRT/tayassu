@@ -10,6 +10,7 @@ pub mod quota;
 mod relative_link;
 pub mod router;
 pub mod session;
+pub mod task;
 pub mod telemetry;
 pub mod usage;
 
@@ -33,6 +34,12 @@ pub use quota::{
 pub use relative_link::RelativeLink;
 pub use router::{AccountRouter, FallbackTarget, SelectionPolicy, Unavailability};
 pub use session::{MAX_SESSION_ID_LEN, ResumeMode, SessionId};
+pub use task::{
+    ApprovalGrant, ApprovalRequest, CheckOutcome, CheckRun, FileChange, Handoff,
+    MAX_HANDOFF_ITEM_LEN, MAX_HANDOFF_LIST_ITEMS, MAX_STAGE_TEXT_LEN, MAX_TASK_ID_LEN,
+    NO_PROGRESS_REPEAT_LIMIT, PauseReason, STAGE_RESULT_SCHEMA_VERSION, StageResult, StageStatus,
+    TaskId, TaskRecord, TaskState, TaskTransitionError, VerifiedFact, WorktreeSnapshot,
+};
 pub use telemetry::{
     AccountTelemetrySummary, AutocompactMode, BrtConfig, BrtCurvePoint, BrtInput,
     BrtPreviewSummary, BrtSimulation, BrtSimulationTurn, CompactionDecision, ContextOccupancy,

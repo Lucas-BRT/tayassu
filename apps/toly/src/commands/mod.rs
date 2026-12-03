@@ -16,6 +16,7 @@ mod resume;
 mod rm;
 mod run;
 mod setup;
+mod task;
 mod telemetry;
 pub(crate) mod uninstall;
 pub(crate) mod update;
@@ -57,6 +58,8 @@ pub enum Command {
     /// Route to the best account and run its CLI.
     #[command(visible_aliases = ["r", "x"])]
     Run(run::Run),
+    /// Manage staged agent tasks (`start`, `status`, `cancel`, `resume`, `rm`).
+    Task(task::Task),
     /// List or resume saved and active sessions across all providers.
     Resume(resume::Resume),
     /// Show which account would be used right now.
@@ -127,6 +130,7 @@ impl Execute for Command {
             Self::Import(c) => c.execute(app, out),
             Self::Use(c) => c.execute(app, out),
             Self::Run(c) => c.execute(app, out),
+            Self::Task(c) => c.execute(app, out),
             Self::Resume(c) => c.execute(app, out),
             Self::Where(c) => c.execute(app, out),
             Self::Probe(c) => c.execute(app, out),

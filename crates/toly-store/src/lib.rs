@@ -8,6 +8,7 @@ pub mod paths;
 pub mod project;
 mod refresh_interval;
 pub mod state;
+pub mod task;
 pub mod telemetry;
 
 pub use atomic::{FileLock, Persistable, StorageFormat, create_private_dir_all, write_atomic};
@@ -28,6 +29,10 @@ pub use paths::{
 pub use project::{PROJECT_CONFIG_FILE_NAME, ProjectConfig};
 pub use refresh_interval::{InvalidRefreshInterval, RefreshInterval};
 pub use state::{RuntimeState, STATE_SCHEMA_VERSION};
+pub use task::{
+    TASK_SPEC_VERSION, TaskCheckSpec, TaskEvent, TaskLimitsSpec, TaskPermissionProfile,
+    TaskPermissionsSpec, TaskRoutingSpec, TaskSpec, TaskStore, WorktreeLock,
+};
 pub use telemetry::{
     CompactionEventRecord, ModelCalibrationSummary, ObservedModelStats, RecordedSessionTelemetry,
     TELEMETRY_SCHEMA_VERSION, TelemetryAggregateReport, TelemetryGroupBy, TelemetryGroupStats,

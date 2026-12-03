@@ -56,6 +56,15 @@ pub enum CoreError {
         reason: String,
     },
 
+    /// Task identifier failed validation.
+    #[error("invalid task id '{value}': {reason}")]
+    InvalidTaskId {
+        /// Raw rejected input.
+        value: String,
+        /// Validation failure reason.
+        reason: &'static str,
+    },
+
     /// Session identifier failed validation.
     #[error("invalid session id '{value}': {reason}")]
     InvalidSessionId {
