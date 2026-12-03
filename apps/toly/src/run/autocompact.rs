@@ -75,7 +75,7 @@ impl LiveCompactionWatcher {
         let telemetry_path = telemetry_path.map(Path::to_path_buf);
 
         let handle = thread::spawn(move || {
-            let mut last_triggered_turns: u64 = 0;
+            let mut last_attempted_turns: u64 = 0;
             loop {
                 match stop_rx.recv_timeout(LIVE_WATCH_INTERVAL) {
                     Ok(()) | Err(RecvTimeoutError::Disconnected) => break,
@@ -87,7 +87,7 @@ impl LiveCompactionWatcher {
                             &executable,
                             started_at,
                             telemetry_path.as_deref(),
-                            &mut last_triggered_turns,
+                            &mut last_attempted_turns,
                         );
                     }
                 }
@@ -117,13 +117,13 @@ fn poll_live_compaction(
     executable: &Path,
     started_at: DateTime<Utc>,
     telemetry_path: Option<&Path>,
-    last_triggered_turns: &mut u64,
+    last_attempted_turns: &mut u64,
 ) {
     let summary = collect_account_telemetry(account, profile, 1);
     let Some(session) = summary.recent_sessions.first() else {
         return;
     };
-    if session.turns <= *last_triggered_turns
+    if session.turns <= *last_attempted_turns
         || session.last_activity.is_none_or(|ts| ts < started_at)
     {
         return;
@@ -154,26 +154,32 @@ fn poll_live_compaction(
         session_id: &session_id,
         caller: &Console,
     };
-    if let Ok(CompactionOutcome::Triggered) = control.trigger_live_compaction(&req) {
-        *last_triggered_turns = session.turns;
-        info!(
-            account = %account.id,
-            session = %session.session_id,
-            turns = session.turns,
-            "live socket compaction triggered during session"
-        );
-        if let Some(path) = telemetry_path {
-            record_autocompact_event(
-                path,
-                now,
-                account,
-                session,
-                AutocompactMode::Adaptive,
-                decision,
-                &profile_cfg,
-                true,
-            );
+    *last_attempted_turns = session.turns;
+    let triggered = match control.trigger_live_compaction(&req) {
+        Ok(CompactionOutcome::Triggered) => {
+            info!(account = %account.id, session = %session.session_id, "live compaction confirmed");
+            true
         }
+        Ok(CompactionOutcome::NotSupported { reason }) => {
+            tracing::debug!(account = %account.id, session = %session.session_id, reason, "live compaction declined");
+            false
+        }
+        Err(error) => {
+            tracing::debug!(account = %account.id, session = %session.session_id, %error, "live compaction could not be confirmed");
+            false
+        }
+    };
+    if let Some(path) = telemetry_path {
+        record_autocompact_event(
+            path,
+            now,
+            account,
+            session,
+            AutocompactMode::Adaptive,
+            decision,
+            &profile_cfg,
+            triggered,
+        );
     }
 }
 

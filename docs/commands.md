@@ -142,6 +142,10 @@ tracked.
 | `--no-failover` | failover on | Do not retry after a [rate limit](advanced.md#failover-after-a-rate-limit). Not with a named account. |
 | `--autocompact <MODE>` | from config | Override autocompact mode (`native`, `observe`, `adaptive`) for this run. |
 
+In `adaptive` mode, Toly requests live Codex compaction over the local app-server
+control socket when BRT recommends it. Telemetry counts a successful trigger
+only after Codex confirms compaction for the requested thread.
+
 `ARGS` after `--` go to the provider CLI. Without a named account, you need a
 provider, `--chain` or a project chain.
 

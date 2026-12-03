@@ -367,7 +367,7 @@ if [ \"$1\" = \"app-server\" ]; then\n\
     case \"$line\" in\n\
       *'\"method\":\"initialize\"'*) printf '{\"id\":1,\"result\":{}}\\n' ;;\n\
       *'\"method\":\"thread/resume\"'*) printf '{\"id\":2,\"result\":{}}\\n' ;;\n\
-      *'\"method\":\"thread/compact/start\"'*) printf '{\"id\":3,\"result\":{}}\\n{\"method\":\"contextCompacted\"}\\n'; exit 0 ;;\n\
+      *'\"method\":\"thread/compact/start\"'*) printf '{\"id\":3,\"result\":{}}\\n{\"method\":\"thread/compacted\",\"params\":{\"threadId\":\"ses-codex-1\",\"turnId\":\"turn-1\"}}\\n'; exit 0 ;;\n\
     esac\n\
   done\n\
   exit 0\n\
