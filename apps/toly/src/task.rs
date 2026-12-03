@@ -176,12 +176,20 @@ pub fn build_stage_prompt(
     let check_note = prior_check_log.map_or_else(String::new, |log| {
         format!("\nPrior check log:\n{}", log.inline_text)
     });
+    let partial_note = if record.partial_changes_pending {
+        format!(
+            "\nWARNING: A prior attempt stopped after making partial worktree changes. \
+             Inspect them before acting and continue without redoing completed work:\n{status_summary}"
+        )
+    } else {
+        String::new()
+    };
 
     let stage_context = format!(
         "Stage: {}/{} (attempt {}/{})\n\
          Worktree HEAD: {} (diff {})\n\
          Worktree status:\n{}\n\
-         --- BEGIN PRIOR HANDOFF DATA ---\n{}\n--- END PRIOR HANDOFF DATA ---{}",
+         --- BEGIN PRIOR HANDOFF DATA ---\n{}\n--- END PRIOR HANDOFF DATA ---{}{}",
         record.stage,
         record.max_stages,
         record.attempt,
@@ -190,7 +198,8 @@ pub fn build_stage_prompt(
         snapshot.diff_digest,
         status_summary,
         handoff_json,
-        check_note
+        check_note,
+        partial_note
     );
 
     let user_task = record.last_next_action.clone().unwrap_or_else(|| {
@@ -269,13 +278,7 @@ pub fn execute_single_stage(
         bail!("task '{}' is {}, expected ready", record.id, record.state);
     }
 
-    let account = spec
-        .routing
-        .accounts
-        .iter()
-        .find_map(|acc_id| app.config.find_account(acc_id).cloned())
-        .filter(|acc| acc.enabled)
-        .context("no enabled account from task routing allowlist is configured")?;
+    let account = select_headless_account(app, &spec)?;
 
     let adapter = AdapterRegistry.adapter_for(account.provider);
     let headless = adapter.headless_adapter().with_context(|| {
@@ -312,6 +315,12 @@ pub fn execute_single_stage(
     let zones = build_stage_prompt(&spec, &record, &before, None);
     let prompt = zones.render();
     store.save_stage_artifact(id, stage_num, "prompt.txt", prompt.as_bytes())?;
+    let schema_path = store.save_stage_artifact(
+        id,
+        stage_num,
+        "schema.json",
+        stage_result_json_schema().as_bytes(),
+    )?;
 
     let permission_profile = match spec.permissions.profile {
         TaskPermissionProfile::ReadOnly => HeadlessPermissionProfile::ReadOnly,
@@ -319,7 +328,9 @@ pub fn execute_single_stage(
     };
     let cmd = headless.headless_command(&HeadlessStageSpec {
         prompt,
+        worktree: worktree.to_path_buf(),
         schema_json: stage_result_json_schema().to_owned(),
+        schema_path,
         permission_profile,
         network: spec.permissions.network,
         max_cost_usd: spec.limits.max_cost_usd,
@@ -341,25 +352,6 @@ pub fn execute_single_stage(
     )?;
 
     let after = capture_worktree_snapshot(worktree)?;
-    store.save_stage_artifact(
-        id,
-        stage_num,
-        "stdout.txt",
-        attempt.run.captured_stdout.as_bytes(),
-    )?;
-    store.save_stage_artifact(
-        id,
-        stage_num,
-        "stderr.txt",
-        attempt.run.captured_stderr.as_bytes(),
-    )?;
-    store.save_stage_artifact(
-        id,
-        stage_num,
-        "snapshot_after.json",
-        &serde_json::to_vec_pretty(&after)?,
-    )?;
-
     finalize_stage_attempt(
         store,
         &spec,
@@ -386,6 +378,24 @@ fn finalize_stage_attempt(
 ) -> Result<()> {
     let id = &record.id.clone();
     let stage_num = record.stage;
+    store.save_stage_artifact(
+        id,
+        stage_num,
+        "stdout.txt",
+        attempt.run.captured_stdout.as_bytes(),
+    )?;
+    store.save_stage_artifact(
+        id,
+        stage_num,
+        "stderr.txt",
+        attempt.run.captured_stderr.as_bytes(),
+    )?;
+    store.save_stage_artifact(
+        id,
+        stage_num,
+        "snapshot_after.json",
+        &serde_json::to_vec_pretty(&after)?,
+    )?;
     let finished_at = Utc::now();
     if attempt.cooldown.is_some() || !attempt.run.status.success() {
         record.enter_recovery(after, finished_at)?;
@@ -467,6 +477,27 @@ fn finalize_stage_attempt(
             Ok(())
         }
     }
+}
+
+fn select_headless_account(app: &App, spec: &TaskSpec) -> Result<toly_core::AccountConfig> {
+    let selection_now = Utc::now();
+    let default_bucket = ModelBucket::default_bucket();
+    spec.routing
+        .accounts
+        .iter()
+        .filter_map(|acc_id| app.config.find_account(acc_id).cloned())
+        .find(|acc| {
+            acc.enabled
+                && AdapterRegistry
+                    .adapter_for(acc.provider)
+                    .headless_adapter()
+                    .is_some()
+                && app
+                    .state
+                    .status_for(&acc.id)
+                    .is_none_or(|st| st.active_cooldown(&default_bucket, selection_now).is_none())
+        })
+        .context("no available enabled headless account from task routing allowlist")
 }
 
 fn spec_project_stub() -> &'static toly_store::ProjectConfig {

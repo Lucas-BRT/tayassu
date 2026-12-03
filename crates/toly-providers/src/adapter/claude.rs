@@ -289,7 +289,9 @@ mod tests {
         let cmd = ClaudeAdapter
             .headless_command(&HeadlessStageSpec {
                 prompt: "do work".to_owned(),
+                worktree: std::path::PathBuf::from("."),
                 schema_json: "{}".to_owned(),
+                schema_path: std::path::PathBuf::from("schema.json"),
                 permission_profile: HeadlessPermissionProfile::ReadOnly,
                 network: false,
                 max_cost_usd: Some(2.5),

@@ -364,6 +364,8 @@ pub struct TaskRecord {
     pub last_check_digest: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_snapshot: Option<WorktreeSnapshot>,
+    #[serde(default)]
+    pub partial_changes_pending: bool,
     pub updated_at: DateTime<Utc>,
 }
 
@@ -391,6 +393,7 @@ impl TaskRecord {
             same_action_streak: 0,
             last_check_digest: None,
             last_snapshot: None,
+            partial_changes_pending: false,
             updated_at: now,
         }
     }
@@ -448,6 +451,7 @@ impl TaskRecord {
             .is_some_and(|before| after_snapshot.changed_since(before));
         self.last_snapshot = Some(after_snapshot);
         self.last_handoff = Some(result.handoff);
+        self.partial_changes_pending = false;
         self.updated_at = now;
 
         if self.last_next_action.as_deref() == Some(result.next_action.as_str())
@@ -548,6 +552,11 @@ impl TaskRecord {
                 event: "enter_recovery",
             });
         }
+        let changed = self
+            .last_snapshot
+            .as_ref()
+            .is_some_and(|before| after_snapshot.changed_since(before));
+        self.partial_changes_pending |= changed;
         self.last_snapshot = Some(after_snapshot);
         self.state = TaskState::Recovering;
         self.updated_at = now;

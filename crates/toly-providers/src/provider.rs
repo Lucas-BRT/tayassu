@@ -56,7 +56,9 @@ pub enum HeadlessPermissionProfile {
 #[derive(Debug, Clone)]
 pub struct HeadlessStageSpec {
     pub prompt: String,
+    pub worktree: PathBuf,
     pub schema_json: String,
+    pub schema_path: PathBuf,
     pub permission_profile: HeadlessPermissionProfile,
     pub network: bool,
     pub max_cost_usd: Option<f64>,

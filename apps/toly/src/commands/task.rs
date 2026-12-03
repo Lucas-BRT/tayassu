@@ -553,4 +553,125 @@ command = ["sh", "-c", "true"]
         assert!(stage_dir.join("stdout.txt").exists());
         assert!(stage_dir.join("result.json").exists());
     }
+
+    #[cfg(unix)]
+    fn write_executable_script(path: &Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::write(path, body).expect("write script");
+        let mut perms = fs::metadata(path).expect("meta").permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(path, perms).expect("chmod");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn claude_to_codex_handoff_recovers_after_partial_edit_rate_limit() {
+        let dir = TempDir::new().expect("tempdir");
+        let worktree = dir.path().join("repo");
+        fs::create_dir_all(&worktree).expect("mkdir");
+        init_git_repo(&worktree);
+
+        // Stage 1 fake Claude: writes a partial edit, then hits HTTP 429 rate limit.
+        let fake_claude = dir.path().join("fake-claude.sh");
+        write_executable_script(
+            &fake_claude,
+            &format!(
+                "#!/bin/sh\nprintf 'partial work\\n' > '{}/partial.txt'\nprintf 'Error: HTTP 429 rate limit exceeded\\n' >&2\nexit 1\n",
+                worktree.display()
+            ),
+        );
+
+        // Stage 1 retry fake Codex: emits JSONL agent_message completing the task.
+        let fake_codex = dir.path().join("fake-codex.sh");
+        write_executable_script(
+            &fake_codex,
+            "#!/bin/sh\nprintf '%s\\n' '{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"{\\\"schema_version\\\":1,\\\"status\\\":\\\"done\\\",\\\"summary\\\":\\\"continued from partial\\\",\\\"next_action\\\":\\\"done\\\",\\\"approval_request\\\":null,\\\"handoff\\\":{}}\"}}'\n",
+        );
+
+        let mut app = test_app(dir.path());
+        app.config.accounts[0].binary_override = Some(fake_claude.display().to_string());
+        let mut codex_acc = AccountConfig::new(
+            "codex-work".parse().expect("id"),
+            ProviderKind::Codex,
+            "Codex Work".parse().expect("label"),
+        );
+        codex_acc.binary_override = Some(fake_codex.display().to_string());
+        app.config.accounts.push(codex_acc);
+        app.config
+            .save_atomic(&app.paths.config_file)
+            .expect("save config");
+        app.state
+            .save_atomic(&app.paths.state_file)
+            .expect("save state");
+
+        let task_file = dir.path().join("task.toml");
+        fs::write(
+            &task_file,
+            format!(
+                r#"
+version = 1
+objective = "Finish edit across providers"
+done_when = "Check passes"
+worktree = "{}"
+
+[routing]
+accounts = ["claude-work", "codex-work"]
+
+[permissions]
+profile = "workspace-write"
+network = false
+
+[[checks]]
+name = "ok-check"
+command = ["sh", "-c", "true"]
+"#,
+                worktree.display()
+            ),
+        )
+        .expect("write task");
+
+        let id: TaskId = "handoff-task".parse().expect("id");
+        run_task(
+            &mut app,
+            TaskAction::Start(Start {
+                file: task_file,
+                id: Some(id.clone()),
+                dry_run: false,
+            }),
+        );
+
+        // Attempt 1 on claude-work hits 429 after creating partial.txt -> Ready + partial_changes_pending.
+        let first = run_task(
+            &mut app,
+            TaskAction::Step(Step {
+                id: id.clone(),
+                worktree: Some(worktree.clone()),
+            }),
+        );
+        assert!(first.contains("handoff-task: ready"));
+        let store = task_store(&app);
+        let mid_state = store.load_state(&id).expect("mid state");
+        assert!(mid_state.partial_changes_pending);
+
+        // Attempt 2 automatically switches to codex-work and sees partial.txt warning in prompt.txt.
+        let second = run_task(
+            &mut app,
+            TaskAction::Step(Step {
+                id: id.clone(),
+                worktree: Some(worktree),
+            }),
+        );
+        assert!(second.contains("handoff-task: completed"));
+
+        let prompt =
+            fs::read_to_string(store.task_dir(&id).join("stages/1/prompt.txt")).expect("prompt");
+        assert!(prompt.contains("partial worktree changes"));
+        assert!(prompt.contains("partial.txt"));
+        assert!(
+            !store
+                .load_state(&id)
+                .expect("final")
+                .partial_changes_pending
+        );
+    }
 }
