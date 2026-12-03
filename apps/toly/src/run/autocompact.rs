@@ -1,13 +1,18 @@
 //! Observe and adaptive BRT compaction evaluation before resuming a session.
 
 use crate::run::session::Console;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use std::path::Path;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
 use toly_core::{
     AccountConfig, AutocompactMode, CompactionDecision, ModelTelemetryProfile, ResumeMode,
     SessionId, SessionTelemetrySummary, model_profile_key,
 };
-use toly_providers::{CompactionOutcome, CompactionRequest, ProfileEnvironment, ProviderAdapter};
+use toly_providers::{
+    AdapterRegistry, CompactionOutcome, CompactionRequest, ProfileEnvironment, ProviderAdapter,
+};
 use toly_store::{
     AppConfig, CompactionEventRecord, ObservedModelStats, ProjectConfig, TelemetryStore,
     resolve_autocompact_mode,
@@ -21,12 +26,176 @@ const RESUME_TELEMETRY_SCAN_LIMIT: usize = 5;
 const ADAPTIVE_FALLBACK_WINDOW_PCT: u64 = 85;
 /// Upper safety cap (`92%`) matching the native ceiling.
 const ADAPTIVE_NATIVE_CAP_PCT: u64 = 92;
+/// Poll interval for the live adaptive compaction watcher during interactive runs.
+const LIVE_WATCH_INTERVAL: Duration = Duration::from_secs(15);
+
+/// Background watcher that checks active session telemetry while an agent runs and
+/// triggers non-disruptive control-socket compaction when `Adaptive` BRT recommends it.
+pub(crate) struct LiveCompactionWatcher {
+    stop_tx: mpsc::Sender<()>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl LiveCompactionWatcher {
+    /// Starts the watcher when effective mode is `Adaptive` and the provider supports live sockets.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn start(
+        config: &AppConfig,
+        project: Option<&ProjectConfig>,
+        account: &AccountConfig,
+        cli_override: Option<AutocompactMode>,
+        profile: &ProfileEnvironment,
+        executable: &Path,
+        started_at: DateTime<Utc>,
+        telemetry_path: Option<&Path>,
+    ) -> Option<Self> {
+        let resolved = resolve_autocompact_mode(
+            &config.autocompact,
+            project.and_then(|proj| proj.autocompact.as_ref()),
+            cli_override,
+            account.provider,
+            &account.id,
+        );
+        if resolved.effective != AutocompactMode::Adaptive {
+            return None;
+        }
+        let supports_live = AdapterRegistry
+            .adapter_for(account.provider)
+            .compaction_control()
+            .is_some_and(toly_providers::CompactionControl::supports_live_socket_compaction);
+        if !supports_live {
+            return None;
+        }
+
+        let (stop_tx, stop_rx) = mpsc::channel();
+        let autocompact = config.autocompact.clone();
+        let account = account.clone();
+        let profile = profile.clone();
+        let executable = executable.to_path_buf();
+        let telemetry_path = telemetry_path.map(Path::to_path_buf);
+
+        let handle = thread::spawn(move || {
+            let mut last_triggered_turns: u64 = 0;
+            loop {
+                match stop_rx.recv_timeout(LIVE_WATCH_INTERVAL) {
+                    Ok(()) | Err(RecvTimeoutError::Disconnected) => break,
+                    Err(RecvTimeoutError::Timeout) => {
+                        poll_live_compaction(
+                            &autocompact,
+                            &account,
+                            &profile,
+                            &executable,
+                            started_at,
+                            telemetry_path.as_deref(),
+                            &mut last_triggered_turns,
+                        );
+                    }
+                }
+            }
+        });
+
+        Some(Self {
+            stop_tx,
+            handle: Some(handle),
+        })
+    }
+}
+
+impl Drop for LiveCompactionWatcher {
+    fn drop(&mut self) {
+        let _ = self.stop_tx.send(());
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn poll_live_compaction(
+    autocompact: &toly_store::AutocompactSettings,
+    account: &AccountConfig,
+    profile: &ProfileEnvironment,
+    executable: &Path,
+    started_at: DateTime<Utc>,
+    telemetry_path: Option<&Path>,
+    last_triggered_turns: &mut u64,
+) {
+    let summary = collect_account_telemetry(account, profile, 1);
+    let Some(session) = summary.recent_sessions.first() else {
+        return;
+    };
+    if session.turns <= *last_triggered_turns
+        || session.last_activity.is_none_or(|ts| ts < started_at)
+    {
+        return;
+    }
+    let observed = observed_stats_for(telemetry_path, account.provider, session.model.as_deref());
+    let (profile_cfg, _) = autocompact.resolve_model_profile_with_observed(
+        account.provider,
+        session.model.as_deref(),
+        observed.as_ref(),
+    );
+    let now = Utc::now();
+    let Some(decision) = session.evaluate_brt_with_profile(now, &profile_cfg) else {
+        return;
+    };
+    let CompactionDecision::Compact { .. } = decision else {
+        return;
+    };
+    let Some(session_id) = extract_thread_session_id(&session.session_id) else {
+        return;
+    };
+    let adapter = AdapterRegistry.adapter_for(account.provider);
+    let Some(control) = adapter.compaction_control() else {
+        return;
+    };
+    let req = CompactionRequest {
+        executable,
+        profile,
+        session_id: &session_id,
+        caller: &Console,
+    };
+    if let Ok(CompactionOutcome::Triggered) = control.trigger_live_compaction(&req) {
+        *last_triggered_turns = session.turns;
+        info!(
+            account = %account.id,
+            session = %session.session_id,
+            turns = session.turns,
+            "live socket compaction triggered during session"
+        );
+        if let Some(path) = telemetry_path {
+            record_autocompact_event(
+                path,
+                now,
+                account,
+                session,
+                AutocompactMode::Adaptive,
+                decision,
+                &profile_cfg,
+                true,
+            );
+        }
+    }
+}
+
+fn extract_thread_session_id(raw: &str) -> Option<SessionId> {
+    if raw.starts_with("rollout-") && raw.len() > 36 {
+        let tail = &raw[raw.len() - 36..];
+        if tail.bytes().filter(|&b| b == b'-').count() == 4
+            && let Ok(id) = SessionId::parse(tail)
+        {
+            return Some(id);
+        }
+    }
+    SessionId::parse(raw).ok()
+}
 
 /// Computes provider-specific adaptive autocompact CLI arguments when `mode == Adaptive`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn adaptive_autocompact_args(
     config: &AppConfig,
     project: Option<&ProjectConfig>,
     account: &AccountConfig,
+    cli_override: Option<AutocompactMode>,
     model: Option<&str>,
     adapter: &dyn ProviderAdapter,
     existing_args: &[String],
@@ -35,7 +204,7 @@ pub(crate) fn adaptive_autocompact_args(
     let resolved = resolve_autocompact_mode(
         &config.autocompact,
         project.and_then(|proj| proj.autocompact.as_ref()),
-        None,
+        cli_override,
         account.provider,
         &account.id,
     );
@@ -92,6 +261,7 @@ pub(crate) fn evaluate_before_resume(
     config: &AppConfig,
     project: Option<&ProjectConfig>,
     account: &AccountConfig,
+    cli_override: Option<AutocompactMode>,
     profile: &ProfileEnvironment,
     adapter: &dyn ProviderAdapter,
     executable: &Path,
@@ -104,7 +274,7 @@ pub(crate) fn evaluate_before_resume(
     let resolved = resolve_autocompact_mode(
         &config.autocompact,
         project.and_then(|proj| proj.autocompact.as_ref()),
-        None,
+        cli_override,
         account.provider,
         &account.id,
     );
@@ -366,5 +536,133 @@ mod tests {
         );
         assert_eq!(not_triggered.decision, "compact");
         assert!(!not_triggered.external_triggered);
+    }
+
+    #[test]
+    fn cli_override_sets_autocompact_mode_above_or_below_config() {
+        use toly_core::{AccountId, ProviderKind};
+        use toly_providers::AdapterRegistry;
+
+        let account = AccountConfig::new(
+            "claude-work".parse::<AccountId>().expect("id"),
+            ProviderKind::Claude,
+            "Work".parse().expect("label"),
+        );
+        let adapter = AdapterRegistry.adapter_for(ProviderKind::Claude);
+
+        let mut cfg = AppConfig::default();
+        cfg.autocompact.mode = AutocompactMode::Adaptive;
+        assert_ne!(
+            adaptive_autocompact_args(
+                &cfg,
+                None,
+                &account,
+                None,
+                None,
+                adapter.as_ref(),
+                &[],
+                None,
+            ),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            adaptive_autocompact_args(
+                &cfg,
+                None,
+                &account,
+                Some(AutocompactMode::Observe),
+                None,
+                adapter.as_ref(),
+                &[],
+                None,
+            ),
+            Vec::<String>::new()
+        );
+
+        cfg.autocompact.mode = AutocompactMode::Native;
+        assert_ne!(
+            adaptive_autocompact_args(
+                &cfg,
+                None,
+                &account,
+                Some(AutocompactMode::Adaptive),
+                None,
+                adapter.as_ref(),
+                &[],
+                None,
+            ),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn live_watcher_starts_only_for_adaptive_live_socket_providers_and_extracts_rollout_id() {
+        use toly_core::{AccountId, ProviderKind};
+        use toly_providers::{IsolationStrategy, ProfileEnvironment};
+
+        let claude = AccountConfig::new(
+            "claude-work".parse::<AccountId>().expect("id"),
+            ProviderKind::Claude,
+            "Work".parse().expect("label"),
+        );
+        let codex = AccountConfig::new(
+            "codex-work".parse::<AccountId>().expect("id"),
+            ProviderKind::Codex,
+            "Codex".parse().expect("label"),
+        );
+        let profile = ProfileEnvironment::new(
+            std::path::PathBuf::from("/tmp/toly-watch-test"),
+            IsolationStrategy::NativeEnvVar {
+                var_name: "CODEX_HOME",
+            },
+        );
+
+        let mut cfg = AppConfig::default();
+        cfg.autocompact.mode = AutocompactMode::Adaptive;
+        assert!(
+            LiveCompactionWatcher::start(
+                &cfg,
+                None,
+                &claude,
+                None,
+                &profile,
+                Path::new("claude"),
+                Utc::now(),
+                None,
+            )
+            .is_none()
+        );
+        assert!(
+            LiveCompactionWatcher::start(
+                &cfg,
+                None,
+                &codex,
+                Some(AutocompactMode::Observe),
+                &profile,
+                Path::new("codex"),
+                Utc::now(),
+                None,
+            )
+            .is_none()
+        );
+
+        let watcher = LiveCompactionWatcher::start(
+            &cfg,
+            None,
+            &codex,
+            None,
+            &profile,
+            Path::new("codex"),
+            Utc::now(),
+            None,
+        )
+        .expect("codex adaptive watcher");
+        drop(watcher);
+
+        let extracted = extract_thread_session_id(
+            "rollout-2026-12-01T19-00-01-01a23442-f554-7b30-a605-bd5f8417fe6d",
+        )
+        .expect("uuid suffix");
+        assert_eq!(extracted.as_str(), "01a23442-f554-7b30-a605-bd5f8417fe6d");
     }
 }

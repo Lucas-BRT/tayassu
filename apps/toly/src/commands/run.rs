@@ -10,7 +10,8 @@ use clap::Args;
 use clap_complete::ArgValueCandidates;
 use std::io::{IsTerminal, Write};
 use toly_core::{
-    AccountId, ChainName, ModelBucket, ProviderKind, ResumeMode, SelectionPolicy, SessionId,
+    AccountId, AutocompactMode, ChainName, ModelBucket, ProviderKind, ResumeMode, SelectionPolicy,
+    SessionId,
 };
 
 /// How to pick the account: explicit id, fallback chain, or provider routing.
@@ -91,6 +92,9 @@ pub struct Run {
     /// Resume a specific session id, or open the interactive session picker when omitted.
     #[arg(short = 'r', long = "resume", num_args = 0..=1, value_name = "SESSION_ID")]
     resume: Option<Option<SessionId>>,
+    /// Override autocompact mode for this run (`native`, `observe`, `adaptive`).
+    #[arg(long)]
+    autocompact: Option<AutocompactMode>,
     /// Extra arguments passed verbatim to the underlying agent CLI (after `--`).
     #[arg(last = true, allow_hyphen_values = true)]
     args: Vec<String>,
@@ -130,6 +134,7 @@ impl Run {
             chain,
             model,
             policy,
+            autocompact: self.autocompact,
             dry_run: self.dry,
             require_quota: self.require_quota,
             resume,
@@ -183,6 +188,7 @@ impl Execute for Where {
                 chain,
                 model,
                 policy,
+                autocompact: None,
                 dry_run: true,
                 require_quota: false,
                 failover: false,
