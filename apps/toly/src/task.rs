@@ -8,6 +8,7 @@ use chrono::Utc;
 use std::io::Write;
 use std::path::Path;
 use std::process::Command;
+use std::time::{Duration, Instant};
 use toly_core::{
     CheckOutcome, DEFAULT_MAX_INLINE_LOG_LINES, ModelBucket, PromptZones, ProviderKind, TaskId,
     TaskRecord, TaskState, WorktreeSnapshot,
@@ -263,6 +264,47 @@ pub fn run_checks(
     }
 }
 
+/// Runs stages continuously while the task remains `Ready`, honoring `total_timeout_secs`
+/// and stopping on completion, pause, approval request, or failure.
+pub fn run_task_loop(
+    app: &mut App,
+    store: &TaskStore,
+    id: &TaskId,
+    worktree: &Path,
+    out: &mut dyn Write,
+) -> Result<TaskRecord> {
+    let _lock = store.acquire_worktree_lock(worktree)?;
+    let spec = store.load_spec(id)?;
+    let mut record = store.load_state(id)?;
+    let deadline = Instant::now() + Duration::from_secs(spec.limits.total_timeout_secs);
+
+    while record.state == TaskState::Ready {
+        if Instant::now() >= deadline {
+            let now = Utc::now();
+            record.state = TaskState::Paused;
+            record.pause_reason = Some(toly_core::PauseReason::LimitsExhausted);
+            record.updated_at = now;
+            store.save_state(&record)?;
+            store.append_event(
+                id,
+                &TaskEvent {
+                    timestamp: now,
+                    state: record.state,
+                    stage: record.stage,
+                    attempt: record.attempt,
+                    event: "total_timeout".to_owned(),
+                    detail: None,
+                },
+            )?;
+            writeln!(out, "{}: paused (total timeout)", record.id)?;
+            break;
+        }
+        execute_single_stage_locked(app, store, &spec, &mut record, worktree, out)?;
+    }
+
+    Ok(record)
+}
+
 /// Executes one headless stage for `id`, runs checks if `done`, and persists updated state.
 pub fn execute_single_stage(
     app: &mut App,
@@ -274,11 +316,24 @@ pub fn execute_single_stage(
     let _lock = store.acquire_worktree_lock(worktree)?;
     let spec = store.load_spec(id)?;
     let mut record = store.load_state(id)?;
+    execute_single_stage_locked(app, store, &spec, &mut record, worktree, out)?;
+    Ok(record)
+}
+
+fn execute_single_stage_locked(
+    app: &mut App,
+    store: &TaskStore,
+    spec: &TaskSpec,
+    record: &mut TaskRecord,
+    worktree: &Path,
+    out: &mut dyn Write,
+) -> Result<()> {
+    let id = &record.id.clone();
     if record.state != TaskState::Ready {
         bail!("task '{}' is {}, expected ready", record.id, record.state);
     }
 
-    let account = select_headless_account(app, &spec)?;
+    let account = select_headless_account(app, spec)?;
 
     let adapter = AdapterRegistry.adapter_for(account.provider);
     let headless = adapter.headless_adapter().with_context(|| {
@@ -291,7 +346,7 @@ pub fn execute_single_stage(
     let before = capture_worktree_snapshot(worktree)?;
     let now = Utc::now();
     record.start_attempt(before.clone(), now)?;
-    store.save_state(&record)?;
+    store.save_state(record)?;
     store.append_event(
         id,
         &TaskEvent {
@@ -312,7 +367,7 @@ pub fn execute_single_stage(
         &serde_json::to_vec_pretty(&before)?,
     )?;
 
-    let zones = build_stage_prompt(&spec, &record, &before, None);
+    let zones = build_stage_prompt(spec, record, &before, None);
     let prompt = zones.render();
     store.save_stage_artifact(id, stage_num, "prompt.txt", prompt.as_bytes())?;
     let schema_path = store.save_stage_artifact(
@@ -353,16 +408,9 @@ pub fn execute_single_stage(
 
     let after = capture_worktree_snapshot(worktree)?;
     finalize_stage_attempt(
-        store,
-        &spec,
-        &mut record,
-        headless,
-        &attempt,
-        after,
-        worktree,
-        out,
+        store, spec, record, headless, &attempt, after, worktree, out,
     )?;
-    Ok(record)
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -24,6 +24,8 @@ enum TaskAction {
     Start(Start),
     /// Execute one stage of a `ready` task using the first eligible headless provider.
     Step(Step),
+    /// Run stages continuously until completion, pause, approval, or failure.
+    Run(Step),
     /// Show the status of one task or list all persisted tasks.
     Status(Status),
     /// Cancel a non-terminal task.
@@ -77,6 +79,12 @@ struct Resume {
     /// Deny the pending approval request and pause the task.
     #[arg(long, conflicts_with = "approve")]
     deny: bool,
+    /// Continue running the stage loop after resuming into `ready`.
+    #[arg(long)]
+    run: bool,
+    /// Override worktree directory when `task.toml` uses a relative path.
+    #[arg(long)]
+    worktree: Option<PathBuf>,
 }
 
 impl Execute for Task {
@@ -84,10 +92,11 @@ impl Execute for Task {
         let store = task_store(app);
         match self.action {
             TaskAction::Start(cmd) => start_task(app, &store, cmd, out),
-            TaskAction::Step(cmd) => step_task(app, &store, &cmd, out),
+            TaskAction::Step(cmd) => step_task(app, &store, &cmd, false, out),
+            TaskAction::Run(cmd) => step_task(app, &store, &cmd, true, out),
             TaskAction::Status(cmd) => status_task(&store, cmd, out),
             TaskAction::Cancel(cmd) => cancel_task(&store, &cmd.id, out),
-            TaskAction::Resume(cmd) => resume_task(&store, &cmd, out),
+            TaskAction::Resume(cmd) => resume_task(app, &store, &cmd, out),
             TaskAction::Rm(cmd) => remove_task(&store, &cmd.id, out),
         }
     }
@@ -179,7 +188,13 @@ fn start_task(app: &App, store: &TaskStore, cmd: Start, out: &mut dyn Write) -> 
     Ok(())
 }
 
-fn step_task(app: &mut App, store: &TaskStore, cmd: &Step, out: &mut dyn Write) -> Result<()> {
+fn step_task(
+    app: &mut App,
+    store: &TaskStore,
+    cmd: &Step,
+    loop_stages: bool,
+    out: &mut dyn Write,
+) -> Result<()> {
     let spec = store.load_spec(&cmd.id)?;
     let raw_worktree = cmd.worktree.as_ref().unwrap_or(&spec.worktree);
     let canonical_worktree = fs::canonicalize(raw_worktree).with_context(|| {
@@ -189,7 +204,11 @@ fn step_task(app: &mut App, store: &TaskStore, cmd: &Step, out: &mut dyn Write) 
         )
     })?;
     ensure_git_worktree(&canonical_worktree)?;
-    crate::task::execute_single_stage(app, store, &cmd.id, &canonical_worktree, out)?;
+    if loop_stages {
+        crate::task::run_task_loop(app, store, &cmd.id, &canonical_worktree, out)?;
+    } else {
+        crate::task::execute_single_stage(app, store, &cmd.id, &canonical_worktree, out)?;
+    }
     Ok(())
 }
 
@@ -256,7 +275,7 @@ fn cancel_task(store: &TaskStore, id: &TaskId, out: &mut dyn Write) -> Result<()
     Ok(())
 }
 
-fn resume_task(store: &TaskStore, cmd: &Resume, out: &mut dyn Write) -> Result<()> {
+fn resume_task(app: &mut App, store: &TaskStore, cmd: &Resume, out: &mut dyn Write) -> Result<()> {
     let mut record = store.load_state(&cmd.id)?;
     let now = Utc::now();
     let event_name = match record.state {
@@ -307,6 +326,18 @@ fn resume_task(store: &TaskStore, cmd: &Resume, out: &mut dyn Write) -> Result<(
         "{}: {} (stage {}/{})",
         record.id, record.state, record.stage, record.max_stages
     )?;
+    if cmd.run && record.state == TaskState::Ready {
+        step_task(
+            app,
+            store,
+            &Step {
+                id: cmd.id.clone(),
+                worktree: cmd.worktree.clone(),
+            },
+            true,
+            out,
+        )?;
+    }
     Ok(())
 }
 
@@ -462,6 +493,8 @@ accounts = ["claude-work"]
                 id: id.clone(),
                 approve: true,
                 deny: false,
+                run: false,
+                worktree: None,
             }),
         );
         assert!(resumed.contains("demo-task: ready (stage 2/6)"));
@@ -672,6 +705,187 @@ command = ["sh", "-c", "true"]
                 .load_state(&id)
                 .expect("final")
                 .partial_changes_pending
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn multi_stage_loop_handles_continue_approval_check_repair_and_completion() {
+        let dir = TempDir::new().expect("tempdir");
+        let worktree = dir.path().join("repo");
+        fs::create_dir_all(&worktree).expect("mkdir");
+        init_git_repo(&worktree);
+
+        let counter_file = dir.path().join("calls.txt");
+        let fake_claude = dir.path().join("fake-claude-multi.sh");
+        write_executable_script(
+            &fake_claude,
+            &format!(
+                r#"#!/bin/sh
+n=0
+if [ -f "{c}" ]; then n=$(cat "{c}"); fi
+n=$((n + 1))
+printf '%s' "$n" > "{c}"
+case "$n" in
+  1)
+    printf 'stage1\n' > "{w}/step1.txt"
+    printf '%s\n' '{{"schema_version":1,"status":"continue","summary":"s1","next_action":"ask","approval_request":null,"handoff":{{}}}}'
+    ;;
+  2)
+    printf 'stage2\n' > "{w}/step2.txt"
+    printf '%s\n' '{{"schema_version":1,"status":"needs_user","summary":"s2","next_action":"finish","approval_request":{{"kind":"deploy","target":"staging"}},"handoff":{{}}}}'
+    ;;
+  3)
+    printf 'stage3\n' > "{w}/step3.txt"
+    printf '%s\n' '{{"schema_version":1,"status":"done","summary":"s3","next_action":"verify","approval_request":null,"handoff":{{}}}}'
+    ;;
+  *)
+    printf 'ready\n' > "{w}/fixed.flag"
+    printf '%s\n' '{{"schema_version":1,"status":"done","summary":"s4","next_action":"verify-again","approval_request":null,"handoff":{{}}}}'
+    ;;
+esac
+"#,
+                c = counter_file.display(),
+                w = worktree.display()
+            ),
+        );
+
+        let mut app = test_app(dir.path());
+        app.config.accounts[0].binary_override = Some(fake_claude.display().to_string());
+        app.config
+            .save_atomic(&app.paths.config_file)
+            .expect("save config");
+        app.state
+            .save_atomic(&app.paths.state_file)
+            .expect("save state");
+
+        let task_file = dir.path().join("task.toml");
+        fs::write(
+            &task_file,
+            format!(
+                r#"
+version = 1
+objective = "Multi-stage loop"
+done_when = "fixed.flag exists"
+worktree = "{}"
+
+[routing]
+accounts = ["claude-work"]
+
+[[checks]]
+name = "flag-check"
+command = ["test", "-f", "fixed.flag"]
+"#,
+                worktree.display()
+            ),
+        )
+        .expect("write task");
+
+        let id: TaskId = "multi-task".parse().expect("id");
+        run_task(
+            &mut app,
+            TaskAction::Start(Start {
+                file: task_file,
+                id: Some(id.clone()),
+                dry_run: false,
+            }),
+        );
+
+        let first_run = run_task(
+            &mut app,
+            TaskAction::Run(Step {
+                id: id.clone(),
+                worktree: Some(worktree.clone()),
+            }),
+        );
+        assert!(first_run.contains("awaiting_approval"));
+
+        let store = task_store(&app);
+        assert_eq!(
+            store.load_state(&id).expect("mid").state,
+            TaskState::AwaitingApproval
+        );
+
+        // Resume with --approve --run: Stage 3 fails check (no fixed.flag), Stage 4 creates it -> Completed.
+        let resumed = run_task(
+            &mut app,
+            TaskAction::Resume(Resume {
+                id: id.clone(),
+                approve: true,
+                deny: false,
+                run: true,
+                worktree: Some(worktree),
+            }),
+        );
+        assert!(resumed.contains("completed"));
+        let final_record = store.load_state(&id).expect("final");
+        assert_eq!(final_record.state, TaskState::Completed);
+        assert_eq!(final_record.stage, 4);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn loop_pauses_on_no_progress_and_stage_limit() {
+        let dir = TempDir::new().expect("tempdir");
+        let worktree = dir.path().join("repo");
+        fs::create_dir_all(&worktree).expect("mkdir");
+        init_git_repo(&worktree);
+
+        let fake_noop = dir.path().join("fake-noop.sh");
+        write_executable_script(
+            &fake_noop,
+            "#!/bin/sh\nprintf '%s\\n' '{\"schema_version\":1,\"status\":\"continue\",\"summary\":\"stuck\",\"next_action\":\"same-action\",\"approval_request\":null,\"handoff\":{}}'\n",
+        );
+
+        let mut app = test_app(dir.path());
+        app.config.accounts[0].binary_override = Some(fake_noop.display().to_string());
+        app.config
+            .save_atomic(&app.paths.config_file)
+            .expect("save config");
+        app.state
+            .save_atomic(&app.paths.state_file)
+            .expect("save state");
+
+        let task_file = dir.path().join("task-noprogress.toml");
+        fs::write(
+            &task_file,
+            format!(
+                r#"
+version = 1
+objective = "Detect no progress"
+done_when = "Never"
+worktree = "{}"
+
+[routing]
+accounts = ["claude-work"]
+"#,
+                worktree.display()
+            ),
+        )
+        .expect("write task");
+
+        let id: TaskId = "noprogress-task".parse().expect("id");
+        run_task(
+            &mut app,
+            TaskAction::Start(Start {
+                file: task_file,
+                id: Some(id.clone()),
+                dry_run: false,
+            }),
+        );
+        run_task(
+            &mut app,
+            TaskAction::Run(Step {
+                id: id.clone(),
+                worktree: Some(worktree),
+            }),
+        );
+
+        let record = task_store(&app).load_state(&id).expect("load");
+        assert_eq!(record.state, TaskState::Paused);
+        assert_eq!(
+            record.pause_reason,
+            Some(toly_core::PauseReason::NoProgress)
         );
     }
 }
