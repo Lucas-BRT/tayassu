@@ -5,7 +5,7 @@ use crate::error::StoreError;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use toly_core::{AccountId, TaskId, TaskRecord, TaskState};
 
@@ -308,14 +308,27 @@ impl TaskStore {
         now: DateTime<Utc>,
     ) -> Result<TaskRecord, StoreError> {
         let dir = self.task_dir(id);
-        if dir.exists() {
-            return Err(StoreError::InvalidTaskSpec(format!(
-                "task '{id}' already exists"
-            )));
-        }
-        create_private_dir_all(&dir).map_err(|source| StoreError::Io {
-            path: dir.clone(),
+        create_private_dir_all(&self.root).map_err(|source| StoreError::Io {
+            path: self.root.clone(),
             source,
+        })?;
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            /// Allow access to task state only to its owner.
+            const PRIVATE_TASK_DIR_MODE: u32 = 0o700;
+            builder.mode(PRIVATE_TASK_DIR_MODE);
+        }
+        builder.create(&dir).map_err(|source| {
+            if source.kind() == io::ErrorKind::AlreadyExists {
+                StoreError::InvalidTaskSpec(format!("task '{id}' already exists"))
+            } else {
+                StoreError::Io {
+                    path: dir.clone(),
+                    source,
+                }
+            }
         })?;
         create_private_dir_all(&dir.join(TASK_STAGES_DIR)).map_err(|source| StoreError::Io {
             path: dir.join(TASK_STAGES_DIR),
@@ -553,6 +566,10 @@ accounts = []
             .create_task(&id, sample_toml(), &spec, now)
             .expect("create task");
         assert_eq!(created.state, TaskState::Ready);
+        assert!(matches!(
+            store.create_task(&id, sample_toml(), &spec, Utc::now()),
+            Err(StoreError::InvalidTaskSpec(_))
+        ));
 
         #[cfg(unix)]
         {
