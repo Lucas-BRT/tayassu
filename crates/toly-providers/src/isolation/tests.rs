@@ -183,3 +183,39 @@ fn fake_home_extends_links_replaces_empty_dirs_and_cleans_removed_links() {
     env2.prepare(real_home.path()).expect("re-prepare");
     assert!(fake_home.join(".custom-tool").symlink_metadata().is_err());
 }
+
+#[test]
+fn isolate_keyring_disables_dbus_and_strips_gnome_keyring() {
+    let profiles_root = TempDir::new().expect("profiles");
+    let mut account = AccountConfig::new(
+        "copilot-iso".parse().expect("id"),
+        ProviderKind::Copilot,
+        "Copilot".parse().expect("label"),
+    );
+
+    let default_env = CopilotAdapter.build_environment(&account, profiles_root.path());
+    assert!(
+        !default_env
+            .env_vars
+            .iter()
+            .any(|(key, _)| key == "DBUS_SESSION_BUS_ADDRESS"),
+        "keyring access stays enabled by default"
+    );
+
+    account.isolate_keyring = true;
+    let isolated_env = CopilotAdapter.build_environment(&account, profiles_root.path());
+    assert!(
+        isolated_env
+            .env_vars
+            .iter()
+            .any(|(key, value)| key == "DBUS_SESSION_BUS_ADDRESS" && value == "disabled:"),
+        "isolate_keyring must disable D-Bus session bus access"
+    );
+    assert!(
+        isolated_env
+            .env_remove
+            .iter()
+            .any(|key| key == "GNOME_KEYRING_CONTROL"),
+        "isolate_keyring must strip GNOME_KEYRING_CONTROL"
+    );
+}

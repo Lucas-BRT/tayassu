@@ -33,7 +33,13 @@ use toly_core::{
 };
 
 /// Env var pointing to the desktop GNOME keyring control socket.
-const ENV_GNOME_KEYRING_CONTROL: &str = "GNOME_KEYRING_CONTROL";
+pub(super) const ENV_GNOME_KEYRING_CONTROL: &str = "GNOME_KEYRING_CONTROL";
+
+/// Env var pointing to the desktop D-Bus session bus used by Secret Service keyrings.
+pub(super) const ENV_DBUS_SESSION_BUS_ADDRESS: &str = "DBUS_SESSION_BUS_ADDRESS";
+
+/// Invalid D-Bus address used when `isolate_keyring` cuts Secret Service access.
+pub(super) const ISOLATED_DBUS_ADDRESS: &str = "disabled:";
 
 /// Contract implemented by each AI CLI provider adapter.
 pub trait ProviderAdapter: Provider {

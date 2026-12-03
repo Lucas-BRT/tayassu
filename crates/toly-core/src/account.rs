@@ -223,6 +223,7 @@ impl Sharing {
 
 /// Declarative configuration for one subscription account.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct AccountConfig {
     /// Stable local identifier (e.g. `agy-student`, `agy-pro`).
     pub id: AccountId,
@@ -256,6 +257,10 @@ pub struct AccountConfig {
     /// home. Everything but the provider login is shared by default. Only applies to [`Sharing::Allowlist`] accounts.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub isolate_tools: bool,
+    /// Block Secret Service / desktop keyring access (`DBUS_SESSION_BUS_ADDRESS` and
+    /// `GNOME_KEYRING_CONTROL`) so logins fall back to files in the isolated profile.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub isolate_keyring: bool,
     /// When the account was registered; `None` for accounts older than this record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connected_at: Option<DateTime<Utc>>,
@@ -285,6 +290,7 @@ impl AccountConfig {
             mirror_home: false,
             sharing: Sharing::Allowlist,
             isolate_tools: false,
+            isolate_keyring: false,
             connected_at: None,
             shade: None,
         }

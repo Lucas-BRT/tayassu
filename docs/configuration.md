@@ -93,6 +93,7 @@ intervals use more CPU, battery and network.
 | `mirror_home` | `true` | For `agy`, `opencode` and `custom` accounts without `sharing`: [link your home directory into the profile](safety.md#older-accounts). Ignored with `sharing = "allowlist"`; new accounts store `false`. |
 | `shared_home_links` | `[]` | For `agy`, `opencode` and `custom`: extra paths, relative to your home, to link into the profile. They are added to the built-in ones. |
 | `isolate_tools` | `false` | [Turn off the default sharing](safety.md#isolating-tooling) of your tools with this account. Ignored without `sharing = "allowlist"`. |
+| `isolate_keyring` | `false` | [Block Secret Service / D-Bus keyring access](safety.md#what-is-not-separated) (`DBUS_SESSION_BUS_ADDRESS=disabled:` and stripped `GNOME_KEYRING_CONTROL`) so logins fall back to files in the profile. Also disables D-Bus notifications and keyring credential helpers. |
 | `login_paths` | `[]` | For `custom`: where the CLI keeps its login, relative to your home. These paths stay private to the account. |
 | `opencode_copilot_account` | none | [Link an OpenCode account to a Copilot account](advanced.md#opencode-specifics). |
 | `connected_at` | set by `add` and `import` | When the account was registered. Accounts are ordered by it and the first one is the main one. Accounts without it come first, in file order. |
