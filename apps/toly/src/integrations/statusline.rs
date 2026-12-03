@@ -236,7 +236,7 @@ impl StatuslineJson {
             .iter()
             .find(|account| account.id == self.account)
             .with_context(|| format!("unknown account '{}'", self.account))?;
-        let settings = config.effective_statusline();
+        let settings = effective_statusline_for(&config, account.provider);
         if !settings.enabled_for(account.provider) {
             writeln!(
                 out,
@@ -308,6 +308,22 @@ pub(super) fn latest_session_telemetry(
         .next()
 }
 
+/// Enables the BRT manual-compaction warning chip automatically for `agy` (which cannot
+/// auto-compact mid-session) unless the user explicitly configured `compact_warning.enabled`.
+fn effective_statusline_for(
+    config: &AppConfig,
+    provider: ProviderKind,
+) -> toly_store::StatuslineSettings {
+    let mut settings = config.effective_statusline();
+    if provider == ProviderKind::Agy
+        && config.autocompact.mode != toly_core::AutocompactMode::Native
+        && settings.telemetry_metrics.compact_warning.enabled.is_none()
+    {
+        settings.show_compact_warning = true;
+    }
+    settings
+}
+
 /// What is shown when the user has no status line of their own.
 fn own_line(
     paths: &XdgPaths,
@@ -315,7 +331,7 @@ fn own_line(
     account: &AccountConfig,
     windows: &[QuotaWindow],
 ) -> String {
-    let settings = config.effective_statusline();
+    let settings = effective_statusline_for(config, account.provider);
     let coat = account_coat_rgb(config, &account.id, account.provider);
     let telemetry = latest_session_telemetry(paths, account, settings);
     let model_profile = config.autocompact.resolve_model_profile(
@@ -356,4 +372,26 @@ pub(super) fn record(
         state.status_for_mut(account).advance_windows(windows, now)
     })?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::effective_statusline_for;
+    use toly_core::{AutocompactMode, ProviderKind};
+    use toly_store::AppConfig;
+
+    #[test]
+    fn agy_enables_compact_warning_when_autocompact_is_not_off() {
+        let mut config = AppConfig::default();
+        config.autocompact.mode = AutocompactMode::Adaptive;
+        assert!(effective_statusline_for(&config, ProviderKind::Agy).show_compact_warning);
+        assert!(!effective_statusline_for(&config, ProviderKind::Codex).show_compact_warning);
+
+        config.statusline.telemetry_metrics.compact_warning.enabled = Some(false);
+        assert!(!effective_statusline_for(&config, ProviderKind::Agy).show_compact_warning);
+
+        config.statusline.telemetry_metrics.compact_warning.enabled = None;
+        config.autocompact.mode = AutocompactMode::Native;
+        assert!(!effective_statusline_for(&config, ProviderKind::Agy).show_compact_warning);
+    }
 }
