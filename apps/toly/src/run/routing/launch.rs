@@ -11,7 +11,7 @@ use crate::run::routing::request::RunRequest;
 use crate::run::session::{
     Console, INTERRUPTS, SessionGuard, any_sessions_stale, prune_all_sessions,
 };
-use crate::run::spawn::{AgentExit, spawn_capturing_stderr};
+use crate::run::spawn::{AgentExit, RunOutcome, spawn_capturing_output, spawn_capturing_stderr};
 use anyhow::{Context, Result, bail};
 use chrono::Utc;
 use std::io::{self, IsTerminal, Write};
@@ -53,6 +53,16 @@ impl Attempt {
     const fn is_last(self) -> bool {
         self.number >= self.of
     }
+}
+
+/// Full result of one single-account launch attempt, for callers such as `toly task` that
+/// decide retries, handoffs or stage failure without exiting the process.
+#[allow(dead_code)] // Consumed by upcoming `toly task` stage runner (#55).
+pub(crate) struct AttemptOutcome {
+    pub(crate) account: AccountId,
+    pub(crate) exit: AgentExit,
+    pub(crate) run: RunOutcome,
+    pub(crate) cooldown: Option<CooldownEntry>,
 }
 
 /// An agent that stopped at a rate limit and left the run to another account.
@@ -285,10 +295,55 @@ impl App {
         observer: &mut dyn RunObserver,
     ) -> Result<Outcome> {
         observer.launching(&selection);
+        let reason = selection.reason;
+        if attempt.is_failover() {
+            let _ = writeln!(
+                io::stderr(),
+                "toly: failing over to '{}'",
+                selection.account.id
+            );
+        }
+        let result = self.launch_attempt(
+            &run.cwd,
+            run.request,
+            run.project,
+            selection,
+            handover,
+            false,
+        )?;
+        let Some(cooldown) = result.cooldown else {
+            return Ok(Outcome::Ended(result.exit));
+        };
+        observer.rate_limited(&result.account, &cooldown);
+
+        Ok(match failover_obstacle(reason, run.request, attempt) {
+            Some(obstacle) => {
+                observer.no_failover(obstacle);
+                Outcome::Ended(result.exit)
+            }
+            None => Outcome::MovesOn(Limited {
+                account: result.account,
+                exit: result.exit,
+            }),
+        })
+    }
+
+    /// Executes a single account launch, recording any detected rate limit without deciding
+    /// failover or ending the process.
+    #[allow(dead_code)] // Consumed by upcoming `toly task` stage runner (#55).
+    pub(crate) fn launch_attempt(
+        &mut self,
+        cwd: &Path,
+        request: &RunRequest,
+        project: Option<&ProjectConfig>,
+        selection: Selection,
+        handover: Option<Carried>,
+        capture_stdout: bool,
+    ) -> Result<AttemptOutcome> {
         let Selection {
             account,
             bucket,
-            reason,
+            reason: _,
         } = selection;
 
         // Recorded before the profile is touched, so `rm` cannot delete it from under us.
@@ -296,39 +351,36 @@ impl App {
 
         let adapter = AdapterRegistry.adapter_for(account.provider);
         let env_profile = self.prepare_profile_for_run(&account)?;
-        if attempt.is_failover() {
-            let _ = writeln!(io::stderr(), "toly: failing over to '{}'", account.id);
-        }
 
         let provider = account.provider;
         let id_for_cwd = account.id.clone();
         self.update_state(|state| {
-            state.record_cwd_account(&run.cwd, provider, id_for_cwd);
+            state.record_cwd_account(cwd, provider, id_for_cwd);
         })?;
 
         let executable = account_executable(&account, &self.paths.home_dir);
         info!(account = %account.id, executable = %executable.display(), "launching agent CLI");
-        let arguments = Self::launch_arguments(run.request, handover, provider, &bucket)?;
+        let arguments = Self::launch_arguments(request, handover, provider, &bucket)?;
         if let Some(rules) = adapter.launch_rules() {
             rules.before_launch(&env_profile, &arguments);
         }
         crate::run::autocompact::evaluate_before_resume(
             &self.config,
-            run.project,
+            project,
             &account,
-            run.request.autocompact,
+            request.autocompact,
             &env_profile,
             adapter.as_ref(),
             &executable,
-            run.request.resume.as_ref(),
+            request.resume.as_ref(),
             Some(&self.paths.telemetry_file),
         );
         let ran_model = model_asked_for(provider, &arguments);
         let mut extra_compact = crate::run::autocompact::adaptive_autocompact_args(
             &self.config,
-            run.project,
+            project,
             &account,
-            run.request.autocompact,
+            request.autocompact,
             ran_model.as_ref().map(ModelBucket::as_str),
             adapter.as_ref(),
             &arguments,
@@ -340,57 +392,57 @@ impl App {
             extra_compact.extend(arguments);
             extra_compact
         };
-        let arguments = self.with_status_line(&account, &run.cwd, arguments);
+        let arguments = self.with_status_line(&account, cwd, arguments);
         let started_at = Utc::now();
         let _watcher = crate::run::autocompact::LiveCompactionWatcher::start(
             &self.config,
-            run.project,
+            project,
             &account,
-            run.request.autocompact,
+            request.autocompact,
             &env_profile,
             &executable,
             started_at,
             Some(&self.paths.telemetry_file),
         );
-        let outcome =
-            spawn_capturing_stderr(&account, &executable, &env_profile, &self.paths, &arguments)?;
+        let run = if capture_stdout {
+            spawn_capturing_output(&account, &executable, &env_profile, &self.paths, &arguments)?
+        } else {
+            spawn_capturing_stderr(&account, &executable, &env_profile, &self.paths, &arguments)?
+        };
 
-        let exit = AgentExit::from(outcome.status);
+        let exit = AgentExit::from(run.status);
         // A clean exit never signals a limit; stderr noise must not cool the account down.
-        if outcome.status.success() {
-            return Ok(Outcome::Ended(exit));
+        let cooldown = if run.status.success() {
+            None
+        } else {
+            adapter
+                .detect_rate_limit(&account, &bucket, &run.captured_stderr, Utc::now())
+                .map(|detected| {
+                    // Arguments that name no model leave the choice to the CLI, which may record it.
+                    let ran_model = ran_model.or_else(|| {
+                        adapter.launch_rules()?.failed_model(&FailedRun {
+                            executable: &executable,
+                            profile: &env_profile,
+                            directory: cwd,
+                            started_at,
+                            caller: &Console,
+                        })
+                    });
+                    CooldownEntry {
+                        ran_model,
+                        ..detected
+                    }
+                })
+        };
+        if let Some(entry) = cooldown.as_ref() {
+            self.record_rate_limit(&account.id, entry.clone())?;
         }
-        let Some(cooldown) =
-            adapter.detect_rate_limit(&account, &bucket, &outcome.captured_stderr, Utc::now())
-        else {
-            return Ok(Outcome::Ended(exit));
-        };
-        // Arguments that name no model leave the choice to the CLI, which may record it.
-        let ran_model = ran_model.or_else(|| {
-            adapter.launch_rules()?.failed_model(&FailedRun {
-                executable: &executable,
-                profile: &env_profile,
-                directory: &run.cwd,
-                started_at,
-                caller: &Console,
-            })
-        });
-        let cooldown = CooldownEntry {
-            ran_model,
-            ..cooldown
-        };
-        self.record_rate_limit(&account.id, cooldown.clone())?;
-        observer.rate_limited(&account.id, &cooldown);
 
-        Ok(match failover_obstacle(reason, run.request, attempt) {
-            Some(obstacle) => {
-                observer.no_failover(obstacle);
-                Outcome::Ended(exit)
-            }
-            None => Outcome::MovesOn(Limited {
-                account: account.id,
-                exit,
-            }),
+        Ok(AttemptOutcome {
+            account: account.id,
+            exit,
+            run,
+            cooldown,
         })
     }
 
