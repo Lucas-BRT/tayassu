@@ -6,9 +6,12 @@ mod session;
 use crate::adapter::ProviderAdapter;
 use crate::adapter::spec::{AllowlistSpec, HostMigrationSpec, ProviderSpec};
 use crate::isolation::JsonKeyMerge;
-use crate::provider::{LaunchRules, Provider};
+use crate::provider::{
+    HeadlessAdapter, HeadlessCommand, HeadlessPermissionProfile, HeadlessStageSpec, LaunchRules,
+    Provider,
+};
 use crate::translation::ArgDialect;
-use toly_core::{ModelBucket, ProviderKind};
+use toly_core::{ModelBucket, ProviderKind, StageResult};
 
 /// Native config directory env var supported by Claude Code CLI.
 pub const CLAUDE_CONFIG_DIR_ENV: &str = "CLAUDE_CONFIG_DIR";
@@ -132,6 +135,10 @@ impl Provider for ClaudeAdapter {
     fn session_catalog(&self) -> Option<&dyn crate::provider::SessionCatalog> {
         Some(self)
     }
+
+    fn headless_adapter(&self) -> Option<&dyn HeadlessAdapter> {
+        Some(self)
+    }
 }
 
 impl crate::provider::SessionCatalog for ClaudeAdapter {
@@ -174,6 +181,82 @@ impl ProviderAdapter for ClaudeAdapter {
     }
 }
 
+/// Tools disallowed in headless `toly task` stages so subagents and web tools stay disabled.
+const CLAUDE_DISALLOWED_NO_NET: &str = "Agent,WebFetch,WebSearch";
+const CLAUDE_DISALLOWED_NET: &str = "Agent";
+const CLAUDE_READONLY_TOOLS: &str = "Read,Grep,Glob";
+
+impl HeadlessAdapter for ClaudeAdapter {
+    fn headless_command(
+        &self,
+        stage: &HeadlessStageSpec,
+    ) -> Result<HeadlessCommand, crate::ProviderError> {
+        let mut args = vec![
+            "-p".to_owned(),
+            stage.prompt.clone(),
+            "--output-format".to_owned(),
+            "json".to_owned(),
+            "--json-schema".to_owned(),
+            stage.schema_json.clone(),
+        ];
+        match stage.permission_profile {
+            HeadlessPermissionProfile::ReadOnly => {
+                args.extend([
+                    "--permission-mode".to_owned(),
+                    "plan".to_owned(),
+                    "--tools".to_owned(),
+                    CLAUDE_READONLY_TOOLS.to_owned(),
+                ]);
+            }
+            HeadlessPermissionProfile::WorkspaceWrite => {
+                args.extend(["--permission-mode".to_owned(), "acceptEdits".to_owned()]);
+            }
+        }
+        let disallowed = if stage.network {
+            CLAUDE_DISALLOWED_NET
+        } else {
+            CLAUDE_DISALLOWED_NO_NET
+        };
+        args.extend(["--disallowedTools".to_owned(), disallowed.to_owned()]);
+        if let Some(budget) = stage.max_cost_usd {
+            args.extend(["--max-budget-usd".to_owned(), format!("{budget:.2}")]);
+        }
+        Ok(HeadlessCommand { args })
+    }
+
+    fn parse_stage_reply(&self, stdout: &str) -> Result<StageResult, crate::ProviderError> {
+        let trimmed = stdout.trim();
+        if trimmed.is_empty() {
+            return Err(crate::ProviderError::InvalidStageReply(
+                "empty stdout".to_owned(),
+            ));
+        }
+        let value: serde_json::Value = serde_json::from_str(trimmed).map_err(|err| {
+            crate::ProviderError::InvalidStageReply(format!("invalid JSON output: {err}"))
+        })?;
+        let candidate = if let Some(structured) = value.get("structured_output")
+            && !structured.is_null()
+        {
+            structured.clone()
+        } else if let Some(result_str) = value.get("result").and_then(|v| v.as_str()) {
+            serde_json::from_str(result_str).map_err(|err| {
+                crate::ProviderError::InvalidStageReply(format!(
+                    "invalid JSON inside `result`: {err}"
+                ))
+            })?
+        } else {
+            value
+        };
+        let parsed: StageResult = serde_json::from_value(candidate).map_err(|err| {
+            crate::ProviderError::InvalidStageReply(format!("schema mismatch: {err}"))
+        })?;
+        parsed
+            .validate()
+            .map_err(|err| crate::ProviderError::InvalidStageReply(err.to_string()))?;
+        Ok(parsed)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -199,5 +282,52 @@ mod tests {
             ClaudeAdapter.autocompact_window_args(&["--autocompact=auto".to_owned()], 220_000),
             Vec::<String>::new()
         );
+    }
+
+    #[test]
+    fn headless_command_never_skips_permissions_or_persistence() {
+        let cmd = ClaudeAdapter
+            .headless_command(&HeadlessStageSpec {
+                prompt: "do work".to_owned(),
+                worktree: std::path::PathBuf::from("."),
+                schema_json: "{}".to_owned(),
+                schema_path: std::path::PathBuf::from("schema.json"),
+                permission_profile: HeadlessPermissionProfile::ReadOnly,
+                network: false,
+                max_cost_usd: Some(2.5),
+            })
+            .expect("command");
+        assert!(
+            !cmd.args
+                .contains(&"--dangerously-skip-permissions".to_owned())
+        );
+        assert!(!cmd.args.contains(&"--no-session-persistence".to_owned()));
+        assert!(!cmd.args.contains(&"--ephemeral".to_owned()));
+        assert!(cmd.args.contains(&"--permission-mode".to_owned()));
+        assert!(cmd.args.contains(&"plan".to_owned()));
+        assert!(cmd.args.contains(&"--max-budget-usd".to_owned()));
+        assert!(cmd.args.contains(&"2.50".to_owned()));
+    }
+
+    #[test]
+    fn parse_stage_reply_handles_wrapper_direct_and_invalid_json() {
+        let wrapped = r#"{
+            "type": "result",
+            "structured_output": {
+                "schema_version": 1,
+                "status": "done",
+                "summary": "Finished",
+                "next_action": "verify",
+                "approval_request": null,
+                "handoff": {}
+            }
+        }"#;
+        let parsed = ClaudeAdapter
+            .parse_stage_reply(wrapped)
+            .expect("wrapped reply");
+        assert_eq!(parsed.status, toly_core::StageStatus::Done);
+
+        assert!(ClaudeAdapter.parse_stage_reply("").is_err());
+        assert!(ClaudeAdapter.parse_stage_reply("not json").is_err());
     }
 }

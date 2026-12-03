@@ -8,9 +8,12 @@ mod session;
 use crate::adapter::ProviderAdapter;
 use crate::adapter::spec::{AllowlistSpec, HostMigrationSpec, ProviderSpec};
 use crate::isolation::{ProfileEnvironment, TomlKeyMerge};
-use crate::provider::{LaunchRules, Provider};
+use crate::provider::{
+    HeadlessAdapter, HeadlessCommand, HeadlessPermissionProfile, HeadlessStageSpec, LaunchRules,
+    Provider,
+};
 use crate::translation::ArgDialect;
-use toly_core::ProviderKind;
+use toly_core::{ProviderKind, StageResult};
 
 /// Native home directory env var supported by `OpenAI` Codex CLI.
 pub const CODEX_HOME_ENV: &str = "CODEX_HOME";
@@ -133,6 +136,84 @@ impl Provider for CodexAdapter {
     fn compaction_control(&self) -> Option<&dyn crate::provider::CompactionControl> {
         Some(self)
     }
+
+    fn headless_adapter(&self) -> Option<&dyn HeadlessAdapter> {
+        Some(self)
+    }
+}
+
+impl HeadlessAdapter for CodexAdapter {
+    fn headless_command(
+        &self,
+        stage: &HeadlessStageSpec,
+    ) -> Result<HeadlessCommand, crate::ProviderError> {
+        if stage.network {
+            return Err(crate::ProviderError::UnsupportedTaskOption(
+                "codex headless sandbox keeps network disabled".to_owned(),
+            ));
+        }
+        let sandbox = match stage.permission_profile {
+            HeadlessPermissionProfile::ReadOnly => "read-only",
+            HeadlessPermissionProfile::WorkspaceWrite => "workspace-write",
+        };
+        let args = vec![
+            "exec".to_owned(),
+            "-s".to_owned(),
+            sandbox.to_owned(),
+            "-C".to_owned(),
+            stage.worktree.display().to_string(),
+            "--output-schema".to_owned(),
+            stage.schema_path.display().to_string(),
+            "--json".to_owned(),
+            stage.prompt.clone(),
+        ];
+        Ok(HeadlessCommand { args })
+    }
+
+    fn parse_stage_reply(&self, stdout: &str) -> Result<StageResult, crate::ProviderError> {
+        let trimmed = stdout.trim();
+        if trimmed.is_empty() {
+            return Err(crate::ProviderError::InvalidStageReply(
+                "empty stdout".to_owned(),
+            ));
+        }
+        if let Ok(direct) = serde_json::from_str::<StageResult>(trimmed) {
+            direct
+                .validate()
+                .map_err(|err| crate::ProviderError::InvalidStageReply(err.to_string()))?;
+            return Ok(direct);
+        }
+
+        for line in trimmed.lines().rev() {
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+                continue;
+            };
+            if let Ok(direct) = serde_json::from_value::<StageResult>(value.clone()) {
+                direct
+                    .validate()
+                    .map_err(|err| crate::ProviderError::InvalidStageReply(err.to_string()))?;
+                return Ok(direct);
+            }
+            if let Some(text) = value["item"]["text"]
+                .as_str()
+                .or_else(|| value["text"].as_str())
+                && let Ok(parsed) = serde_json::from_str::<StageResult>(text)
+            {
+                parsed
+                    .validate()
+                    .map_err(|err| crate::ProviderError::InvalidStageReply(err.to_string()))?;
+                return Ok(parsed);
+            }
+        }
+
+        Err(crate::ProviderError::InvalidStageReply(
+            "no valid StageResult JSON found in codex stdout".to_owned(),
+        ))
+    }
 }
 
 impl crate::provider::CompactionControl for CodexAdapter {
@@ -252,7 +333,10 @@ mod tests {
     use super::compact::compact_over_socket;
     use crate::isolation::{IsolationStrategy, ProfileEnvironment};
     use crate::process::Caller;
-    use crate::provider::{CompactionOutcome, CompactionRequest, Provider};
+    use crate::provider::{
+        CompactionOutcome, CompactionRequest, HeadlessAdapter, HeadlessPermissionProfile,
+        HeadlessStageSpec, Provider,
+    };
     use serde_json::{Value, json};
     use std::fs;
     use std::io::{BufRead, BufReader, Write};
@@ -370,6 +454,54 @@ mod tests {
             })
             .expect("active session returns outcome instead of spawning");
         assert!(matches!(outcome, CompactionOutcome::NotSupported { .. }));
+    }
+
+    #[test]
+    fn codex_headless_command_enforces_sandbox_and_rejects_network() {
+        let cmd = CodexAdapter
+            .headless_command(&HeadlessStageSpec {
+                prompt: "do work".to_owned(),
+                worktree: Path::new("/tmp/repo").to_path_buf(),
+                schema_json: "{}".to_owned(),
+                schema_path: Path::new("/tmp/schema.json").to_path_buf(),
+                permission_profile: HeadlessPermissionProfile::WorkspaceWrite,
+                network: false,
+                max_cost_usd: None,
+            })
+            .expect("command");
+        assert_eq!(cmd.args[0], "exec");
+        assert!(!cmd.args.contains(&"--ephemeral".to_owned()));
+        assert!(
+            !cmd.args
+                .contains(&"--dangerously-bypass-approvals-and-sandbox".to_owned())
+        );
+        assert!(cmd.args.contains(&"workspace-write".to_owned()));
+
+        assert!(
+            CodexAdapter
+                .headless_command(&HeadlessStageSpec {
+                    prompt: "net".to_owned(),
+                    worktree: Path::new("/tmp/repo").to_path_buf(),
+                    schema_json: "{}".to_owned(),
+                    schema_path: Path::new("/tmp/schema.json").to_path_buf(),
+                    permission_profile: HeadlessPermissionProfile::ReadOnly,
+                    network: true,
+                    max_cost_usd: None,
+                })
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn codex_parse_stage_reply_reads_jsonl_agent_message_and_direct_json() {
+        let jsonl = r#"{"type":"thread.started","thread_id":"t1"}
+{"type":"item.completed","item":{"id":"m1","type":"agent_message","text":"{\"schema_version\":1,\"status\":\"continue\",\"summary\":\"step 1\",\"next_action\":\"step 2\",\"approval_request\":null,\"handoff\":{}}"}}"#;
+        let parsed = CodexAdapter.parse_stage_reply(jsonl).expect("jsonl");
+        assert_eq!(parsed.status, toly_core::StageStatus::Continue);
+        assert_eq!(parsed.next_action, "step 2");
+
+        assert!(CodexAdapter.parse_stage_reply("").is_err());
+        assert!(CodexAdapter.parse_stage_reply("invalid").is_err());
     }
 
     #[test]

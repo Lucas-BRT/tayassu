@@ -146,8 +146,34 @@ pub enum StageStatus {
 pub struct ApprovalRequest {
     pub kind: String,
     pub target: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_approval_parameters")]
     pub parameters: BTreeMap<String, String>,
+}
+
+fn deserialize_approval_parameters<'de, D>(
+    deserializer: D,
+) -> Result<BTreeMap<String, String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Pair {
+        key: String,
+        value: String,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Repr {
+        Map(BTreeMap<String, String>),
+        Pairs(Vec<Pair>),
+    }
+
+    match Repr::deserialize(deserializer)? {
+        Repr::Map(map) => Ok(map),
+        Repr::Pairs(pairs) => Ok(pairs.into_iter().map(|p| (p.key, p.value)).collect()),
+    }
 }
 
 /// Single-use approval bound to the exact [`ApprovalRequest`] that was shown to the user.
@@ -364,6 +390,8 @@ pub struct TaskRecord {
     pub last_check_digest: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_snapshot: Option<WorktreeSnapshot>,
+    #[serde(default)]
+    pub partial_changes_pending: bool,
     pub updated_at: DateTime<Utc>,
 }
 
@@ -391,6 +419,7 @@ impl TaskRecord {
             same_action_streak: 0,
             last_check_digest: None,
             last_snapshot: None,
+            partial_changes_pending: false,
             updated_at: now,
         }
     }
@@ -448,6 +477,7 @@ impl TaskRecord {
             .is_some_and(|before| after_snapshot.changed_since(before));
         self.last_snapshot = Some(after_snapshot);
         self.last_handoff = Some(result.handoff);
+        self.partial_changes_pending = false;
         self.updated_at = now;
 
         if self.last_next_action.as_deref() == Some(result.next_action.as_str())
@@ -548,6 +578,11 @@ impl TaskRecord {
                 event: "enter_recovery",
             });
         }
+        let changed = self
+            .last_snapshot
+            .as_ref()
+            .is_some_and(|before| after_snapshot.changed_since(before));
+        self.partial_changes_pending |= changed;
         self.last_snapshot = Some(after_snapshot);
         self.state = TaskState::Recovering;
         self.updated_at = now;

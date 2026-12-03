@@ -26,4 +26,12 @@ pub enum ProviderError {
         #[source]
         source: std::io::Error,
     },
+
+    /// A headless stage produced an unparseable, wrong-schema, or oversized reply.
+    #[error("invalid headless stage reply: {0}")]
+    InvalidStageReply(String),
+
+    /// A requested task permission or limit cannot be enforced by this provider.
+    #[error("unsupported task option: {0}")]
+    UnsupportedTaskOption(String),
 }
