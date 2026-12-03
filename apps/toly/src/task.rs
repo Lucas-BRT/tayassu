@@ -33,18 +33,43 @@ const STAGE_RESULT_SCHEMA_JSON: &str = r#"{
     "summary": { "type": "string" },
     "next_action": { "type": "string" },
     "approval_request": {
-      "type": ["object", "null"],
-      "additionalProperties": false,
-      "required": ["kind", "target"],
-      "properties": {
-        "kind": { "type": "string" },
-        "target": { "type": "string" },
-        "parameters": { "type": "object", "additionalProperties": { "type": "string" } }
-      }
+      "anyOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "target", "parameters"],
+          "properties": {
+            "kind": { "type": "string" },
+            "target": { "type": "string" },
+            "parameters": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["key", "value"],
+                "properties": {
+                  "key": { "type": "string" },
+                  "value": { "type": "string" }
+                }
+              }
+            }
+          }
+        }
+      ]
     },
     "handoff": {
       "type": "object",
       "additionalProperties": false,
+      "required": [
+        "decisions_and_constraints",
+        "verified_facts",
+        "unverified_assumptions",
+        "changes",
+        "checks_run",
+        "dead_ends",
+        "retrieval_hints"
+      ],
       "properties": {
         "decisions_and_constraints": { "type": "array", "items": { "type": "string" } },
         "verified_facts": {

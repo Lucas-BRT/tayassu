@@ -146,8 +146,34 @@ pub enum StageStatus {
 pub struct ApprovalRequest {
     pub kind: String,
     pub target: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_approval_parameters")]
     pub parameters: BTreeMap<String, String>,
+}
+
+fn deserialize_approval_parameters<'de, D>(
+    deserializer: D,
+) -> Result<BTreeMap<String, String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Pair {
+        key: String,
+        value: String,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Repr {
+        Map(BTreeMap<String, String>),
+        Pairs(Vec<Pair>),
+    }
+
+    match Repr::deserialize(deserializer)? {
+        Repr::Map(map) => Ok(map),
+        Repr::Pairs(pairs) => Ok(pairs.into_iter().map(|p| (p.key, p.value)).collect()),
+    }
 }
 
 /// Single-use approval bound to the exact [`ApprovalRequest`] that was shown to the user.
