@@ -5,11 +5,14 @@ mod analytics;
 mod tests;
 mod view;
 
+use crate::ops::sessions::ListedSession;
 use chrono::Utc;
 use crossterm::event::{KeyCode, KeyModifiers};
+use std::collections::BTreeMap;
 use toly_core::{
     AccountId, AccountTelemetrySummary, SessionTelemetrySummary, SessionTurnPoint, TokenUsage,
 };
+use toly_providers::SessionState;
 use toly_store::{AutocompactSettings, TelemetryAggregateReport, TelemetryGroupBy, TelemetryStore};
 pub(in crate::tui) use view::{TelemetryFrame, side_panel_lines};
 
@@ -50,10 +53,42 @@ pub(in crate::tui) struct TelemetryState {
     pub(in crate::tui::telemetry) selected_group: usize,
     pub(in crate::tui::telemetry) store: TelemetryStore,
     pub(in crate::tui::telemetry) autocompact: AutocompactSettings,
+    pub(in crate::tui::telemetry) session_states: BTreeMap<AccountId, Vec<(String, SessionState)>>,
     pub(in crate::tui::telemetry) help: bool,
 }
 
 impl TelemetryState {
+    /// Updates live session activity states from the background session scanner.
+    pub(in crate::tui) fn set_session_states(&mut self, sessions: &[ListedSession]) {
+        self.session_states.clear();
+        for item in sessions {
+            let state = item.state();
+            if state == SessionState::Saved {
+                continue;
+            }
+            self.session_states
+                .entry(item.account_id.clone())
+                .or_default()
+                .push((item.session.id.as_str().to_owned(), state));
+        }
+    }
+
+    /// Resolves live activity state for a telemetry session (`exact` or Codex rollout suffix match).
+    #[must_use]
+    pub(in crate::tui::telemetry) fn session_state_for(
+        &self,
+        account_id: &AccountId,
+        session_id: &str,
+    ) -> SessionState {
+        let Some(entries) = self.session_states.get(account_id) else {
+            return SessionState::Saved;
+        };
+        entries
+            .iter()
+            .find(|(id, _)| session_id == id || session_id.ends_with(id.as_str()))
+            .map_or(SessionState::Saved, |(_, state)| *state)
+    }
+
     /// Updates the autocompact settings used for per-model BRT advisory display.
     pub(in crate::tui) fn set_autocompact(&mut self, settings: AutocompactSettings) {
         self.autocompact = settings;

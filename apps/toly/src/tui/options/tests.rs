@@ -369,6 +369,46 @@ fn draw_options(state: &OptionsState, plan: &Result<RunPlan, String>) -> String 
     })
 }
 
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(24))]
+
+    #[test]
+    fn options_screen_invariants_hold_for_arbitrary_keys(
+        keys in proptest::collection::vec(0usize..7, 0..24),
+    ) {
+        use crate::tui::testing::assert_frame_invariants;
+
+        let fixture = Fixture::new();
+        let mut state = fixture.open();
+        let palette = [
+            KeyCode::Down,
+            KeyCode::Up,
+            KeyCode::Left,
+            KeyCode::Right,
+            KeyCode::Enter,
+            KeyCode::Char('?'),
+            KeyCode::Esc,
+        ];
+        for idx in keys {
+            let _ = fixture.press(&mut state, palette[idx]);
+        }
+
+        let theme = Theme::default();
+        let plan = Ok(plan());
+        assert_frame_invariants(80, 24, &["toly > Run"], |frame| {
+            OptionsFrame {
+                state: &state,
+                data: fixture.data(),
+                theme: &theme,
+                plan: &plan,
+                default_policy: "most-quota (project)",
+                now: now(),
+            }
+            .render(frame);
+        });
+    }
+}
+
 #[test]
 fn the_options_show_who_would_run_and_the_same_command() {
     let fixture = Fixture::new();

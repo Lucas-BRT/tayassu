@@ -375,18 +375,18 @@ impl TelemetryFrame<'_> {
         };
         let total_width = usize::from(area.width);
         let show_write_out = total_width >= 72;
-        let fixed_cols = if show_write_out { 41 } else { 27 };
+        let fixed_cols = if show_write_out { 43 } else { 29 };
         let flex = total_width.saturating_sub(fixed_cols);
         let id_w = (flex / 2).clamp(12, 20);
         let model_w = flex.saturating_sub(id_w).clamp(14, 24);
         let col_header = if show_write_out {
             format!(
-                "  {:<id_w$} {:<model_w$} {:>4} {:>4} {:>6} {:>6} {:>6} {:>6}",
+                "    {:<id_w$} {:<model_w$} {:>4} {:>4} {:>6} {:>6} {:>6} {:>6}",
                 "Session", "Model", "Turn", "Hit%", "Read", "Write", "Out", "Ctx"
             )
         } else {
             format!(
-                "  {:<id_w$} {:<model_w$} {:>4} {:>4} {:>6} {:>6}",
+                "    {:<id_w$} {:<model_w$} {:>4} {:>4} {:>6} {:>6}",
                 "Session", "Model", "Turn", "Hit%", "Read", "Ctx"
             )
         };
@@ -427,16 +427,36 @@ impl TelemetryFrame<'_> {
                 } else {
                     "  "
                 };
-                let row =
-                    format_session_row(session, marker, id_w, model_w, show_write_out, total_width);
-                let line = Line::raw(row);
-                lines.push(if selected && focused {
-                    line.style(self.theme.selected())
-                } else if selected {
-                    line.style(self.theme.ink())
+                let activity = self
+                    .state
+                    .session_state_for(&item.account_id, &session.session_id);
+                let (badge, badge_style) = match activity {
+                    toly_providers::SessionState::Active => ("● ", self.theme.leaf()),
+                    toly_providers::SessionState::LikelyActive => ("◐ ", self.theme.warn()),
+                    toly_providers::SessionState::Saved => ("  ", self.theme.muted()),
+                };
+                let rest = format_session_row(
+                    session,
+                    id_w,
+                    model_w,
+                    show_write_out,
+                    total_width.saturating_sub(4),
+                );
+                let line = if selected && focused {
+                    Line::styled(format!("{marker}{badge}{rest}"), self.theme.selected())
                 } else {
-                    line
-                });
+                    let row_style = if selected {
+                        self.theme.ink()
+                    } else {
+                        ratatui::style::Style::default()
+                    };
+                    Line::from(vec![
+                        Span::styled(marker, row_style),
+                        Span::styled(badge, badge_style),
+                        Span::styled(rest, row_style),
+                    ])
+                };
+                lines.push(line);
             }
         }
         frame.render_widget(Paragraph::new(lines), area);
@@ -814,11 +834,10 @@ impl TelemetryFrame<'_> {
 
 fn format_session_row(
     session: &toly_core::SessionTelemetrySummary,
-    marker: &str,
     id_w: usize,
     model_w: usize,
     show_write_out: bool,
-    total_width: usize,
+    rest_width: usize,
 ) -> String {
     let id_short = truncate(&session.session_id, id_w);
     let model = truncate(session.model.as_deref().unwrap_or("-"), model_w);
@@ -833,7 +852,7 @@ fn format_session_row(
         .map_or_else(|| "-".to_owned(), |c| compact_tokens(c.context_tokens));
     let mut row = if show_write_out {
         format!(
-            "{marker}{id_short:<id_w$} {model:<model_w$} {:>4} {:>4} {:>6} {:>6} {:>6} {:>6}{cmp_badge}",
+            "{id_short:<id_w$} {model:<model_w$} {:>4} {:>4} {:>6} {:>6} {:>6} {:>6}{cmp_badge}",
             session.turns,
             format_hit(&session.usage),
             compact_tokens(session.usage.cache_read),
@@ -843,15 +862,16 @@ fn format_session_row(
         )
     } else {
         format!(
-            "{marker}{id_short:<id_w$} {model:<model_w$} {:>4} {:>4} {:>6} {:>6}{cmp_badge}",
+            "{id_short:<id_w$} {model:<model_w$} {:>4} {:>4} {:>6} {:>6}{cmp_badge}",
             session.turns,
             format_hit(&session.usage),
             compact_tokens(session.usage.cache_read),
             ctx_short,
         )
     };
-    if row.len() < total_width {
-        row.push_str(&" ".repeat(total_width - row.len()));
+    let cols = row.chars().count();
+    if cols < rest_width {
+        row.push_str(&" ".repeat(rest_width - cols));
     }
     row
 }

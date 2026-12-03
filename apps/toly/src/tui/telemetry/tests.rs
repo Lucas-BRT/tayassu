@@ -146,6 +146,62 @@ fn telemetry_observer_renders_totals_and_recent_sessions() {
 }
 
 #[test]
+fn telemetry_observer_shows_active_and_recent_session_badges() {
+    use crate::ops::sessions::ListedSession;
+    use crate::tui::testing::{VIEWPORTS, assert_frame_invariants};
+    use chrono::Utc;
+    use toly_providers::{ProviderSession, SessionState};
+
+    let mut summaries = sample_summaries();
+    let account_id = summaries[0].account_id.clone();
+    let mut rollout_session = summaries[0].recent_sessions[0].clone();
+    rollout_session.session_id =
+        "rollout-2026-12-02-01a23442-f554-7b30-a605-bd5f8417fe6d".to_owned();
+    summaries[0].recent_sessions.push(rollout_session);
+
+    let mut state = TelemetryState::default();
+    state.set_summaries(summaries, None);
+    state.set_session_states(&[
+        ListedSession {
+            account_id: account_id.clone(),
+            provider: ProviderKind::Claude,
+            session: ProviderSession {
+                id: "ses_abc123".parse().expect("id"),
+                title: None,
+                directory: None,
+                updated_at: Utc::now(),
+                state: SessionState::Active,
+            },
+            account_active_pids: 1,
+        },
+        ListedSession {
+            account_id,
+            provider: ProviderKind::Codex,
+            session: ProviderSession {
+                id: "01a23442-f554-7b30-a605-bd5f8417fe6d".parse().expect("id"),
+                title: None,
+                directory: None,
+                updated_at: Utc::now(),
+                state: SessionState::LikelyActive,
+            },
+            account_active_pids: 1,
+        },
+    ]);
+
+    let theme = Theme::default();
+    for &(w, h) in &VIEWPORTS {
+        let text = assert_frame_invariants(w, h, &["Telemetry", "●", "◐"], |frame| {
+            TelemetryFrame {
+                state: &state,
+                theme: &theme,
+            }
+            .render(frame, frame.area());
+        });
+        assert!(text.contains("● ses_abc123"), "{text}");
+    }
+}
+
+#[test]
 fn captured_view_groups_by_dimension_and_renders_savings_and_charts() {
     use chrono::{TimeZone, Utc};
     use toly_store::{CompactionEventRecord, TelemetryGroupBy, TelemetryStore};
