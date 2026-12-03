@@ -22,6 +22,8 @@ pub struct Task {
 enum TaskAction {
     /// Validate a task file and initialize (or preview with `--dry-run`) a staged task.
     Start(Start),
+    /// Execute one stage of a `ready` task using the first eligible headless provider.
+    Step(Step),
     /// Show the status of one task or list all persisted tasks.
     Status(Status),
     /// Cancel a non-terminal task.
@@ -51,6 +53,15 @@ struct Status {
 }
 
 #[derive(Debug, Args)]
+struct Step {
+    /// Task identifier.
+    id: TaskId,
+    /// Override worktree directory when `task.toml` uses a relative path.
+    #[arg(long)]
+    worktree: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
 struct IdArg {
     /// Task identifier.
     id: TaskId,
@@ -73,6 +84,7 @@ impl Execute for Task {
         let store = task_store(app);
         match self.action {
             TaskAction::Start(cmd) => start_task(app, &store, cmd, out),
+            TaskAction::Step(cmd) => step_task(app, &store, &cmd, out),
             TaskAction::Status(cmd) => status_task(&store, cmd, out),
             TaskAction::Cancel(cmd) => cancel_task(&store, &cmd.id, out),
             TaskAction::Resume(cmd) => resume_task(&store, &cmd, out),
@@ -164,6 +176,20 @@ fn start_task(app: &App, store: &TaskStore, cmd: Start, out: &mut dyn Write) -> 
         "{}: {} (stage {}/{})",
         record.id, record.state, record.stage, record.max_stages
     )?;
+    Ok(())
+}
+
+fn step_task(app: &mut App, store: &TaskStore, cmd: &Step, out: &mut dyn Write) -> Result<()> {
+    let spec = store.load_spec(&cmd.id)?;
+    let raw_worktree = cmd.worktree.as_ref().unwrap_or(&spec.worktree);
+    let canonical_worktree = fs::canonicalize(raw_worktree).with_context(|| {
+        format!(
+            "failed to resolve task worktree '{}'",
+            raw_worktree.display()
+        )
+    })?;
+    ensure_git_worktree(&canonical_worktree)?;
+    crate::task::execute_single_stage(app, store, &cmd.id, &canonical_worktree, out)?;
     Ok(())
 }
 
@@ -446,5 +472,85 @@ accounts = ["claude-work"]
         let removed = run_task(&mut app, TaskAction::Rm(IdArg { id: id.clone() }));
         assert!(removed.contains("removed task demo-task"));
         assert!(!store.task_dir(&id).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn step_executes_fake_claude_stage_and_passes_checks() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TempDir::new().expect("tempdir");
+        let worktree = dir.path().join("repo");
+        fs::create_dir_all(&worktree).expect("mkdir");
+        init_git_repo(&worktree);
+
+        let fake_bin = dir.path().join("fake-claude.sh");
+        fs::write(
+            &fake_bin,
+            "#!/bin/sh\nprintf '%s\\n' '{\"schema_version\":1,\"status\":\"done\",\"summary\":\"ok\",\"next_action\":\"done\",\"approval_request\":null,\"handoff\":{}}'\n",
+        )
+        .expect("write fake bin");
+        let mut perms = fs::metadata(&fake_bin).expect("meta").permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&fake_bin, perms).expect("chmod");
+
+        let mut app = test_app(dir.path());
+        app.config.accounts[0].binary_override = Some(fake_bin.display().to_string());
+        app.config
+            .save_atomic(&app.paths.config_file)
+            .expect("save config");
+        app.state
+            .save_atomic(&app.paths.state_file)
+            .expect("save state");
+
+        let task_file = dir.path().join("task.toml");
+        fs::write(
+            &task_file,
+            format!(
+                r#"
+version = 1
+objective = "Verify stage 1"
+done_when = "Check passes"
+worktree = "{}"
+
+[routing]
+accounts = ["claude-work"]
+
+[[checks]]
+name = "ok-check"
+command = ["sh", "-c", "true"]
+"#,
+                worktree.display()
+            ),
+        )
+        .expect("write task");
+
+        let id: TaskId = "stage-task".parse().expect("id");
+        run_task(
+            &mut app,
+            TaskAction::Start(Start {
+                file: task_file,
+                id: Some(id.clone()),
+                dry_run: false,
+            }),
+        );
+        let stepped = run_task(
+            &mut app,
+            TaskAction::Step(Step {
+                id: id.clone(),
+                worktree: Some(worktree),
+            }),
+        );
+        assert!(stepped.contains("stage-task: completed"));
+
+        let store = task_store(&app);
+        assert_eq!(
+            store.load_state(&id).expect("state").state,
+            TaskState::Completed
+        );
+        let stage_dir = store.task_dir(&id).join("stages/1");
+        assert!(stage_dir.join("prompt.txt").exists());
+        assert!(stage_dir.join("stdout.txt").exists());
+        assert!(stage_dir.join("result.json").exists());
     }
 }

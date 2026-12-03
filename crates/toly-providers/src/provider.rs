@@ -10,7 +10,7 @@ use crate::process::Caller;
 use crate::translation::ArgDialect;
 use chrono::{DateTime, Utc};
 use std::path::{Path, PathBuf};
-use toly_core::{ModelBucket, ProviderKind, SessionId};
+use toly_core::{ModelBucket, ProviderKind, SessionId, StageResult};
 
 /// The part of a provider that all of them have.
 pub trait Provider: Send + Sync {
@@ -38,6 +38,52 @@ pub trait Provider: Send + Sync {
     fn compaction_control(&self) -> Option<&dyn CompactionControl> {
         None
     }
+
+    /// Optional non-interactive stage runner for `toly task`.
+    fn headless_adapter(&self) -> Option<&dyn HeadlessAdapter> {
+        None
+    }
+}
+
+/// Sandbox profile requested for a headless task stage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeadlessPermissionProfile {
+    ReadOnly,
+    WorkspaceWrite,
+}
+
+/// Inputs required to build a single non-interactive stage invocation.
+#[derive(Debug, Clone)]
+pub struct HeadlessStageSpec {
+    pub prompt: String,
+    pub schema_json: String,
+    pub permission_profile: HeadlessPermissionProfile,
+    pub network: bool,
+    pub max_cost_usd: Option<f64>,
+}
+
+/// CLI arguments produced by a [`HeadlessAdapter`] for one stage attempt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeadlessCommand {
+    pub args: Vec<String>,
+}
+
+/// Optional capability for providers that support structured non-interactive `toly task` stages.
+pub trait HeadlessAdapter: Send + Sync {
+    /// Builds CLI arguments enforcing `stage` permissions and structured JSON output.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProviderError::UnsupportedTaskOption`] when a requested constraint cannot be enforced.
+    fn headless_command(&self, stage: &HeadlessStageSpec)
+    -> Result<HeadlessCommand, ProviderError>;
+
+    /// Extracts and validates [`StageResult`] from captured `stdout`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProviderError::InvalidStageReply`] if output is not valid or fails schema bounds.
+    fn parse_stage_reply(&self, stdout: &str) -> Result<StageResult, ProviderError>;
 }
 
 /// Parameters for triggering compaction on an existing provider session.

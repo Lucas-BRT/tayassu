@@ -14,6 +14,7 @@ mod probing;
 mod release;
 mod render;
 mod run;
+mod task;
 mod tui;
 
 use anyhow::{Context, Result, bail};

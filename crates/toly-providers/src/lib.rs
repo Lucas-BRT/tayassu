@@ -29,8 +29,8 @@ pub use migration::{
 };
 pub use provider::{
     AuthFlow, CompactionControl, CompactionOutcome, CompactionRequest, CredentialTransfer,
-    FailedRun, HostToken, LaunchRules, Provider, ProviderSession, SessionCatalog, SessionQuery,
-    SessionState,
+    FailedRun, HeadlessAdapter, HeadlessCommand, HeadlessPermissionProfile, HeadlessStageSpec,
+    HostToken, LaunchRules, Provider, ProviderSession, SessionCatalog, SessionQuery, SessionState,
 };
 pub use translation::{
     ArgDialect, LaunchIntent, Loss, LossKind, Translation, is_headless, model_asked_for,
