@@ -1,7 +1,9 @@
 //! What is asked of one run.
 
 use anyhow::{Context, Result};
-use toly_core::{AccountId, ChainName, ModelBucket, ProviderKind, ResumeMode, SelectionPolicy};
+use toly_core::{
+    AccountId, AutocompactMode, ChainName, ModelBucket, ProviderKind, ResumeMode, SelectionPolicy,
+};
 use toly_providers::{AdapterRegistry, resume_arguments, resumes_conversation};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -11,6 +13,7 @@ pub(crate) struct RunRequest {
     pub(crate) chain: Option<ChainName>,
     pub(crate) model: Option<ModelBucket>,
     pub(crate) policy: Option<SelectionPolicy>,
+    pub(crate) autocompact: Option<AutocompactMode>,
     pub(crate) dry_run: bool,
     pub(crate) require_quota: bool,
     pub(crate) failover: bool,

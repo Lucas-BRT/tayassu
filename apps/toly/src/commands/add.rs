@@ -12,6 +12,7 @@ use toly_core::{
 
 /// Register an account, prepare its isolated profile and log in.
 #[derive(Debug, Args)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct Add {
     /// Provider kind (`agy`, `claude`, `codex`, `copilot`, `opencode`).
     #[arg(add = ArgValueCandidates::new(provider_candidates))]
@@ -36,6 +37,11 @@ pub struct Add {
     /// for them only `gh` is separated.
     #[arg(long)]
     isolate_tools: bool,
+    /// Block desktop keyring (Secret Service / D-Bus) access for this account so logins fall
+    /// back to files in the isolated profile. Also disables D-Bus notifications and keyring
+    /// credential helpers for commands launched in this account.
+    #[arg(long)]
+    isolate_keyring: bool,
     /// Delete the login saved in a profile folder left from before under this name.
     /// Without it, adding such a name is refused.
     #[arg(long)]
@@ -55,6 +61,7 @@ impl Execute for Add {
             binary: self.binary,
             share: self.share,
             isolate_tools: self.isolate_tools,
+            isolate_keyring: self.isolate_keyring,
             replace_login: self.replace_login,
         };
         let account = register(app, new, out)?;

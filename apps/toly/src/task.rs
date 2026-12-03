@@ -594,6 +594,7 @@ fn headless_run_request(
         dry_run: false,
         resume: None,
         model: None,
+        autocompact: None,
         args,
     }
 }

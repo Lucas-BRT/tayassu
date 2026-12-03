@@ -3,6 +3,7 @@
 //! Only numeric token, cache, context-occupancy, timing, cost, model, and timestamp
 //! fields are read. Prompt, thinking, and response text are never retained.
 
+use crate::opencode_telemetry::{collect_sessions_from_db, parse_export_bytes};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -11,14 +12,14 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 use toly_core::{
     AccountConfig, AccountTelemetrySummary, ContextOccupancy, ProviderKind,
-    SessionTelemetrySummary, TokenUsage,
+    SessionTelemetrySummary, TokenUsage, default_model_profile,
 };
 use toly_providers::ProfileEnvironment;
 
 /// Default maximum number of newest session files scanned per account.
 pub const DEFAULT_MAX_TELEMETRY_SESSIONS: usize = 20;
-/// Maximum size of a single session log file read into memory (32 MiB).
-const MAX_SESSION_FILE_BYTES: u64 = 32 * 1024 * 1024;
+/// Maximum size of a single session log file read into memory (64 MiB).
+const MAX_SESSION_FILE_BYTES: u64 = 64 * 1024 * 1024;
 /// Maximum directory depth when walking nested session directories (e.g. Codex `YYYY/MM/DD`).
 const MAX_SCAN_DEPTH: usize = 4;
 
@@ -35,60 +36,51 @@ pub fn collect_account_telemetry(
     }
 
     let state_root = profile.state_root();
-    let files = match account.provider {
-        ProviderKind::Claude => collect_newest_jsonl(&state_root.join("projects"), 2, max_sessions),
-        ProviderKind::Codex => {
-            collect_newest_jsonl(&state_root.join("sessions"), MAX_SCAN_DEPTH, max_sessions)
-        }
-        ProviderKind::Agy => collect_agy_transcripts(
-            &state_root.join(".gemini/antigravity-cli/brain"),
-            max_sessions,
-        ),
-        ProviderKind::Copilot | ProviderKind::Opencode => Vec::new(),
+    let mut sessions = if account.provider == ProviderKind::Opencode {
+        collect_sessions_from_db(&state_root, max_sessions)
+    } else {
+        let files = match account.provider {
+            ProviderKind::Claude => {
+                collect_newest_jsonl(&state_root.join("projects"), 2, max_sessions)
+            }
+            ProviderKind::Codex => {
+                collect_newest_jsonl(&state_root.join("sessions"), MAX_SCAN_DEPTH, max_sessions)
+            }
+            ProviderKind::Agy => collect_agy_transcripts(
+                &state_root.join(".gemini/antigravity-cli/brain"),
+                max_sessions,
+            ),
+            ProviderKind::Copilot => {
+                collect_copilot_events(&state_root.join("session-state"), max_sessions)
+            }
+            ProviderKind::Opencode => Vec::new(),
+        };
+        collect_file_sessions(account.provider, files)
     };
 
-    let mut sessions = Vec::new();
     let mut ttft_sum: u128 = 0;
     let mut ttft_count: u64 = 0;
     let mut total_cost: f64 = 0.0;
     let mut has_cost = false;
 
-    for (session_id, path) in files {
-        let Ok(meta) = fs::metadata(&path) else {
-            continue;
-        };
-        if meta.len() > MAX_SESSION_FILE_BYTES {
-            continue;
+    for session in &sessions {
+        summary.turns = summary.turns.saturating_add(session.turns);
+        summary.usage.add_assign(&session.usage);
+        if let Some(cost) = session.reported_cost_usd {
+            total_cost += cost;
+            has_cost = true;
         }
-        let Ok(bytes) = fs::read(&path) else {
-            continue;
-        };
-        let parsed = match account.provider {
-            ProviderKind::Claude => parse_claude_transcript_bytes(&session_id, &bytes),
-            ProviderKind::Codex => parse_codex_rollout_bytes(&session_id, &bytes),
-            ProviderKind::Agy => parse_agy_transcript_bytes(&session_id, &bytes),
-            ProviderKind::Copilot | ProviderKind::Opencode => None,
-        };
-        if let Some(session) = parsed {
-            summary.turns = summary.turns.saturating_add(session.turns);
-            summary.usage.add_assign(&session.usage);
-            if let Some(cost) = session.reported_cost_usd {
-                total_cost += cost;
-                has_cost = true;
-            }
-            if let Some(ttft) = session.avg_ttft_ms {
-                ttft_sum = ttft_sum.saturating_add(u128::from(ttft));
-                ttft_count = ttft_count.saturating_add(1);
-            }
-            if session.last_activity > summary.last_activity {
-                summary.last_activity = session.last_activity;
-                if session.latest_context.is_some() {
-                    summary.latest_context = session.latest_context;
-                }
-            } else if summary.latest_context.is_none() {
+        if let Some(ttft) = session.avg_ttft_ms {
+            ttft_sum = ttft_sum.saturating_add(u128::from(ttft));
+            ttft_count = ttft_count.saturating_add(1);
+        }
+        if session.last_activity > summary.last_activity {
+            summary.last_activity = session.last_activity;
+            if session.latest_context.is_some() {
                 summary.latest_context = session.latest_context;
             }
-            sessions.push(session);
+        } else if summary.latest_context.is_none() {
+            summary.latest_context = session.latest_context;
         }
     }
 
@@ -102,6 +94,29 @@ pub fn collect_account_telemetry(
     summary
 }
 
+fn collect_file_sessions(
+    provider: ProviderKind,
+    files: Vec<(String, PathBuf)>,
+) -> Vec<SessionTelemetrySummary> {
+    files
+        .into_iter()
+        .filter_map(|(session_id, path)| {
+            let meta = fs::metadata(&path).ok()?;
+            if meta.len() > MAX_SESSION_FILE_BYTES {
+                return None;
+            }
+            let bytes = fs::read(&path).ok()?;
+            match provider {
+                ProviderKind::Claude => parse_claude_transcript_bytes(&session_id, &bytes),
+                ProviderKind::Codex => parse_codex_rollout_bytes(&session_id, &bytes),
+                ProviderKind::Agy => parse_agy_transcript_bytes(&session_id, &bytes),
+                ProviderKind::Copilot => parse_copilot_events_bytes(&session_id, &bytes),
+                ProviderKind::Opencode => None,
+            }
+        })
+        .collect()
+}
+
 /// Parses Claude Code project `.jsonl` transcript bytes into a session telemetry summary.
 #[must_use]
 pub fn parse_claude_transcript_bytes(
@@ -113,11 +128,17 @@ pub fn parse_claude_transcript_bytes(
         session_id: session_id.to_owned(),
         ..SessionTelemetrySummary::default()
     };
+    let mut cost_sum: f64 = 0.0;
+    let mut has_cost = false;
 
     for line in text.lines() {
         let Ok(obj) = serde_json::from_str::<Value>(line) else {
             continue;
         };
+        if let Some(cost) = obj.get("costUSD").and_then(Value::as_f64) {
+            cost_sum += cost;
+            has_cost = true;
+        }
         let Some(msg) = obj.get("message").and_then(Value::as_object) else {
             continue;
         };
@@ -186,6 +207,7 @@ pub fn parse_claude_transcript_bytes(
         }
     }
 
+    summary.reported_cost_usd = has_cost.then_some(cost_sum);
     (summary.turns > 0).then_some(summary)
 }
 
@@ -323,97 +345,93 @@ pub fn parse_agy_transcript_bytes(
             reasoning_output: 0,
         };
         let ts = obj.get("created_at").and_then(parse_timestamp);
+        if let Some(model) = obj.get("model").and_then(Value::as_str) {
+            summary.model = Some(model.to_owned());
+        }
+        let window =
+            default_model_profile(ProviderKind::Agy, summary.model.as_deref()).context_window;
         summary.record_turn(
             ts,
             turn_usage,
             Some(ContextOccupancy {
                 context_tokens: input.saturating_add(cache_read),
-                context_window: None,
+                context_window: Some(window),
             }),
         );
-        if let Some(model) = obj.get("model").and_then(Value::as_str) {
-            summary.model = Some(model.to_owned());
-        }
     }
 
     (summary.turns > 0).then_some(summary)
 }
 
-/// Parses `opencode export <session_id>` JSON bytes into a session telemetry summary.
+/// Parses GitHub Copilot CLI `events.jsonl` bytes into a session telemetry summary.
 #[must_use]
-pub fn parse_opencode_export_bytes(
+pub fn parse_copilot_events_bytes(
     session_id: &str,
     bytes: &[u8],
 ) -> Option<SessionTelemetrySummary> {
-    let root = serde_json::from_slice::<Value>(bytes).ok()?;
-    let messages = root.get("messages").and_then(Value::as_array)?;
+    let text = std::str::from_utf8(bytes).ok()?;
     let mut summary = SessionTelemetrySummary {
         session_id: session_id.to_owned(),
         ..SessionTelemetrySummary::default()
     };
+    let mut current_window: Option<u64> = None;
     let mut ttft_sum: u128 = 0;
     let mut ttft_count: u64 = 0;
-    let mut cost_sum: f64 = 0.0;
-    let mut has_cost = false;
 
-    for msg in messages {
-        let Some(tokens) = msg.get("tokens").and_then(Value::as_object) else {
+    for line in text.lines() {
+        let Ok(obj) = serde_json::from_str::<Value>(line) else {
             continue;
         };
-        let input = tokens.get("input").and_then(Value::as_u64).unwrap_or(0);
-        let output = tokens.get("output").and_then(Value::as_u64).unwrap_or(0);
-        let reasoning = tokens.get("reasoning").and_then(Value::as_u64).unwrap_or(0);
-        let cache = tokens.get("cache").and_then(Value::as_object);
-        let cache_read = cache
-            .and_then(|c| c.get("read"))
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        let cache_write = cache
-            .and_then(|c| c.get("write"))
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-
-        let turn_usage = TokenUsage {
-            uncached_input: input,
-            cache_read,
-            cache_write_5m: 0,
-            cache_write_1h: 0,
-            cache_write_unknown: cache_write,
-            output,
-            reasoning_output: reasoning,
+        let Some(event_type) = obj.get("type").and_then(Value::as_str) else {
+            continue;
         };
-        let mut ts = None;
-        if let Some(cost) = msg.get("cost").and_then(Value::as_f64) {
-            cost_sum += cost;
-            has_cost = true;
+        let Some(data) = obj.get("data").and_then(Value::as_object) else {
+            continue;
+        };
+
+        if event_type == "model.turn_started" {
+            if let Some(limit) = data
+                .get("modelInfo")
+                .and_then(|info| info.get("capabilities"))
+                .and_then(|cap| cap.get("limits"))
+                .and_then(|limits| limits.get("max_context_window_tokens"))
+                .and_then(Value::as_u64)
+            {
+                current_window = Some(limit);
+            }
+            continue;
         }
-        if let Some(model) = msg.get("modelID").and_then(Value::as_str) {
+        if event_type != "model.model_call_success" {
+            continue;
+        }
+
+        let Some(turn_usage) = parse_copilot_turn_usage(data) else {
+            continue;
+        };
+        if let Some(model) = data
+            .get("modelCall")
+            .and_then(|call| call.get("model"))
+            .and_then(Value::as_str)
+        {
             summary.model = Some(model.to_owned());
         }
-        if let Some(time) = msg.get("time").and_then(Value::as_object) {
-            if let (Some(created), Some(first)) = (
-                time.get("created").and_then(Value::as_i64),
-                time.get("firstToken").and_then(Value::as_i64),
-            ) && first >= created
-            {
-                let ttft = u64::try_from(first - created).unwrap_or(0);
-                ttft_sum = ttft_sum.saturating_add(u128::from(ttft));
-                ttft_count = ttft_count.saturating_add(1);
-            }
-            if let Some(ms) = time
-                .get("completed")
-                .or_else(|| time.get("created"))
-                .and_then(Value::as_i64)
-            {
-                ts = DateTime::from_timestamp_millis(ms);
-            }
+        if let Some(ttft_ms) = data
+            .get("ttftMs")
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite() && *v >= 0.0)
+        {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let rounded = ttft_ms.round() as u64;
+            ttft_sum = ttft_sum.saturating_add(u128::from(rounded));
+            ttft_count = ttft_count.saturating_add(1);
         }
+        let ts = obj.get("timestamp").and_then(parse_timestamp);
         summary.record_turn(
             ts,
             turn_usage,
             Some(ContextOccupancy {
                 context_tokens: turn_usage.total_input(),
-                context_window: None,
+                context_window: current_window,
             }),
         );
     }
@@ -424,8 +442,81 @@ pub fn parse_opencode_export_bytes(
     summary.avg_ttft_ms = u64::try_from(ttft_sum.checked_div(u128::from(ttft_count)).unwrap_or(0))
         .ok()
         .filter(|_| ttft_count > 0);
-    summary.reported_cost_usd = has_cost.then_some(cost_sum);
     Some(summary)
+}
+
+fn parse_copilot_turn_usage(data: &serde_json::Map<String, Value>) -> Option<TokenUsage> {
+    let response_usage = data.get("responseUsage").and_then(Value::as_object);
+    let reasoning_output = response_usage
+        .and_then(|u| u.get("completion_tokens_details"))
+        .and_then(|d| d.get("reasoning_tokens"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+
+    if let Some(details) = data
+        .get("copilotUsage")
+        .and_then(|c| c.get("token_details"))
+        .and_then(Value::as_array)
+        && !details.is_empty()
+    {
+        let mut usage = TokenUsage {
+            reasoning_output,
+            ..TokenUsage::default()
+        };
+        for item in details {
+            let count = item.get("token_count").and_then(Value::as_u64).unwrap_or(0);
+            match item.get("token_type").and_then(Value::as_str) {
+                Some("input") => usage.uncached_input = usage.uncached_input.saturating_add(count),
+                Some("cache_read") => usage.cache_read = usage.cache_read.saturating_add(count),
+                Some("cache_write") => {
+                    usage.cache_write_unknown = usage.cache_write_unknown.saturating_add(count);
+                }
+                Some("output") => usage.output = usage.output.saturating_add(count),
+                _ => {}
+            }
+        }
+        return Some(usage);
+    }
+
+    let usage = response_usage?;
+    let prompt = usage
+        .get("prompt_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let prompt_details = usage
+        .get("prompt_tokens_details")
+        .and_then(Value::as_object);
+    let cache_read = prompt_details
+        .and_then(|d| d.get("cached_tokens"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let cache_write = prompt_details
+        .and_then(|d| d.get("cache_creation_tokens"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let uncached = prompt.saturating_sub(cache_read.saturating_add(cache_write));
+    let output = usage
+        .get("completion_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    Some(TokenUsage {
+        uncached_input: uncached,
+        cache_read,
+        cache_write_5m: 0,
+        cache_write_1h: 0,
+        cache_write_unknown: cache_write,
+        output,
+        reasoning_output,
+    })
+}
+
+/// Parses `opencode export <session_id>` JSON bytes into a session telemetry summary.
+#[must_use]
+pub fn parse_opencode_export_bytes(
+    session_id: &str,
+    bytes: &[u8],
+) -> Option<SessionTelemetrySummary> {
+    parse_export_bytes(session_id, bytes)
 }
 
 /// Standard Claude context window size (200k tokens).
@@ -489,7 +580,19 @@ fn walk_jsonl(dir: &Path, depth_left: usize, out: &mut Vec<(SystemTime, String, 
 }
 
 fn collect_agy_transcripts(brain_dir: &Path, limit: usize) -> Vec<(String, PathBuf)> {
-    let Ok(entries) = fs::read_dir(brain_dir) else {
+    collect_named_session_files(brain_dir, ".system_generated/logs/transcript.jsonl", limit)
+}
+
+fn collect_copilot_events(session_state_dir: &Path, limit: usize) -> Vec<(String, PathBuf)> {
+    collect_named_session_files(session_state_dir, "events.jsonl", limit)
+}
+
+fn collect_named_session_files(
+    root: &Path,
+    rel_file: &str,
+    limit: usize,
+) -> Vec<(String, PathBuf)> {
+    let Ok(entries) = fs::read_dir(root) else {
         return Vec::new();
     };
     let mut found: Vec<(SystemTime, String, PathBuf)> = Vec::new();
@@ -498,8 +601,8 @@ fn collect_agy_transcripts(brain_dir: &Path, limit: usize) -> Vec<(String, PathB
         if !dir.is_dir() {
             continue;
         }
-        let transcript = dir.join(".system_generated/logs/transcript.jsonl");
-        if let Ok(meta) = fs::metadata(&transcript)
+        let candidate = dir.join(rel_file);
+        if let Ok(meta) = fs::metadata(&candidate)
             && meta.is_file()
         {
             let id = dir
@@ -508,7 +611,7 @@ fn collect_agy_transcripts(brain_dir: &Path, limit: usize) -> Vec<(String, PathB
                 .unwrap_or("unknown")
                 .to_owned();
             let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-            found.push((modified, id, transcript));
+            found.push((modified, id, candidate));
         }
     }
     found.sort_by_key(|item| std::cmp::Reverse(item.0));
@@ -585,6 +688,10 @@ mod tests {
         assert_eq!(parsed_agy.usage.uncached_input, 21_498);
         assert_eq!(parsed_agy.usage.cache_read, 5_000);
         assert_eq!(parsed_agy.usage.output, 483);
+        assert_eq!(
+            parsed_agy.latest_context.and_then(|c| c.context_window),
+            Some(1_000_000)
+        );
 
         let opencode = r#"{"messages":[{"modelID":"claude-sonnet","cost":0.015,"tokens":{"input":1722,"output":1002,"reasoning":955,"cache":{"read":119680,"write":0}},"time":{"created":1000,"firstToken":3200,"completed":5000}}]}"#;
         let parsed_oc = parse_opencode_export_bytes("ses_1", opencode.as_bytes()).expect("oc");
@@ -592,5 +699,30 @@ mod tests {
         assert_eq!(parsed_oc.usage.reasoning_output, 955);
         assert_eq!(parsed_oc.avg_ttft_ms, Some(2200));
         assert_eq!(parsed_oc.reported_cost_usd, Some(0.015));
+    }
+
+    #[test]
+    fn parses_copilot_events_with_ttft_reasoning_and_window() {
+        let jsonl = concat!(
+            r#"{"type":"model.turn_started","data":{"model":"gpt-5.4-nano","modelInfo":{"capabilities":{"limits":{"max_context_window_tokens":128000}}}}}"#,
+            "\n",
+            r#"{"timestamp":"2026-11-25T02:48:30.832Z","type":"model.model_call_success","data":{"ttftMs":883.4,"modelCall":{"model":"gpt-5.4-nano"},"responseUsage":{"completion_tokens_details":{"reasoning_tokens":21}},"copilotUsage":{"token_details":[{"token_type":"input","token_count":1410},{"token_type":"cache_read","token_count":400},{"token_type":"cache_write","token_count":100},{"token_type":"output","token_count":59}]}}}"#,
+            "\n",
+            r#"{"timestamp":"2026-11-25T02:49:30.000Z","type":"model.model_call_success","data":{"ttftMs":500.6,"modelCall":{"model":"gpt-5.4-nano"},"responseUsage":{"prompt_tokens":2000,"completion_tokens":40,"prompt_tokens_details":{"cached_tokens":1000,"cache_creation_tokens":200},"completion_tokens_details":{"reasoning_tokens":5}}}}"#,
+            "\n"
+        );
+        let parsed = parse_copilot_events_bytes("cp-1", jsonl.as_bytes()).expect("copilot");
+        assert_eq!(parsed.turns, 2);
+        assert_eq!(parsed.model.as_deref(), Some("gpt-5.4-nano"));
+        assert_eq!(parsed.usage.uncached_input, 2_210);
+        assert_eq!(parsed.usage.cache_read, 1_400);
+        assert_eq!(parsed.usage.cache_write_unknown, 300);
+        assert_eq!(parsed.usage.output, 99);
+        assert_eq!(parsed.usage.reasoning_output, 26);
+        assert_eq!(parsed.avg_ttft_ms, Some(692));
+        assert_eq!(
+            parsed.latest_context.and_then(|c| c.context_window),
+            Some(128_000)
+        );
     }
 }

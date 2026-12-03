@@ -113,8 +113,13 @@ default sharing off for one account.
 
 ## What is not separated
 
-The system keyring (Secret Service) is reachable from every profile, and toly
-does not block it. Check which identity a new account actually uses.
+The system keyring (Secret Service) is reachable from every profile by default.
+Pass `add --isolate-keyring`, or set `isolate_keyring = true` in `config.toml`,
+to cut Secret Service access for an account (`DBUS_SESSION_BUS_ADDRESS=disabled:`
+and `GNOME_KEYRING_CONTROL` stripped) so logins fall back to files in the
+isolated profile. Trade-off: the agent and commands it launches also lose D-Bus
+desktop notifications and keyring-backed credential helpers. Check which
+identity a new account actually uses.
 
 | Provider | Limit |
 | --- | --- |

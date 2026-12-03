@@ -7,6 +7,7 @@ mod collect;
 mod copilot;
 mod error;
 mod opencode;
+mod opencode_telemetry;
 mod rpc;
 mod snapshot;
 mod source;
@@ -30,6 +31,6 @@ pub use source::{
 };
 pub use telemetry::{
     DEFAULT_MAX_TELEMETRY_SESSIONS, collect_account_telemetry, parse_agy_transcript_bytes,
-    parse_claude_transcript_bytes, parse_codex_rollout_bytes, parse_opencode_export_bytes,
-    summarize_by_provider,
+    parse_claude_transcript_bytes, parse_codex_rollout_bytes, parse_copilot_events_bytes,
+    parse_opencode_export_bytes, summarize_by_provider,
 };

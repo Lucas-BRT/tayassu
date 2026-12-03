@@ -288,6 +288,7 @@ impl OptionsState {
             chain,
             model: self.model.clone().filter(|_| applies(Field::Model)),
             policy: self.policy.filter(|_| applies(Field::Policy)),
+            autocompact: None,
             dry_run: false,
             require_quota: self.require_quota && applies(Field::RequireQuota),
             failover: self.failover && applies(Field::Failover),

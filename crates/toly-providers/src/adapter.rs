@@ -21,19 +21,28 @@ use crate::adapter::rate_limit::{
 };
 use crate::error::ProviderError;
 use crate::isolation::{DEFAULT_SHARED_HOME_LINKS, IsolationStrategy, ProfileEnvironment};
-use crate::provider::Provider;
+use crate::process::run_bounded_output;
+use crate::provider::{CompactionOutcome, CompactionRequest, Provider};
 use chrono::{DateTime, TimeDelta, Utc};
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
+use std::process::Command;
+use std::time::Duration;
 use toly_core::{
     AccountConfig, CooldownEntry, DEFAULT_FALLBACK_COOLDOWN_SECS, ModelBucket, ProviderKind,
     RelativeLink, Sharing,
 };
 
 /// Env var pointing to the desktop GNOME keyring control socket.
-const ENV_GNOME_KEYRING_CONTROL: &str = "GNOME_KEYRING_CONTROL";
+pub(super) const ENV_GNOME_KEYRING_CONTROL: &str = "GNOME_KEYRING_CONTROL";
+
+/// Env var pointing to the desktop D-Bus session bus used by Secret Service keyrings.
+pub(super) const ENV_DBUS_SESSION_BUS_ADDRESS: &str = "DBUS_SESSION_BUS_ADDRESS";
+
+/// Invalid D-Bus address used when `isolate_keyring` cuts Secret Service access.
+pub(super) const ISOLATED_DBUS_ADDRESS: &str = "disabled:";
 
 /// Contract implemented by each AI CLI provider adapter.
 pub trait ProviderAdapter: Provider {
@@ -241,6 +250,36 @@ fn resolved_shared_links(
         }
     }
     out
+}
+
+/// Wall-clock timeout for CLI-invoked external compaction (`agy`, `opencode`).
+const CLI_COMPACTION_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Maximum stdout/stderr bytes captured from a CLI compaction command.
+const CLI_COMPACTION_MAX_BYTES: u64 = 64 * 1024;
+
+/// Runs a bounded CLI compaction command inside `request.profile`.
+pub(super) fn run_cli_compaction(
+    request: &CompactionRequest<'_>,
+    args: &[&str],
+    label: &str,
+    failure_reason: &'static str,
+) -> CompactionOutcome {
+    let mut cmd = Command::new(request.executable);
+    cmd.args(args);
+    request.profile.apply_to_command(&mut cmd);
+    match run_bounded_output(
+        &mut cmd,
+        CLI_COMPACTION_TIMEOUT,
+        CLI_COMPACTION_MAX_BYTES,
+        label,
+        request.caller,
+    ) {
+        Ok(output) if output.status.success() => CompactionOutcome::Triggered,
+        Ok(_) | Err(_) => CompactionOutcome::NotSupported {
+            reason: failure_reason,
+        },
+    }
 }
 
 #[cfg(test)]

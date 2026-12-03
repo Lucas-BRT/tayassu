@@ -368,6 +368,7 @@ impl App {
             &self.config,
             project,
             &account,
+            request.autocompact,
             &env_profile,
             adapter.as_ref(),
             &executable,
@@ -379,6 +380,7 @@ impl App {
             &self.config,
             project,
             &account,
+            request.autocompact,
             ran_model.as_ref().map(ModelBucket::as_str),
             adapter.as_ref(),
             &arguments,
@@ -392,6 +394,16 @@ impl App {
         };
         let arguments = self.with_status_line(&account, cwd, arguments);
         let started_at = Utc::now();
+        let _watcher = crate::run::autocompact::LiveCompactionWatcher::start(
+            &self.config,
+            project,
+            &account,
+            request.autocompact,
+            &env_profile,
+            &executable,
+            started_at,
+            Some(&self.paths.telemetry_file),
+        );
         let run = if capture_stdout {
             spawn_capturing_output(&account, &executable, &env_profile, &self.paths, &arguments)?
         } else {

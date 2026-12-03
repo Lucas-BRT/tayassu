@@ -23,6 +23,7 @@ pub(crate) struct NewAccount {
     pub(crate) binary: Option<String>,
     pub(crate) share: Vec<RelativeLink>,
     pub(crate) isolate_tools: bool,
+    pub(crate) isolate_keyring: bool,
     /// A login saved under this name may be deleted.
     pub(crate) replace_login: bool,
 }
@@ -52,6 +53,7 @@ pub(crate) fn register(
         account.binary_override = new.binary;
         account.shared_home_links = new.share;
         account.isolate_tools = new.isolate_tools;
+        account.isolate_keyring = new.isolate_keyring;
 
         let adapter = AdapterRegistry.adapter_for(provider);
         if !account.shared_home_links.is_empty() && adapter.spec().native_env_var.is_some() {

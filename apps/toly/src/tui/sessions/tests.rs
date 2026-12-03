@@ -126,3 +126,46 @@ fn toggles_scope_between_folder_and_all() {
         Some(Path::new("/repo/toly"))
     );
 }
+
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(24))]
+
+    #[test]
+    fn sessions_screen_invariants_hold_for_arbitrary_keys_and_sizes(
+        keys in proptest::collection::vec(0usize..9, 0..32),
+        viewport_idx in 0usize..2,
+    ) {
+        use crate::tui::testing::{VIEWPORTS, assert_frame_invariants};
+
+        let mut state = SessionsState::new(
+            PathBuf::from("/repo/toly"),
+            SessionFilter::for_directory(Some(PathBuf::from("/repo/toly"))),
+            vec![],
+        );
+        state.set_report(sample_report());
+        let palette = [
+            KeyCode::Down,
+            KeyCode::Up,
+            KeyCode::Char('j'),
+            KeyCode::Char('k'),
+            KeyCode::Char('a'),
+            KeyCode::Char('/'),
+            KeyCode::Char('r'),
+            KeyCode::Char('?'),
+            KeyCode::Esc,
+        ];
+        for idx in keys {
+            let _ = state.handle_key(palette[idx], KeyModifiers::NONE);
+        }
+
+        let theme = Theme::default();
+        let (w, h) = VIEWPORTS[viewport_idx];
+        assert_frame_invariants(w, h, &["Sessions"], |frame| {
+            SessionsFrame {
+                state: &state,
+                theme: &theme,
+            }
+            .render(frame, frame.area());
+        });
+    }
+}

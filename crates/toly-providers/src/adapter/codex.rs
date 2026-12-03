@@ -221,7 +221,11 @@ impl crate::provider::CompactionControl for CodexAdapter {
         true
     }
 
-    fn trigger_compaction(
+    fn supports_live_socket_compaction(&self) -> bool {
+        true
+    }
+
+    fn trigger_live_compaction(
         &self,
         request: &crate::provider::CompactionRequest<'_>,
     ) -> Result<crate::provider::CompactionOutcome, crate::ProviderError> {
@@ -234,20 +238,40 @@ impl crate::provider::CompactionControl for CodexAdapter {
                 .state_root()
                 .join("app-server-control/app-server-control.sock");
             if control_sock.exists() {
-                match compact::compact_over_socket(
+                return compact::compact_over_socket(
                     &control_sock,
                     request.session_id,
                     request.caller,
-                ) {
-                    Ok(crate::provider::CompactionOutcome::Triggered) => {
-                        return Ok(crate::provider::CompactionOutcome::Triggered);
-                    }
-                    Ok(other) => {
-                        tracing::debug!(?other, "control socket declined compaction; trying stdio");
-                    }
-                    Err(err) => {
-                        tracing::debug!(%err, "control socket compaction failed; trying stdio");
-                    }
+                );
+            }
+            Ok(crate::provider::CompactionOutcome::NotSupported {
+                reason: "no active Codex app-server control socket",
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = request;
+            Ok(crate::provider::CompactionOutcome::NotSupported {
+                reason: "Codex app-server compaction requires Unix IPC",
+            })
+        }
+    }
+
+    fn trigger_compaction(
+        &self,
+        request: &crate::provider::CompactionRequest<'_>,
+    ) -> Result<crate::provider::CompactionOutcome, crate::ProviderError> {
+        #[cfg(unix)]
+        {
+            match self.trigger_live_compaction(request) {
+                Ok(crate::provider::CompactionOutcome::Triggered) => {
+                    return Ok(crate::provider::CompactionOutcome::Triggered);
+                }
+                Ok(other) => {
+                    tracing::debug!(?other, "control socket declined compaction; trying stdio");
+                }
+                Err(err) => {
+                    tracing::debug!(%err, "control socket compaction failed; trying stdio");
                 }
             }
             if session::is_session_active(request.profile, request.session_id) {
@@ -478,5 +502,35 @@ mod tests {
 
         assert!(CodexAdapter.parse_stage_reply("").is_err());
         assert!(CodexAdapter.parse_stage_reply("invalid").is_err());
+    }
+
+    #[test]
+    fn trigger_live_compaction_returns_not_supported_without_socket() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let profile = ProfileEnvironment::new(
+            dir.path().to_path_buf(),
+            IsolationStrategy::NativeEnvVar {
+                var_name: "CODEX_HOME",
+            },
+        );
+        let sid = SessionId::parse("ses-live").expect("id");
+        let adapter = CodexAdapter;
+        assert!(
+            adapter
+                .compaction_control()
+                .expect("control")
+                .supports_live_socket_compaction()
+        );
+        let outcome = adapter
+            .compaction_control()
+            .expect("control")
+            .trigger_live_compaction(&CompactionRequest {
+                executable: Path::new("/nonexistent/codex"),
+                profile: &profile,
+                session_id: &sid,
+                caller: &NoopCaller,
+            })
+            .expect("missing socket does not spawn");
+        assert!(matches!(outcome, CompactionOutcome::NotSupported { .. }));
     }
 }
