@@ -253,13 +253,28 @@ fn the_strip_keeps_every_bucket_cooldown_and_budget() {
         remaining_usd: "12.50".to_owned(),
         reset_interval: None,
     });
+    world.status().metrics.push(toly_core::Metric {
+        scope: toly_core::MetricScope::Account,
+        period: None,
+        reading: toly_core::MetricReading::Allowance {
+            used: "18.50".to_owned(),
+            limit: "25.00".to_owned(),
+            resets_at: None,
+        },
+        role: toly_core::MetricRole::Cap { reached: false },
+    });
     let screen = world.screen(&AccountsState::default(), None);
-    for text in ["gemini:47%", "claude:unknown(1h30m)", "budget:$12.50"] {
+    for text in [
+        "gemini:47%",
+        "claude:unknown(1h30m)",
+        "budget:$12.50",
+        "cap:18.50/25.00",
+    ] {
         assert!(screen.contains(text), "{text}: {screen}");
     }
     assert_eq!(
         summarize_buckets(world.statuses.first(), now).len(),
-        3,
+        4,
         "nothing is hidden behind a count"
     );
 
@@ -271,6 +286,7 @@ fn the_strip_keeps_every_bucket_cooldown_and_budget() {
         "{detail}"
     );
     assert!(detail.contains("5h gemini"), "{detail}");
+    assert!(detail.contains("Allowance 18.50 / 25.00"), "{detail}");
 }
 
 #[test]
