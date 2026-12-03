@@ -356,3 +356,40 @@ fn a_built_in_chain_is_not_edited_or_deleted() {
         assert!(state.notice.as_deref().expect("why").contains("built-in"));
     }
 }
+
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(24))]
+
+    #[test]
+    fn routing_screen_invariants_hold_for_arbitrary_keys_and_sizes(
+        keys in proptest::collection::vec(0usize..8, 0..32),
+        viewport_idx in 0usize..2,
+    ) {
+        use crate::tui::testing::{VIEWPORTS, assert_frame_invariants};
+
+        let mut state = opened();
+        let palette = [
+            KeyCode::Down,
+            KeyCode::Up,
+            KeyCode::Tab,
+            KeyCode::Enter,
+            KeyCode::Char('a'),
+            KeyCode::Char('d'),
+            KeyCode::Char('?'),
+            KeyCode::Esc,
+        ];
+        for idx in keys {
+            let _ = press(&mut state, palette[idx]);
+        }
+
+        let theme = Theme::default();
+        let (w, h) = VIEWPORTS[viewport_idx];
+        assert_frame_invariants(w, h, &["Routing"], |frame| {
+            RoutingFrame {
+                state: &state,
+                theme: &theme,
+            }
+            .render(frame, frame.area());
+        });
+    }
+}

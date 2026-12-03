@@ -63,6 +63,7 @@ Results are saved and printed one by one as they finish.
 | `--priority <0-255>` | `50` | Lower is preferred. |
 | `--binary <BINARY>` | provider's command | Executable name or path to run for this account. |
 | `--isolate-tools` | off | [Turn off the default sharing](safety.md#isolating-tooling) of your tools with this account. |
+| `--isolate-keyring` | off | [Block desktop keyring / D-Bus access](safety.md#what-is-not-separated) (`DBUS_SESSION_BUS_ADDRESS=disabled:` and stripped `GNOME_KEYRING_CONTROL`). |
 | `--share <PATH>` | none | Also link this path, relative to your home, into the profile; repeatable. For `agy` and `opencode`. |
 | `--replace-login` | off | Delete the login saved in a profile folder left from before under this name. |
 | `--no-login` | off | Do not start the login. |
@@ -139,6 +140,7 @@ tracked.
 | `--dry-run` | off | Explain the selection and do not start the agent. |
 | `--require-quota` | off | Probe first and [require measured quota](advanced.md#requiring-measured-quota). Not with a named account. |
 | `--no-failover` | failover on | Do not retry after a [rate limit](advanced.md#failover-after-a-rate-limit). Not with a named account. |
+| `--autocompact <MODE>` | from config | Override autocompact mode (`native`, `observe`, `adaptive`) for this run. |
 
 `ARGS` after `--` go to the provider CLI. Without a named account, you need a
 provider, `--chain` or a project chain.

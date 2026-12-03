@@ -106,6 +106,7 @@ fn automatic() -> RunRequest {
         chain: None,
         model: None,
         policy: None,
+        autocompact: None,
         dry_run: false,
         require_quota: false,
         failover: true,

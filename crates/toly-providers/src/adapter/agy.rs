@@ -152,6 +152,33 @@ impl Provider for AgyAdapter {
     fn session_catalog(&self) -> Option<&dyn crate::provider::SessionCatalog> {
         Some(self)
     }
+
+    fn compaction_control(&self) -> Option<&dyn crate::provider::CompactionControl> {
+        Some(self)
+    }
+}
+
+impl crate::provider::CompactionControl for AgyAdapter {
+    fn supports_external_compaction(&self) -> bool {
+        true
+    }
+
+    fn trigger_compaction(
+        &self,
+        request: &crate::provider::CompactionRequest<'_>,
+    ) -> Result<crate::provider::CompactionOutcome, crate::ProviderError> {
+        Ok(crate::adapter::run_cli_compaction(
+            request,
+            &[
+                "conversations",
+                "compact",
+                "--yes",
+                request.session_id.as_str(),
+            ],
+            "agy conversations compact",
+            "agy conversations compact failed or conversation is active",
+        ))
+    }
 }
 
 impl crate::provider::SessionCatalog for AgyAdapter {
@@ -190,5 +217,65 @@ impl ProviderAdapter for AgyAdapter {
 
     fn extra_env_vars(&self) -> &'static [(&'static str, &'static str)] {
         AGY_EXTRA_ENV_VARS
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::AgyAdapter;
+    use crate::isolation::{IsolationStrategy, ProfileEnvironment};
+    use crate::process::Caller;
+    use crate::provider::{CompactionOutcome, CompactionRequest, Provider};
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use tempfile::TempDir;
+    use toly_core::SessionId;
+
+    struct NoopCaller;
+    impl Caller for NoopCaller {
+        fn cancelled(&self) -> bool {
+            false
+        }
+
+        fn notice(&self, _message: &str) {}
+    }
+
+    #[test]
+    fn trigger_compaction_invokes_conversations_compact() {
+        let dir = TempDir::new().expect("tempdir");
+        let args_log = dir.path().join("args.txt");
+        let script = dir.path().join("fake-agy.sh");
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" > '{}'\n",
+                args_log.display()
+            ),
+        )
+        .expect("write");
+        let mut perms = fs::metadata(&script).expect("meta").permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&script, perms).expect("chmod");
+
+        let profile = ProfileEnvironment::new(
+            dir.path().to_path_buf(),
+            IsolationStrategy::FakeHome {
+                shared_links: Vec::new(),
+            },
+        );
+        let sid = SessionId::parse("conv-123").expect("id");
+        let outcome = AgyAdapter
+            .compaction_control()
+            .expect("compaction_control")
+            .trigger_compaction(&CompactionRequest {
+                executable: &script,
+                profile: &profile,
+                session_id: &sid,
+                caller: &NoopCaller,
+            })
+            .expect("trigger");
+        assert_eq!(outcome, CompactionOutcome::Triggered);
+        let recorded = fs::read_to_string(&args_log).expect("read");
+        assert_eq!(recorded.trim(), "conversations compact --yes conv-123");
     }
 }

@@ -1,6 +1,9 @@
 //! What each provider declares about its files, environment and commands.
 
 use crate::adapter::copilot::{ENV_GH_CONFIG_DIR, GH_CONFIG_SUBDIR};
+use crate::adapter::{
+    ENV_DBUS_SESSION_BUS_ADDRESS, ENV_GNOME_KEYRING_CONTROL, ISOLATED_DBUS_ADDRESS,
+};
 use crate::isolation::{JsonKeyMerge, ProfileEnvironment, SharedLink, TomlKeyMerge};
 use toly_core::{AccountConfig, ProviderKind, RelativeLink, Sharing};
 
@@ -121,7 +124,8 @@ impl ProviderSpec {
             // Everything but logins is shared, so the login location must be known.
             Sharing::Allowlist => !account.isolates_tools(),
         };
-        env.with_mirror(mirror)
+        let env = env
+            .with_mirror(mirror)
             .with_kept_profile_entries(!account.sharing.is_legacy())
             .with_env(private_dirs)
             .with_removed_env(allowlist.removed_env.iter().copied())
@@ -135,7 +139,16 @@ impl ProviderSpec {
                     .login_paths
                     .iter()
                     .map(|path| RelativeLink::declared(path)),
-            )
+            );
+        if account.isolate_keyring {
+            env.with_env([(
+                ENV_DBUS_SESSION_BUS_ADDRESS,
+                ISOLATED_DBUS_ADDRESS.to_owned(),
+            )])
+            .with_removed_env([ENV_GNOME_KEYRING_CONTROL])
+        } else {
+            env
+        }
     }
 }
 

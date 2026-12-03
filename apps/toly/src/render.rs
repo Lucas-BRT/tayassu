@@ -132,9 +132,14 @@ impl<'a> StatusTable<'a> {
                 last_probe,
                 account.label
             )?;
+            let stale = status.is_some_and(|st| st.last_probe_error.is_some());
             if let Some(budget) = status.and_then(|st| st.key_budget.as_ref()) {
-                let stale = status.is_some_and(|st| st.last_probe_error.is_some());
                 writeln!(writer, "  {}: {}", account.id, budget.summary_line(stale))?;
+            }
+            if let Some(st) = status {
+                for metric in &st.metrics {
+                    writeln!(writer, "  {}: {}", account.id, metric.summary_line(stale))?;
+                }
             }
             if let Some(failure) = status.and_then(|st| st.last_probe_error.as_ref()) {
                 let id = &account.id;

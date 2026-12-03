@@ -750,3 +750,49 @@ fn as_text_only_nothing_stands_in_for_the_armadillos() {
         assert_eq!(inside.trim(), "", "row {at}");
     }
 }
+
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(24))]
+
+    #[test]
+    fn home_screen_invariants_hold_for_arbitrary_keys_and_sizes(
+        keys in proptest::collection::vec(0usize..10, 0..32),
+        viewport_idx in 0usize..2,
+    ) {
+        use crate::tui::testing::{VIEWPORTS, assert_frame_invariants};
+
+        let model = two_accounts().model();
+        let mut state = HomeState::default();
+        let palette = [
+            KeyCode::Left,
+            KeyCode::Right,
+            KeyCode::Down,
+            KeyCode::Up,
+            KeyCode::Tab,
+            KeyCode::PageDown,
+            KeyCode::PageUp,
+            KeyCode::Char('/'),
+            KeyCode::Char('?'),
+            KeyCode::Esc,
+        ];
+        for idx in keys {
+            let _ = press(&mut state, &model, palette[idx]);
+        }
+
+        let theme = Theme::default();
+        let mascot = Mascot::new(Motion::Off, ColorMode::TrueColor);
+        let (w, h) = VIEWPORTS[viewport_idx];
+        assert_frame_invariants(w, h, &["toly"], |frame| {
+            HomeFrame {
+                state: &state,
+                model: &model,
+                theme: &theme,
+                mascot,
+                project: PROJECT,
+                status: None,
+                elapsed: Duration::ZERO,
+            }
+            .render(frame, frame.area());
+        });
+    }
+}
