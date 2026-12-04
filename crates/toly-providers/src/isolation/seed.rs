@@ -7,7 +7,7 @@ use serde_json::{Map, Value};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
-use toly_core::RelativeLink;
+use toly_core::{RelativeLink, ShareBetweenAccounts};
 
 /// Config file (relative to the fake `HOME`) where `opencode` stores its managed-service port.
 pub const OPENCODE_SERVICE_CONFIG: &str = ".config/opencode/service.json";
@@ -147,8 +147,10 @@ pub(in crate::isolation) fn merge_json_keys(
     state_root: &Path,
     real_home: &Path,
     merge: &JsonKeyMerge,
+    share: ShareBetweenAccounts,
 ) -> Result<(), ProviderError> {
-    let shared = merge.shared_settings(real_home);
+    let mut shared = merge.shared_settings(real_home);
+    shared.retain(|key, _| share.allows_key(key));
     if shared.is_empty() {
         return Ok(());
     }
@@ -248,8 +250,10 @@ pub(in crate::isolation) fn merge_toml_keys(
     state_root: &Path,
     real_home: &Path,
     merge: &TomlKeyMerge,
+    share: ShareBetweenAccounts,
 ) -> Result<(), ProviderError> {
-    let shared = merge.shared_settings(real_home);
+    let mut shared = merge.shared_settings(real_home);
+    shared.retain(|key, _| share.allows_key(key));
     if shared.is_empty() {
         return Ok(());
     }
@@ -373,6 +377,7 @@ mod merge_tests {
                     keys: KEYS,
                     create_if_missing,
                 },
+                ShareBetweenAccounts::all(),
             )
         }
 
@@ -531,6 +536,7 @@ mod toml_merge_tests {
                     keys: KEYS,
                     create_if_missing,
                 },
+                ShareBetweenAccounts::all(),
             )
         }
 

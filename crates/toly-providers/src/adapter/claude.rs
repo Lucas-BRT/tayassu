@@ -72,13 +72,26 @@ const CLAUDE_SPEC: ProviderSpec = ProviderSpec {
         JsonKeyMerge {
             source_rel: ".claude.json",
             dest_rel: ".claude.json",
-            keys: &["mcpServers"],
+            keys: &[
+                "mcpServers",
+                "projects",
+                "hasCompletedOnboarding",
+                "shiftEnterKeyBindingInstalled",
+                "claudeAiMcpEverConnected",
+            ],
             create_if_missing: true,
         },
         JsonKeyMerge {
             source_rel: ".claude/settings.json",
             dest_rel: "settings.json",
-            keys: &["mcpServers", "hooks", "permissions", "enabledPlugins"],
+            keys: &[
+                "mcpServers",
+                "hooks",
+                "permissions",
+                "autoMode",
+                "enabledPlugins",
+                "extraKnownMarketplaces",
+            ],
             create_if_missing: true,
         },
     ],

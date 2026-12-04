@@ -19,7 +19,7 @@ pub mod usage;
 
 pub use account::{
     AccountConfig, AccountId, DEFAULT_MODEL_BUCKET, MAX_ACCOUNT_ID_LEN, MAX_MODEL_BUCKET_LEN,
-    ModelBucket, ProviderKind, Sharing,
+    ModelBucket, ProviderKind, ShareBetweenAccounts, ShareCategory, Sharing,
 };
 pub use account_values::{AccountLabel, DEFAULT_ACCOUNT_PRIORITY, Priority, Shade};
 pub use chain_name::ChainName;

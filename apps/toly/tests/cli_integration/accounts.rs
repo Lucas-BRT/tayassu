@@ -664,3 +664,30 @@ fn doctor_reports_corrupted_config_and_state_together() {
     assert!(stdout.contains("[ERR ] state"), "{stdout}");
     assert!(stdout.contains("state.json"), "{stdout}");
 }
+
+#[test]
+fn add_and_edit_share_between_accounts_flag_persists_atomic_policy() {
+    let env = TestEnv::new();
+    env.run_ok(&[
+        "add",
+        "claude",
+        "claude-scoped",
+        "--no-login",
+        "--share-between-accounts",
+        "mcp,permissions",
+    ]);
+    let cfg =
+        toly_store::AppConfig::load(&env.dir.path().join("config/toly/config.toml")).expect("cfg");
+    let acc = cfg
+        .find_account(&"claude-scoped".parse().expect("id"))
+        .expect("account");
+    assert_eq!(acc.share_between_accounts.to_string(), "mcp,permissions");
+
+    env.run_ok(&["edit", "claude-scoped", "--share-between-accounts", "none"]);
+    let cfg =
+        toly_store::AppConfig::load(&env.dir.path().join("config/toly/config.toml")).expect("cfg");
+    let acc = cfg
+        .find_account(&"claude-scoped".parse().expect("id"))
+        .expect("account");
+    assert_eq!(acc.share_between_accounts.to_string(), "none");
+}

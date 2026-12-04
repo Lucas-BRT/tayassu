@@ -120,7 +120,7 @@ const OPENCODE_SPEC: ProviderSpec = ProviderSpec {
     json_merges: &[JsonKeyMerge {
         source_rel: ".config/opencode/opencode.json",
         dest_rel: ".config/opencode/opencode.json",
-        keys: &["mcp", "plugin", "instructions"],
+        keys: &["mcp", "plugin", "instructions", "permission"],
         create_if_missing: true,
     }],
     seed_files: &[],

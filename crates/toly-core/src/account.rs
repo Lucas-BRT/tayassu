@@ -261,6 +261,13 @@ pub struct AccountConfig {
     /// `GNOME_KEYRING_CONTROL`) so logins fall back to files in the isolated profile.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub isolate_keyring: bool,
+    /// Atomic controls for which non-auth host configs (MCPs, permissions, trust, plugins)
+    /// are shared across accounts of the same provider (all enabled by default).
+    #[serde(
+        default = "ShareBetweenAccounts::all",
+        skip_serializing_if = "ShareBetweenAccounts::is_all"
+    )]
+    pub share_between_accounts: ShareBetweenAccounts,
     /// When the account was registered; `None` for accounts older than this record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connected_at: Option<DateTime<Utc>>,
@@ -291,6 +298,7 @@ impl AccountConfig {
             sharing: Sharing::Allowlist,
             isolate_tools: false,
             isolate_keyring: false,
+            share_between_accounts: ShareBetweenAccounts::all(),
             connected_at: None,
             shade: None,
         }
@@ -326,6 +334,182 @@ impl AccountConfig {
             });
         }
         Ok(())
+    }
+}
+
+/// Atomic category of non-auth host configuration that can be shared across accounts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShareCategory {
+    /// MCP server definitions (`mcpServers`, `mcp`, `mcp_servers`).
+    Mcp,
+    /// Tool and permission approval rules (`permissions`, `toolPermission`, `autoMode`, `permission`, `approval_policy`).
+    Permissions,
+    /// Trusted workspaces and per-project approvals (`trustedWorkspaces`, `projects`, onboarding flags).
+    Trust,
+    /// Hooks, plugins, marketplaces, instructions, and non-auth UI/model defaults.
+    Plugins,
+}
+
+impl ShareCategory {
+    /// Classifies a non-auth provider config key into its atomic [`ShareCategory`].
+    #[must_use]
+    pub fn from_config_key(key: &str) -> Self {
+        match key {
+            "mcpServers" | "mcp" | "mcp_servers" | "mcp_oauth_credentials_store" => Self::Mcp,
+            "permissions"
+            | "toolPermission"
+            | "autoMode"
+            | "permission"
+            | "approval_policy"
+            | "sandbox_mode"
+            | "sandbox_workspace_write"
+            | "allowNonWorkspaceAccess"
+            | "tools" => Self::Permissions,
+            "trustedWorkspaces"
+            | "projects"
+            | "project_doc_fallback_filenames"
+            | "project_doc_max_bytes"
+            | "project_root_markers"
+            | "hasCompletedOnboarding"
+            | "shiftEnterKeyBindingInstalled"
+            | "claudeAiMcpEverConnected" => Self::Trust,
+            _ => Self::Plugins,
+        }
+    }
+}
+
+/// Atomic controls for which non-auth host configs are shared across accounts of a provider.
+///
+/// Auth files and credential keys remain isolated regardless of these settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct ShareBetweenAccounts {
+    /// Master toggle for merging non-auth configs from the real host home.
+    pub enabled: bool,
+    /// Share MCP server definitions.
+    pub mcp: bool,
+    /// Share tool and permission approvals.
+    pub permissions: bool,
+    /// Share trusted workspaces and per-project approvals.
+    pub trust: bool,
+    /// Share hooks, plugins, instructions, and non-auth preferences.
+    pub plugins: bool,
+}
+
+impl ShareBetweenAccounts {
+    /// Shares every non-auth config category (the default).
+    #[must_use]
+    pub const fn all() -> Self {
+        Self {
+            enabled: true,
+            mcp: true,
+            permissions: true,
+            trust: true,
+            plugins: true,
+        }
+    }
+
+    /// Disables sharing of all non-auth config merges.
+    #[must_use]
+    pub const fn none() -> Self {
+        Self {
+            enabled: false,
+            mcp: false,
+            permissions: false,
+            trust: false,
+            plugins: false,
+        }
+    }
+
+    /// Returns `true` when all non-auth config categories are enabled.
+    #[must_use]
+    pub const fn is_all(&self) -> bool {
+        self.enabled && self.mcp && self.permissions && self.trust && self.plugins
+    }
+
+    /// Returns `true` when `category` is enabled under this policy.
+    #[must_use]
+    pub const fn allows(&self, category: ShareCategory) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        match category {
+            ShareCategory::Mcp => self.mcp,
+            ShareCategory::Permissions => self.permissions,
+            ShareCategory::Trust => self.trust,
+            ShareCategory::Plugins => self.plugins,
+        }
+    }
+
+    /// Returns `true` when a non-auth top-level config `key` should be shared.
+    #[must_use]
+    pub fn allows_key(&self, key: &str) -> bool {
+        self.allows(ShareCategory::from_config_key(key))
+    }
+}
+
+impl Default for ShareBetweenAccounts {
+    fn default() -> Self {
+        Self::all()
+    }
+}
+
+impl fmt::Display for ShareBetweenAccounts {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.is_all() {
+            return f.write_str("all");
+        }
+        if !self.enabled || !(self.mcp || self.permissions || self.trust || self.plugins) {
+            return f.write_str("none");
+        }
+        let mut parts = Vec::new();
+        if self.mcp {
+            parts.push("mcp");
+        }
+        if self.permissions {
+            parts.push("permissions");
+        }
+        if self.trust {
+            parts.push("trust");
+        }
+        if self.plugins {
+            parts.push("plugins");
+        }
+        f.write_str(&parts.join(","))
+    }
+}
+
+impl FromStr for ShareBetweenAccounts {
+    type Err = String;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        let trimmed = raw.trim().to_ascii_lowercase();
+        match trimmed.as_str() {
+            "all" | "on" | "true" => return Ok(Self::all()),
+            "none" | "off" | "false" => return Ok(Self::none()),
+            "" => return Err("share-between-accounts value cannot be empty".to_owned()),
+            _ => {}
+        }
+        let mut policy = Self::none();
+        policy.enabled = true;
+        for token in trimmed.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            match token {
+                "mcp" => policy.mcp = true,
+                "permissions" | "perms" => policy.permissions = true,
+                "trust" | "workspaces" | "projects" => policy.trust = true,
+                "plugins" | "hooks" => policy.plugins = true,
+                other => {
+                    return Err(format!(
+                        "unknown share category '{other}' (expected all, none, or comma-separated: mcp, permissions, trust, plugins)"
+                    ));
+                }
+            }
+        }
+        if !(policy.mcp || policy.permissions || policy.trust || policy.plugins) {
+            policy.enabled = false;
+        }
+        Ok(policy)
     }
 }
 

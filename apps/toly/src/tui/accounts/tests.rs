@@ -9,7 +9,8 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use std::collections::HashSet;
 use toly_core::{
-    CooldownEntry, Priority, ProbeFailure, QuotaWindow, RelativeLink, RemainingPercent, Sharing,
+    CooldownEntry, Priority, ProbeFailure, QuotaWindow, RelativeLink, RemainingPercent,
+    ShareBetweenAccounts, Sharing,
 };
 
 /// Models in the catalog fixture, three pages of them.
@@ -722,6 +723,7 @@ fn choosing_a_provider_and_enter_is_enough_to_add_an_account() {
                 share: Vec::new(),
                 isolate_tools: false,
                 isolate_keyring: false,
+                share_between_accounts: ShareBetweenAccounts::all(),
                 replace_login: false,
             },
             log_in: true,

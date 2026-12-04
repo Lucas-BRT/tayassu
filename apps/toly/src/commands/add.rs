@@ -8,6 +8,7 @@ use clap_complete::ArgValueCandidates;
 use std::io::Write;
 use toly_core::{
     AccountId, AccountLabel, DEFAULT_ACCOUNT_PRIORITY, Priority, ProviderKind, RelativeLink,
+    ShareBetweenAccounts,
 };
 
 /// Register an account, prepare its isolated profile and log in.
@@ -42,6 +43,10 @@ pub struct Add {
     /// credential helpers for commands launched in this account.
     #[arg(long)]
     isolate_keyring: bool,
+    /// Control which non-auth host configs are shared across accounts of this provider
+    /// (`all`, `none`, or comma-separated: `mcp`, `permissions`, `trust`, `plugins`).
+    #[arg(long, value_name = "SPEC", default_value_t = ShareBetweenAccounts::all())]
+    share_between_accounts: ShareBetweenAccounts,
     /// Delete the login saved in a profile folder left from before under this name.
     /// Without it, adding such a name is refused.
     #[arg(long)]
@@ -62,6 +67,7 @@ impl Execute for Add {
             share: self.share,
             isolate_tools: self.isolate_tools,
             isolate_keyring: self.isolate_keyring,
+            share_between_accounts: self.share_between_accounts,
             replace_login: self.replace_login,
         };
         let account = register(app, new, out)?;

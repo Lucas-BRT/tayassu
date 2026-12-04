@@ -7,7 +7,7 @@ use crate::tui::accounts::AccountsState;
 use crossterm::event::KeyCode;
 use toly_core::{
     AccountId, AccountLabel, CoreError, DEFAULT_ACCOUNT_PRIORITY, Priority, ProviderKind,
-    RelativeLink,
+    RelativeLink, ShareBetweenAccounts,
 };
 use toly_providers::AdapterRegistry;
 
@@ -320,6 +320,7 @@ impl AddForm {
                 share,
                 isolate_tools: self.isolate_tools,
                 isolate_keyring: false,
+                share_between_accounts: ShareBetweenAccounts::all(),
                 replace_login: self.old_login == OldLogin::Delete,
             },
             log_in: self.log_in,
