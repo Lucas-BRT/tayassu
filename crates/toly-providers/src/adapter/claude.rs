@@ -162,6 +162,39 @@ impl LaunchRules for ClaudeAdapter {
             .then(|| bucket.as_str().to_owned())
     }
 
+    fn allows_autocompact_override(
+        &self,
+        profile: &crate::ProfileEnvironment,
+        cwd: &std::path::Path,
+    ) -> bool {
+        const ENV_OVERRIDES: &[&str] = &[
+            "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
+            "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE",
+            "DISABLE_AUTO_COMPACT",
+        ];
+        if ENV_OVERRIDES
+            .iter()
+            .any(|key| std::env::var_os(key).is_some())
+        {
+            return false;
+        }
+        let profile_settings = profile.state_root().join(".claude/settings.json");
+        std::iter::once(profile_settings)
+            .chain(cwd.ancestors().flat_map(|dir| {
+                [
+                    dir.join(".claude/settings.json"),
+                    dir.join(".claude/settings.local.json"),
+                ]
+            }))
+            .all(|path| match std::fs::read_to_string(path) {
+                Ok(settings) => {
+                    !settings.contains("autoCompactWindow")
+                        && !ENV_OVERRIDES.iter().any(|key| settings.contains(key))
+                }
+                Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+            })
+    }
+
     fn autocompact_window_args(&self, existing_args: &[String], target_tokens: u64) -> Vec<String> {
         let has_explicit = existing_args.iter().any(|arg| {
             arg.strip_prefix(CLAUDE_AUTOCOMPACT_OPTION)

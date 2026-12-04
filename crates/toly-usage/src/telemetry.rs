@@ -117,6 +117,65 @@ fn collect_file_sessions(
         .collect()
 }
 
+/// Maximum number of confirmed compactions retained from a single session.
+const MAX_NATIVE_COMPACTIONS: usize = 16;
+
+#[derive(Default)]
+struct NativeCompactions {
+    pending: bool,
+    previous: Option<(String, String, ContextOccupancy)>,
+}
+
+impl NativeCompactions {
+    fn record(
+        &mut self,
+        summary: &mut SessionTelemetrySummary,
+        model: Option<&str>,
+        version: Option<&str>,
+        context: ContextOccupancy,
+    ) {
+        let (Some(model), Some(version), Some(window)) = (model, version, context.context_window)
+        else {
+            return;
+        };
+        if context.context_tokens == 0 || context.context_tokens >= window {
+            return;
+        }
+        let previous = self
+            .previous
+            .replace((model.to_owned(), version.to_owned(), context));
+        let comparable = previous.filter(|(old_model, old_version, old)| {
+            old_model == model && old_version == version && old.context_window == Some(window)
+        });
+        if std::mem::take(&mut self.pending) {
+            if comparable.is_none() {
+                return;
+            }
+            if summary.native_compactions.len() == MAX_NATIVE_COMPACTIONS {
+                summary.native_compactions.remove(0);
+            }
+            summary
+                .native_compactions
+                .push(toly_core::telemetry::NativeCompactionObservation {
+                    model: model.to_owned(),
+                    cli_version: version.to_owned(),
+                    context_window: window,
+                    residual_tokens: context.context_tokens,
+                    turn_growth_tokens: 0,
+                });
+        } else if let Some((_, _, old)) = comparable
+            && let Some(sample) = summary.native_compactions.last_mut()
+            && sample.model == model
+            && sample.cli_version == version
+            && sample.context_window == window
+        {
+            sample.turn_growth_tokens = sample
+                .turn_growth_tokens
+                .max(context.context_tokens.saturating_sub(old.context_tokens));
+        }
+    }
+}
+
 /// Parses Claude Code project `.jsonl` transcript bytes into a session telemetry summary.
 #[must_use]
 pub fn parse_claude_transcript_bytes(
@@ -130,11 +189,21 @@ pub fn parse_claude_transcript_bytes(
     };
     let mut cost_sum: f64 = 0.0;
     let mut has_cost = false;
+    let mut native = NativeCompactions::default();
+    let mut cli_version = None;
 
     for line in text.lines() {
         let Ok(obj) = serde_json::from_str::<Value>(line) else {
             continue;
         };
+        if let Some(version) = obj.get("version").and_then(Value::as_str) {
+            cli_version = Some(version.to_owned());
+        }
+        if obj.get("type").and_then(Value::as_str) == Some("system")
+            && obj.get("subtype").and_then(Value::as_str) == Some("compact_boundary")
+        {
+            native.pending = true;
+        }
         if let Some(cost) = obj.get("costUSD").and_then(Value::as_f64) {
             cost_sum += cost;
             has_cost = true;
@@ -201,6 +270,9 @@ pub fn parse_claude_transcript_bytes(
                 ctx_tokens,
             ),
         });
+        if let Some(context) = ctx {
+            native.record(&mut summary, model_name, cli_version.as_deref(), context);
+        }
         summary.record_turn(ts, turn_usage, ctx);
         if let Some(model) = model_name {
             summary.model = Some(model.to_owned());
@@ -223,11 +295,20 @@ pub fn parse_codex_rollout_bytes(
         ..SessionTelemetrySummary::default()
     };
     let mut last_total_seen: Option<u64> = None;
+    let mut cli_version = None;
+    let mut native = NativeCompactions::default();
 
     for line in text.lines() {
         let Ok(obj) = serde_json::from_str::<Value>(line) else {
             continue;
         };
+        let kind = obj.get("type").and_then(Value::as_str);
+        if kind == Some("session_meta") {
+            cli_version = obj["payload"]["cli_version"].as_str().map(str::to_owned);
+        }
+        if kind == Some("compacted") {
+            native.pending = true;
+        }
         if let Some(model) = obj
             .get("payload")
             .and_then(|p| p.get("model"))
@@ -294,14 +375,18 @@ pub fn parse_codex_rollout_bytes(
         };
         let window = info.get("model_context_window").and_then(Value::as_u64);
         let ts = obj.get("timestamp").and_then(parse_timestamp);
-        summary.record_turn(
-            ts,
-            turn_usage,
-            Some(ContextOccupancy {
-                context_tokens: input_total,
-                context_window: window,
-            }),
+        let context = ContextOccupancy {
+            context_tokens: input_total,
+            context_window: window,
+        };
+        let model = summary.model.clone();
+        native.record(
+            &mut summary,
+            model.as_deref(),
+            cli_version.as_deref(),
+            context,
         );
+        summary.record_turn(ts, turn_usage, Some(context));
     }
 
     (summary.turns > 0).then_some(summary)
@@ -661,6 +746,37 @@ mod tests {
             parsed.latest_context.and_then(|c| c.context_window),
             Some(200_000)
         );
+    }
+
+    #[test]
+    fn codex_compaction_uses_the_first_nonzero_context_reading() {
+        use serde_json::json;
+
+        const WINDOW: u64 = 475_000;
+        const BEFORE: u64 = 190_000;
+        const RESIDUAL: u64 = 77_000;
+        const GROWTH: u64 = 6_000;
+        let reading = |input| {
+            json!({"type":"event_msg","payload":{"type":"token_count","info":{
+                "last_token_usage":{"input_tokens":input}, "model_context_window":WINDOW
+            }}})
+        };
+        let records = [
+            json!({"type":"session_meta","payload":{"cli_version":"0.172.0"}}),
+            json!({"type":"turn_context","payload":{"model":"gpt-6.2-sol"}}),
+            reading(BEFORE),
+            json!({"type":"compacted"}),
+            reading(0),
+            reading(RESIDUAL),
+            reading(RESIDUAL + GROWTH),
+        ];
+        let transcript = records.map(|row| row.to_string()).join("\n");
+        let parsed = parse_codex_rollout_bytes("session", transcript.as_bytes()).expect("parsed");
+        let [sample] = parsed.native_compactions.as_slice() else {
+            panic!("expected one confirmed compaction");
+        };
+        assert_eq!(sample.residual_tokens, RESIDUAL);
+        assert_eq!(sample.turn_growth_tokens, GROWTH);
     }
 
     #[test]

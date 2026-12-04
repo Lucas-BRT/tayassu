@@ -43,9 +43,9 @@ pub use task::{
 pub use telemetry::{
     AccountTelemetrySummary, AutocompactMode, BrtConfig, BrtCurvePoint, BrtInput,
     BrtPreviewSummary, BrtSimulation, BrtSimulationTurn, CompactionDecision, ContextOccupancy,
-    CostBasis, DEFAULT_BRT_REMAINING_TURNS, DeferReason, ModelProfileOverride,
-    ModelTelemetryProfile, SessionTelemetrySummary, SessionTurnPoint, TokenUsage, TurnRecord,
-    TurnTiming, default_model_profile, evaluate_compaction, model_profile_key,
+    CostBasis, DEFAULT_BRT_PAYBACK_TURNS, DeferReason, ModelProfileOverride, ModelTelemetryProfile,
+    SessionTelemetrySummary, SessionTurnPoint, TokenUsage, TurnRecord, TurnTiming,
+    default_model_profile, evaluate_compaction, model_profile_key,
 };
 pub use usage::{
     Metric, MetricPeriod, MetricReading, MetricRole, MetricScope, Money, PaidUsageOffer,

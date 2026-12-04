@@ -11,12 +11,12 @@ use toly_core::{
     QuotaWindow, RemainingPercent,
 };
 
-/// Timeout in seconds passed to `agy --print-timeout` during usage probes.
-pub const AGY_PROBE_TIMEOUT_SECS: u64 = 15;
-
 /// Reads the quota of an `agy` account.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct AgyUsage;
+
+/// Substring marker emitted by `agy usage` when a profile has no stored credentials.
+const SIGN_IN_REQUIRED_MARKER: &str = "please sign in";
 
 /// Minimum number of whitespace-separated columns in an `agy /usage` quota row.
 const AGY_MIN_ROW_COLUMNS: usize = 3;
@@ -104,14 +104,12 @@ impl AgyUsage {
 impl QuotaSource for AgyUsage {
     fn probe_command(&self) -> Option<ProbeCommand> {
         Some(ProbeCommand {
-            args: vec![
-                "--print-timeout".to_owned(),
-                format!("{AGY_PROBE_TIMEOUT_SECS}s"),
-                "--print=/usage".to_owned(),
-                "--output-format".to_owned(),
-                "json".to_owned(),
-            ],
+            args: vec!["usage".to_owned(), "--json".to_owned()],
         })
+    }
+
+    fn failed_status_may_ask_for_login(&self) -> bool {
+        true
     }
 
     fn parse_usage_output(
@@ -120,10 +118,8 @@ impl QuotaSource for AgyUsage {
         raw_output: &str,
         now: DateTime<Utc>,
     ) -> Result<ProbeOutput, UsageError> {
-        if raw_output
-            .to_ascii_lowercase()
-            .contains(AUTH_REQUIRED_MARKER)
-        {
+        let lowered = raw_output.to_ascii_lowercase();
+        if lowered.contains(AUTH_REQUIRED_MARKER) || lowered.contains(SIGN_IN_REQUIRED_MARKER) {
             return Err(UsageError::AuthenticationRequired {
                 provider: ProviderKind::Agy,
                 account_id: account.id.clone(),

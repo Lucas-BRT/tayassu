@@ -25,10 +25,10 @@ enum Setting {
     /// Background release check and terminal update notice (`on`/`off`).
     UpdateCheck,
     /// Show account and quota in launched sessions (`on`/`off`).
-    StatuslineBridge,
+    StatuslineEnabled,
     /// Status line quota direction (`remaining`/`used`).
     StatuslineDirection,
-    /// Status line quota style (`percent`/`ascii`/`blocks`/`compact`).
+    /// Status line quota format (`percent`/`ascii`/`blocks`/`compact`).
     StatuslineStyle,
     /// Status line color mode (`mascot`/`theme`/`fixed`/`none`).
     StatuslineColor,
@@ -36,8 +36,6 @@ enum Setting {
     StatuslineReset,
     /// Append live cache hit and context telemetry to the status line (`on`/`off`).
     StatuslineTelemetry,
-    /// Show a status line warning when BRT recommends manual compaction (`on`/`off`).
-    StatuslineCompactWarning,
     /// Detail level of status line telemetry (`compact`/`standard`/`full`).
     StatuslineTelemetryDetail,
     /// Style override for status line telemetry (`inherit`/`percent`/`ascii`/`blocks`/`compact`).
@@ -81,17 +79,16 @@ enum Setting {
 }
 
 impl Setting {
-    const ALL: [Self; 30] = [
+    const ALL: [Self; 29] = [
         Self::DefaultPolicy,
         Self::Autocompact,
         Self::UpdateCheck,
-        Self::StatuslineBridge,
+        Self::StatuslineEnabled,
         Self::StatuslineDirection,
         Self::StatuslineStyle,
         Self::StatuslineColor,
         Self::StatuslineReset,
         Self::StatuslineTelemetry,
-        Self::StatuslineCompactWarning,
         Self::StatuslineTelemetryDetail,
         Self::StatuslineTelemetryStyle,
         Self::StatuslineAgy,
@@ -162,13 +159,12 @@ impl ConfigSetting for Setting {
             Self::DefaultPolicy => "default-policy",
             Self::Autocompact => "autocompact",
             Self::UpdateCheck => "update-check",
-            Self::StatuslineBridge => "statusline-bridge",
+            Self::StatuslineEnabled => "statusline-enabled",
             Self::StatuslineDirection => "statusline-direction",
             Self::StatuslineStyle => "statusline-style",
             Self::StatuslineColor => "statusline-color",
             Self::StatuslineReset => "statusline-reset",
             Self::StatuslineTelemetry => "statusline-telemetry",
-            Self::StatuslineCompactWarning => "statusline-compact-warning",
             Self::StatuslineTelemetryDetail => "statusline-telemetry-detail",
             Self::StatuslineTelemetryStyle => "statusline-telemetry-style",
             Self::StatuslineAgy => "statusline-agy",
@@ -212,13 +208,12 @@ impl ConfigSetting for Setting {
             Self::DefaultPolicy => config.default_policy.to_string(),
             Self::Autocompact => config.autocompact.mode.to_string(),
             Self::UpdateCheck => on_or_off(config.update_check).to_owned(),
-            Self::StatuslineBridge => on_or_off(sl.enabled).to_owned(),
+            Self::StatuslineEnabled => on_or_off(sl.enabled).to_owned(),
             Self::StatuslineDirection => sl.direction.to_string(),
             Self::StatuslineStyle => sl.style.to_string(),
             Self::StatuslineColor => sl.color.to_string(),
             Self::StatuslineReset => on_or_off(sl.show_reset).to_owned(),
             Self::StatuslineTelemetry => on_or_off(sl.show_telemetry).to_owned(),
-            Self::StatuslineCompactWarning => on_or_off(sl.show_compact_warning).to_owned(),
             Self::StatuslineTelemetryDetail => sl.telemetry_detail.to_string(),
             Self::StatuslineTelemetryStyle => sl.telemetry_style.to_string(),
             Self::StatuslineAgy => on_or_off(sl.providers.agy).to_owned(),
@@ -245,7 +240,7 @@ impl ConfigSetting for Setting {
                 config.autocompact.mode = raw.parse().map_err(|err: String| anyhow!(err))?;
             }
             Self::UpdateCheck => config.update_check = parse_switch(raw)?,
-            Self::StatuslineBridge => config.set_statusline_enabled(parse_switch(raw)?),
+            Self::StatuslineEnabled => config.set_statusline_enabled(parse_switch(raw)?),
             Self::StatuslineDirection => {
                 config.statusline.direction = raw.parse().map_err(|err: String| anyhow!(err))?;
             }
@@ -257,9 +252,6 @@ impl ConfigSetting for Setting {
             }
             Self::StatuslineReset => config.statusline.show_reset = parse_switch(raw)?,
             Self::StatuslineTelemetry => config.statusline.show_telemetry = parse_switch(raw)?,
-            Self::StatuslineCompactWarning => {
-                config.statusline.show_compact_warning = parse_switch(raw)?;
-            }
             Self::StatuslineTelemetryDetail => {
                 config.statusline.telemetry_detail =
                     raw.parse().map_err(|err: String| anyhow!(err))?;

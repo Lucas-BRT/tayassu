@@ -154,6 +154,10 @@ fn apply_runtime_spawn_env(
     for (key, value) in paths.host_preservation_env() {
         cmd.env(key, value);
     }
+    cmd.env(
+        crate::integrations::statusline::ENV_SESSION_STARTED_AT,
+        chrono::Utc::now().to_rfc3339(),
+    );
     if !account.isolates_tools()
         && let Some(token) = AdapterRegistry
             .adapter_for(account.provider)

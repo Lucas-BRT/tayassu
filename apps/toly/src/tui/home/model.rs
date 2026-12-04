@@ -31,9 +31,11 @@ pub(in crate::tui::home) struct Member {
     pub(in crate::tui::home) posture: Posture,
     /// The state in words, so that it does not depend on the drawing or on colour.
     pub(in crate::tui::home) state: &'static str,
+    /// What this armadillo says in the speech balloon while selected.
+    pub(in crate::tui::home) balloon: Option<String>,
     /// Everything shown about the account while it is selected.
     pub(in crate::tui::home) detail: String,
-    /// The lines listed while it is selected and is not the recommended account.
+    /// The lines listed while it is selected.
     pub(in crate::tui::home) actions: Vec<Entry>,
 }
 

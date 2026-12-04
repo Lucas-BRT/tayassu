@@ -275,6 +275,21 @@ pub trait LaunchRules {
     /// Puts the profile in order right before the CLI starts with `args`.
     fn before_launch(&self, _profile: &ProfileEnvironment, _args: &[String]) {}
 
+    /// Whether a native threshold can be passed without overriding user configuration.
+    fn allows_autocompact_override(&self, _profile: &ProfileEnvironment, _cwd: &Path) -> bool {
+        false
+    }
+
+    /// Returns an explicit model from native profile configuration when the CLI names none.
+    fn autocompact_profile_model(&self, _profile: &ProfileEnvironment) -> Option<String> {
+        None
+    }
+
+    /// Whether a resumed launch can apply new native settings without replacing a live session.
+    fn allows_autocompact_resume(&self, _profile: &ProfileEnvironment, _args: &[String]) -> bool {
+        true
+    }
+
     /// Optional CLI flags setting a native auto-compaction context window when adaptive BRT is active.
     fn autocompact_window_args(
         &self,

@@ -751,6 +751,42 @@ fn as_text_only_nothing_stands_in_for_the_armadillos() {
     }
 }
 
+#[test]
+fn recommended_account_menu_is_contextual_and_does_not_leak_other_logins() {
+    let world = World::default()
+        .account("agy-marilia", ProviderKind::Agy)
+        .quota(PLENTY)
+        .account("claude-kauandavi", ProviderKind::Claude)
+        .logged_out()
+        .route(ProviderKind::Agy, Some("agy-marilia"))
+        .route(ProviderKind::Claude, None);
+    let model = world.model();
+    let home = HomeState::default();
+    let lines: Vec<_> = home.lines(&model).iter().map(|e| e.label.clone()).collect();
+    assert!(lines.contains(&"Continue last session".to_owned()));
+    assert!(!lines.iter().any(|l| l.contains("claude-kauandavi")));
+    assert_eq!(model.herd[0].balloon.as_deref(), Some("Ready to roll."));
+    assert_eq!(
+        model.herd[1].balloon.as_deref(),
+        Some("I'm logged out. Enter signs me in.")
+    );
+}
+
+#[test]
+fn detail_falls_back_to_active_window_bucket_instead_of_unmeasured() {
+    let mut world = World::default()
+        .account("agy-marilia", ProviderKind::Agy)
+        .quota(PLENTY)
+        .route(ProviderKind::Agy, Some("agy-marilia"));
+    let non_default: toly_core::ModelBucket = "gemini-pro".parse().expect("bucket");
+    for window in &mut world.statuses[0].windows {
+        window.bucket = non_default.clone();
+    }
+    let model = world.model();
+    assert!(!model.herd[0].detail.contains("quota unmeasured"));
+    assert!(model.herd[0].detail.contains("5h 72% left"));
+}
+
 proptest::proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(24))]
 

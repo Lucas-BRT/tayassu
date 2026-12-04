@@ -101,7 +101,47 @@ fn failover_obstacle(
 
 /// The running toly binary, which status lines call back.
 fn toly_executable() -> Result<PathBuf> {
-    env::current_exe().context("cannot find the toly executable")
+    let path = env::current_exe().context("cannot find the toly executable")?;
+    statusline_executable(path)
+}
+
+fn statusline_executable(path: PathBuf) -> Result<PathBuf> {
+    if path.is_file() {
+        return Ok(path);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        /// Suffix reported by procfs after the running executable is replaced.
+        const DELETED_SUFFIX: &str = " (deleted)";
+        if let Some(name) = path
+            .file_name()
+            .and_then(std::ffi::OsStr::to_str)
+            .and_then(|name| name.strip_suffix(DELETED_SUFFIX))
+            && !name.is_empty()
+        {
+            let replacement = path.with_file_name(name);
+            if replacement.is_file() {
+                return Ok(replacement);
+            }
+        }
+    }
+    bail!("status line executable is unavailable: {}", path.display())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn statusline_resolves_a_replaced_executable() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let reported = dir.path().join("toly (deleted)");
+    let replacement = dir.path().join("toly");
+    assert!(statusline_executable(reported.clone()).is_err());
+    std::fs::write(&replacement, []).expect("replacement");
+    assert_eq!(
+        statusline_executable(reported.clone()).unwrap(),
+        replacement
+    );
+    std::fs::write(&reported, []).expect("literal filename");
+    assert_eq!(statusline_executable(reported.clone()).unwrap(), reported);
 }
 
 impl App {
@@ -364,14 +404,12 @@ impl App {
         if let Some(rules) = adapter.launch_rules() {
             rules.before_launch(&env_profile, &arguments);
         }
-        crate::run::autocompact::evaluate_before_resume(
+        let resumed_session = crate::run::autocompact::evaluate_before_resume(
             &self.config,
             project,
             &account,
             request.autocompact,
             &env_profile,
-            adapter.as_ref(),
-            &executable,
             request.resume.as_ref(),
             Some(&self.paths.telemetry_file),
         );
@@ -385,6 +423,13 @@ impl App {
             adapter.as_ref(),
             &arguments,
             Some(&self.paths.telemetry_file),
+            &crate::run::autocompact::NativeCompactionLaunch {
+                profile: &env_profile,
+                cwd,
+                executable: &executable,
+                resume: request.resume.as_ref(),
+                resumed_session: resumed_session.as_ref(),
+            },
         );
         let arguments = if extra_compact.is_empty() {
             arguments
@@ -394,22 +439,21 @@ impl App {
         };
         let arguments = self.with_status_line(&account, cwd, arguments);
         let started_at = Utc::now();
-        let _watcher = crate::run::autocompact::LiveCompactionWatcher::start(
-            &self.config,
-            project,
-            &account,
-            request.autocompact,
-            &env_profile,
-            &executable,
-            started_at,
-            Some(&self.paths.telemetry_file),
-        );
         let run = if capture_stdout {
             spawn_capturing_output(&account, &executable, &env_profile, &self.paths, &arguments)?
         } else {
             spawn_capturing_stderr(&account, &executable, &env_profile, &self.paths, &arguments)?
         };
 
+        crate::run::autocompact::record_native_compactions_after_exit(
+            &self.config,
+            project,
+            &account,
+            request.autocompact,
+            &env_profile,
+            started_at,
+            &self.paths.telemetry_file,
+        );
         let exit = AgentExit::from(run.status);
         // A clean exit never signals a limit; stderr noise must not cool the account down.
         let cooldown = if run.status.success() {

@@ -208,21 +208,27 @@ fn agy_detects_unauthenticated_profile() {
         ProviderKind::Agy,
         "New Account".parse().expect("label"),
     );
-    let err = AgyUsage
-        .parse_usage_output(
-            &account,
-            "Authentication required. Please visit the URL to log in:",
-            Utc::now(),
-        )
-        .expect_err("unauthenticated output must error");
+    for output in [
+        "Authentication required. Please visit the URL to log in:",
+        "Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.",
+    ] {
+        let err = AgyUsage
+            .parse_usage_output(&account, output, Utc::now())
+            .expect_err("unauthenticated output must error");
 
-    assert!(matches!(
-        err,
-        UsageError::AuthenticationRequired {
-            provider: ProviderKind::Agy,
-            ..
-        }
-    ));
+        assert!(matches!(
+            err,
+            UsageError::AuthenticationRequired {
+                provider: ProviderKind::Agy,
+                ..
+            }
+        ));
+    }
+    assert_eq!(
+        AgyUsage.probe_command().expect("probe command").args,
+        ["usage", "--json"]
+    );
+    assert!(AgyUsage.failed_status_may_ask_for_login());
 }
 
 #[test]

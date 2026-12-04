@@ -250,7 +250,13 @@ impl Herd<'_> {
             (member.alert().unwrap_or_default(), theme.warn()),
         ];
         for (row, (text, style)) in (area.y..area.bottom()).zip(lines) {
-            let shown: String = text.chars().take(width).collect();
+            let shown = if text.chars().count() > width && width > 1 {
+                let mut truncated: String = text.chars().take(width - 1).collect();
+                truncated.push('\u{2026}');
+                truncated
+            } else {
+                text.chars().take(width).collect()
+            };
             let pad =
                 u16::try_from(width.saturating_sub(shown.chars().count()) / 2).unwrap_or_default();
             buffer.set_stringn(area.x + pad, row, shown, width, style);

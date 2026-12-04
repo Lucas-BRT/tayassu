@@ -120,7 +120,13 @@ impl HomeFrame<'_> {
             Constraint::Min(0),
         ])
         .areas(area);
-        if let Some(text) = &self.model.alert {
+        let balloon_text = self
+            .model
+            .herd
+            .get(self.state.member(self.model))
+            .and_then(|member| member.balloon.as_deref())
+            .or(self.model.alert.as_deref());
+        if let Some(text) = balloon_text {
             let balloon = Line::styled(format!("( {text} )"), self.theme.accent());
             frame.render_widget(Paragraph::new(balloon).centered(), alert);
         }

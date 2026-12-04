@@ -300,7 +300,51 @@ impl crate::provider::SessionCatalog for CodexAdapter {
     }
 }
 
+/// Codex native compaction limit, in tokens.
+const CODEX_AUTOCOMPACT_KEY: &str = "model_auto_compact_token_limit";
+
 impl LaunchRules for CodexAdapter {
+    fn allows_autocompact_override(
+        &self,
+        profile: &ProfileEnvironment,
+        cwd: &std::path::Path,
+    ) -> bool {
+        let profile_config = profile.state_root().join("config.toml");
+        std::iter::once(profile_config)
+            .chain(cwd.ancestors().map(|dir| dir.join(".codex/config.toml")))
+            .all(|path| match std::fs::read_to_string(path) {
+                Ok(config) => !config.contains(CODEX_AUTOCOMPACT_KEY),
+                Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+            })
+    }
+
+    fn autocompact_profile_model(&self, profile: &ProfileEnvironment) -> Option<String> {
+        let config = std::fs::read_to_string(profile.state_root().join("config.toml")).ok()?;
+        let config = config.parse::<toml::Table>().ok()?;
+        config.get("model")?.as_str().map(str::to_owned)
+    }
+
+    fn allows_autocompact_resume(&self, profile: &ProfileEnvironment, args: &[String]) -> bool {
+        args.iter().any(|arg| arg == CODEX_NO_DAEMON_ARG)
+            || !profile
+                .state_root()
+                .join("app-server-control/app-server-control.sock")
+                .exists()
+    }
+
+    fn autocompact_window_args(&self, existing_args: &[String], target_tokens: u64) -> Vec<String> {
+        if existing_args
+            .iter()
+            .any(|arg| arg.contains(CODEX_AUTOCOMPACT_KEY))
+        {
+            return Vec::new();
+        }
+        vec![
+            "-c".to_owned(),
+            format!("{CODEX_AUTOCOMPACT_KEY}={target_tokens}"),
+        ]
+    }
+
     /// `--model` belongs after the `resume` subcommand when resuming a session.
     fn model_option_index(&self, args: &[String]) -> usize {
         usize::from(
@@ -339,11 +383,11 @@ mod tests {
     };
     use serde_json::{Value, json};
     use std::fs;
-    use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixListener;
     use std::path::Path;
     use std::thread;
     use toly_core::SessionId;
+    use tungstenite::{Message, WebSocket};
 
     struct NoopCaller;
     impl Caller for NoopCaller {
@@ -354,40 +398,43 @@ mod tests {
         fn notice(&self, _message: &str) {}
     }
 
+    type TestSocket = WebSocket<std::os::unix::net::UnixStream>;
+
+    fn send_socket_json(socket: &mut TestSocket, value: &Value) {
+        socket
+            .send(Message::Text(value.to_string().into()))
+            .expect("send");
+    }
+
+    fn read_socket_json(socket: &mut TestSocket) -> Value {
+        let msg = socket.read().expect("read");
+        serde_json::from_str(msg.to_text().expect("text")).expect("json")
+    }
+
     #[test]
     fn socket_compaction_performs_initialize_and_thread_compact_start() {
         let dir = tempfile::tempdir().expect("tempdir");
         let sock_path = dir.path().join("control.sock");
         let listener = UnixListener::bind(&sock_path).expect("bind");
         let server = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().expect("accept");
-            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
-            let mut line = String::new();
+            let (stream, _) = listener.accept().expect("accept");
+            let mut socket = tungstenite::accept(stream).expect("upgrade");
 
-            reader.read_line(&mut line).expect("init");
-            let init: Value = serde_json::from_str(&line).expect("json");
+            let init = read_socket_json(&mut socket);
             assert_eq!(init["method"], "initialize");
-            writeln!(stream, "{}", json!({"id": init["id"], "result": {}})).expect("write");
-            stream.flush().expect("flush");
+            send_socket_json(&mut socket, &json!({"id": init["id"], "result": {}}));
 
-            line.clear();
-            reader.read_line(&mut line).expect("initialized");
-            let initialized: Value = serde_json::from_str(&line).expect("json");
+            let initialized = read_socket_json(&mut socket);
             assert_eq!(initialized["method"], "initialized");
 
-            line.clear();
-            reader.read_line(&mut line).expect("compact");
-            let req: Value = serde_json::from_str(&line).expect("json");
+            let req = read_socket_json(&mut socket);
             assert_eq!(req["method"], "thread/compact/start");
             assert_eq!(req["params"]["threadId"], "ses-123");
-            writeln!(stream, "{}", json!({"id": req["id"], "result": {}})).expect("write");
-            writeln!(
-                stream,
-                "{}",
-                json!({"method": "contextCompacted", "params": {"threadId": "ses-123", "turnId": "t-1"}})
-            )
-            .expect("notify");
-            stream.flush().expect("flush");
+            send_socket_json(&mut socket, &json!({"id": req["id"], "result": {}}));
+            send_socket_json(
+                &mut socket,
+                &json!({"method": "item/completed", "params": {"threadId": "ses-123", "item": {"type": "contextCompaction"}}}),
+            );
         });
 
         let sid = SessionId::parse("ses-123").expect("id");
@@ -402,24 +449,16 @@ mod tests {
         let sock_path = dir.path().join("control.sock");
         let listener = UnixListener::bind(&sock_path).expect("bind");
         let server = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().expect("accept");
-            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
-            let mut line = String::new();
-            reader.read_line(&mut line).expect("init");
-            let init: Value = serde_json::from_str(&line).expect("json");
-            writeln!(stream, "{}", json!({"id": init["id"], "result": {}})).expect("write");
-            line.clear();
-            reader.read_line(&mut line).expect("initialized");
-            line.clear();
-            reader.read_line(&mut line).expect("compact");
-            let req: Value = serde_json::from_str(&line).expect("json");
-            writeln!(
-                stream,
-                "{}",
-                json!({"id": req["id"], "error": {"code": -32600, "message": "unsupported"}})
-            )
-            .expect("write");
-            stream.flush().expect("flush");
+            let (stream, _) = listener.accept().expect("accept");
+            let mut socket = tungstenite::accept(stream).expect("upgrade");
+            let init = read_socket_json(&mut socket);
+            send_socket_json(&mut socket, &json!({"id": init["id"], "result": {}}));
+            assert_eq!(read_socket_json(&mut socket)["method"], "initialized");
+            let req = read_socket_json(&mut socket);
+            send_socket_json(
+                &mut socket,
+                &json!({"id": req["id"], "error": {"code": -32600, "message": "unsupported"}}),
+            );
         });
 
         let sid = SessionId::parse("ses-123").expect("id");

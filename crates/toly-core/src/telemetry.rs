@@ -23,8 +23,8 @@ const COMPACTION_DROP_DENOMINATOR: u64 = 10;
 const BRT_MIN_CONTEXT_TOKENS: u64 = 20_000;
 /// Default post-compaction target context floor.
 const BRT_MIN_POST_COMPACT_TOKENS: u64 = 8_000;
-/// Default horizon of remaining turns used when evaluating passive observations.
-pub const DEFAULT_BRT_REMAINING_TURNS: u64 = 8;
+/// Default payback horizon in post-compaction turns for BRT evaluation.
+pub const DEFAULT_BRT_PAYBACK_TURNS: u64 = 8;
 /// One million tokens, used for USD/MTok conversion.
 const TOKENS_PER_MTOK: f64 = 1_000_000.0;
 
@@ -37,7 +37,7 @@ pub enum AutocompactMode {
     Native,
     /// Collect passive per-turn telemetry and evaluate decisions without triggering compaction.
     Observe,
-    /// Collect telemetry and trigger early compaction when the analytical criterion holds.
+    /// Collect telemetry and configure a calibrated native threshold when supported.
     Adaptive,
 }
 
@@ -242,6 +242,69 @@ pub struct SessionTurnPoint {
     pub compacted: bool,
 }
 
+/// First valid context reading after a confirmed native compaction.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NativeCompactionObservation {
+    pub model: String,
+    pub cli_version: String,
+    pub context_window: u64,
+    pub residual_tokens: u64,
+    /// Largest subsequent increase between readings for this model and window.
+    pub turn_growth_tokens: u64,
+}
+
+/// Minimum number of confirmed compacted windows needed before overriding native defaults.
+const MIN_NATIVE_COMPACTION_OBSERVATIONS: usize = 2;
+/// Number of observed growth steps to leave above the post-compaction context.
+const POST_COMPACTION_GROWTH_STEPS: u64 = 3;
+/// Minimum headroom above compacted context, as a percentage of the effective window.
+const POST_COMPACTION_HEADROOM_PCT: u64 = 5;
+/// Minimum space reserved above the trigger for input and output.
+const NATIVE_WINDOW_RESERVE_PCT: u64 = 8;
+/// Percentage denominator for native threshold arithmetic.
+const WINDOW_PERCENT: u64 = 100;
+
+impl ModelTelemetryProfile {
+    /// Bounds the BRT threshold using observed residual context and subsequent growth.
+    #[must_use]
+    pub fn calibrated_native_limit<'a>(
+        &self,
+        observations: impl IntoIterator<Item = &'a NativeCompactionObservation>,
+    ) -> Option<u64> {
+        let window = self.context_window;
+        let mut residual = 0;
+        let mut growth = 0;
+        let mut count = 0;
+        for sample in observations {
+            if sample.context_window != window || !(1..window).contains(&sample.residual_tokens) {
+                continue;
+            }
+            count += 1;
+            residual = residual.max(sample.residual_tokens);
+            growth = growth.max(sample.turn_growth_tokens);
+        }
+        if count < MIN_NATIVE_COMPACTION_OBSERVATIONS {
+            return None;
+        }
+        let headroom = growth.saturating_mul(POST_COMPACTION_GROWTH_STEPS).max(
+            window
+                .saturating_mul(POST_COMPACTION_HEADROOM_PCT)
+                .div_ceil(WINDOW_PERCENT),
+        );
+        let reserve = growth.max(
+            window
+                .saturating_mul(NATIVE_WINDOW_RESERVE_PCT)
+                .div_ceil(WINDOW_PERCENT),
+        );
+        let floor = residual.saturating_add(headroom);
+        let ceiling = window.saturating_sub(reserve);
+        if floor > ceiling {
+            return None;
+        }
+        Some(self.warm_trigger_tokens()?.clamp(floor, ceiling))
+    }
+}
+
 /// Aggregated telemetry for one provider session.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SessionTelemetrySummary {
@@ -255,6 +318,8 @@ pub struct SessionTelemetrySummary {
     pub reported_cost_usd: Option<f64>,
     #[serde(default)]
     pub turn_history: Vec<SessionTurnPoint>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub native_compactions: Vec<NativeCompactionObservation>,
 }
 
 impl SessionTelemetrySummary {
@@ -301,12 +366,40 @@ impl SessionTelemetrySummary {
             .count()
     }
 
+    /// Context token count recorded at the latest observed compaction drop.
+    #[must_use]
+    pub fn latest_post_compact_tokens(&self) -> Option<u64> {
+        self.turn_history
+            .iter()
+            .rev()
+            .find(|point| point.compacted)
+            .and_then(|point| point.context.map(|ctx| ctx.context_tokens))
+            .filter(|&tokens| tokens > 0)
+    }
+
+    /// Fixed non-compactable context floor observed in this session (post-compaction
+    /// floor if compacted, otherwise the initial passive floor once >= 2 turns exist).
+    #[must_use]
+    pub fn observed_fixed_floor_tokens(&self) -> Option<u64> {
+        if let Some(post) = self.latest_post_compact_tokens() {
+            return Some(post);
+        }
+        if self.turn_history.len() < 2 {
+            return None;
+        }
+        self.turn_history
+            .iter()
+            .filter_map(|point| point.context.map(|ctx| ctx.context_tokens))
+            .filter(|&tokens| tokens > 0)
+            .min()
+    }
+
     /// Evaluates the analytical BRT compaction criterion against the latest turn of this session.
     #[must_use]
     pub fn evaluate_brt(
         &self,
         now: DateTime<Utc>,
-        estimated_remaining_turns: u64,
+        payback_turns: u64,
         cfg: &BrtConfig,
     ) -> Option<CompactionDecision> {
         let ctx = self.latest_context?;
@@ -317,13 +410,17 @@ impl SessionTelemetrySummary {
         let input = BrtInput {
             live_context_tokens: ctx.context_tokens,
             idle_secs,
-            estimated_remaining_turns,
+            payback_turns,
             at_safe_boundary: true,
             in_repair_loop: false,
             has_cache_metrics: self.usage.cache_hit_percent().is_some(),
             has_lossless_fallback: true,
         };
-        Some(evaluate_compaction(&input, cfg))
+        Some(evaluate_compaction_with_floor(
+            &input,
+            cfg,
+            self.observed_fixed_floor_tokens(),
+        ))
     }
 
     /// Evaluates BRT using a resolved per-provider/per-model [`ModelTelemetryProfile`],
@@ -344,7 +441,7 @@ impl SessionTelemetrySummary {
             });
         }
         let cfg = BrtConfig::from_profile(profile, ctx.context_tokens);
-        self.evaluate_brt(now, profile.remaining_turns, &cfg)
+        self.evaluate_brt(now, profile.payback_turns, &cfg)
     }
 }
 
@@ -362,9 +459,9 @@ pub struct ModelTelemetryProfile {
     pub output_weight: f64,
     pub input_usd_per_mtok: f64,
     pub output_usd_per_mtok: f64,
-    pub warm_margin_units: f64,
-    pub cold_margin_units: f64,
-    pub remaining_turns: u64,
+    pub warm_min_savings_eq: f64,
+    pub cold_min_savings_eq: f64,
+    pub payback_turns: u64,
 }
 
 impl Default for ModelTelemetryProfile {
@@ -381,9 +478,9 @@ impl Default for ModelTelemetryProfile {
             output_weight: WEIGHT_OUTPUT,
             input_usd_per_mtok: 2.0,
             output_usd_per_mtok: 10.0,
-            warm_margin_units: 10_000.0,
-            cold_margin_units: 2_000.0,
-            remaining_turns: DEFAULT_BRT_REMAINING_TURNS,
+            warm_min_savings_eq: 10_000.0,
+            cold_min_savings_eq: 2_000.0,
+            payback_turns: DEFAULT_BRT_PAYBACK_TURNS,
         }
     }
 }
@@ -415,11 +512,11 @@ pub struct ModelProfileOverride {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output_usd_per_mtok: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub warm_margin_units: Option<f64>,
+    pub warm_min_savings_eq: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub cold_margin_units: Option<f64>,
+    pub cold_min_savings_eq: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub remaining_turns: Option<u64>,
+    pub payback_turns: Option<u64>,
 }
 
 impl ModelProfileOverride {
@@ -442,9 +539,9 @@ impl ModelProfileOverride {
             output_weight: self.output_weight.unwrap_or(base.output_weight),
             input_usd_per_mtok: self.input_usd_per_mtok.unwrap_or(base.input_usd_per_mtok),
             output_usd_per_mtok: self.output_usd_per_mtok.unwrap_or(base.output_usd_per_mtok),
-            warm_margin_units: self.warm_margin_units.unwrap_or(base.warm_margin_units),
-            cold_margin_units: self.cold_margin_units.unwrap_or(base.cold_margin_units),
-            remaining_turns: self.remaining_turns.unwrap_or(base.remaining_turns),
+            warm_min_savings_eq: self.warm_min_savings_eq.unwrap_or(base.warm_min_savings_eq),
+            cold_min_savings_eq: self.cold_min_savings_eq.unwrap_or(base.cold_min_savings_eq),
+            payback_turns: self.payback_turns.unwrap_or(base.payback_turns),
         }
     }
 
@@ -462,9 +559,9 @@ impl ModelProfileOverride {
             && self.output_weight.is_none()
             && self.input_usd_per_mtok.is_none()
             && self.output_usd_per_mtok.is_none()
-            && self.warm_margin_units.is_none()
-            && self.cold_margin_units.is_none()
-            && self.remaining_turns.is_none()
+            && self.warm_min_savings_eq.is_none()
+            && self.cold_min_savings_eq.is_none()
+            && self.payback_turns.is_none()
     }
 }
 
@@ -601,8 +698,8 @@ impl BrtConfig {
             write_weight: profile.write_weight * in_mult,
             output_weight: profile.output_weight * out_mult,
             provider_ttl_secs: profile.cache_ttl_secs,
-            warm_margin_units: profile.warm_margin_units,
-            cold_margin_units: profile.cold_margin_units,
+            warm_min_savings_eq: profile.warm_min_savings_eq,
+            cold_min_savings_eq: profile.cold_min_savings_eq,
             ..Self::default()
         }
     }
@@ -696,7 +793,7 @@ impl ModelTelemetryProfile {
             &BrtInput {
                 live_context_tokens: live_tokens,
                 idle_secs,
-                estimated_remaining_turns: self.remaining_turns,
+                payback_turns: self.payback_turns,
                 at_safe_boundary: true,
                 in_repair_loop: false,
                 has_cache_metrics: true,
@@ -913,7 +1010,7 @@ impl ModelTelemetryProfile {
                     &BrtInput {
                         live_context_tokens: live_ctx,
                         idle_secs,
-                        estimated_remaining_turns: self.remaining_turns,
+                        payback_turns: self.payback_turns,
                         at_safe_boundary: true,
                         in_repair_loop: false,
                         has_cache_metrics: true,
@@ -1022,9 +1119,9 @@ pub struct BrtConfig {
     /// Provider prompt-cache TTL in seconds (e.g. `300` for 5 minutes).
     pub provider_ttl_secs: u64,
     /// Required net saving (in equivalent input tokens) when cache is warm.
-    pub warm_margin_units: f64,
+    pub warm_min_savings_eq: f64,
     /// Required net saving (in equivalent input tokens) when cache TTL has expired.
-    pub cold_margin_units: f64,
+    pub cold_min_savings_eq: f64,
     /// Fraction of live context retained after compaction (`L' = ratio * L`).
     pub target_post_compact_ratio: f64,
     /// Estimated summary output tokens generated during compaction.
@@ -1042,8 +1139,8 @@ impl Default for BrtConfig {
             write_weight: WEIGHT_CACHE_WRITE_5M,
             output_weight: WEIGHT_OUTPUT,
             provider_ttl_secs: 300,
-            warm_margin_units: 10_000.0,
-            cold_margin_units: 2_000.0,
+            warm_min_savings_eq: 10_000.0,
+            cold_min_savings_eq: 2_000.0,
             target_post_compact_ratio: 0.25,
             summary_output_tokens: 2_000,
             rebuild_fraction: 0.45,
@@ -1058,7 +1155,7 @@ impl Default for BrtConfig {
 pub struct BrtInput {
     pub live_context_tokens: u64,
     pub idle_secs: u64,
-    pub estimated_remaining_turns: u64,
+    pub payback_turns: u64,
     pub at_safe_boundary: bool,
     pub in_repair_loop: bool,
     pub has_cache_metrics: bool,
@@ -1093,8 +1190,16 @@ pub enum CompactionDecision {
 
 /// Evaluates the closed-form BRT stopping rule with three deterministic safety locks.
 #[must_use]
-#[allow(clippy::cast_precision_loss)]
 pub fn evaluate_compaction(input: &BrtInput, cfg: &BrtConfig) -> CompactionDecision {
+    evaluate_compaction_with_floor(input, cfg, None)
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn evaluate_compaction_with_floor(
+    input: &BrtInput,
+    cfg: &BrtConfig,
+    observed_post_compact_floor: Option<u64>,
+) -> CompactionDecision {
     let cache_cold = input.idle_secs > cfg.provider_ttl_secs;
     // Lock 1: never intervene without complete metrics or outside a clean boundary.
     if !input.at_safe_boundary || input.in_repair_loop || !input.has_cache_metrics {
@@ -1105,7 +1210,9 @@ pub fn evaluate_compaction(input: &BrtInput, cfg: &BrtConfig) -> CompactionDecis
             cache_cold,
         };
     }
-    if input.live_context_tokens < BRT_MIN_CONTEXT_TOKENS {
+    if input.live_context_tokens < BRT_MIN_CONTEXT_TOKENS
+        || observed_post_compact_floor.is_some_and(|floor| input.live_context_tokens <= floor)
+    {
         return CompactionDecision::Defer {
             reason: DeferReason::ContextTooSmall,
             expected_delta_units: 0.0,
@@ -1124,10 +1231,24 @@ pub fn evaluate_compaction(input: &BrtInput, cfg: &BrtConfig) -> CompactionDecis
     }
 
     let live = input.live_context_tokens as f64;
-    let post = (live * cfg.target_post_compact_ratio)
-        .max(BRT_MIN_POST_COMPACT_TOKENS as f64)
-        .min(live * 0.8);
-    let delta_ctx = (live - post).max(1.0);
+    let fixed = observed_post_compact_floor.unwrap_or(0) as f64;
+    let post = match observed_post_compact_floor {
+        Some(_) => (fixed + (live - fixed) * cfg.target_post_compact_ratio)
+            .max(BRT_MIN_POST_COMPACT_TOKENS as f64)
+            .min(live),
+        None => (live * cfg.target_post_compact_ratio)
+            .max(BRT_MIN_POST_COMPACT_TOKENS as f64)
+            .min(live * 0.8),
+    };
+    let delta_ctx = live - post;
+    if delta_ctx <= 0.0 {
+        return CompactionDecision::Defer {
+            reason: DeferReason::ContextTooSmall,
+            expected_delta_units: 0.0,
+            break_even_turns: None,
+            cache_cold,
+        };
+    }
 
     let sum_read_mult = if cache_cold {
         cfg.write_weight
@@ -1140,23 +1261,34 @@ pub fn evaluate_compaction(input: &BrtInput, cfg: &BrtConfig) -> CompactionDecis
         // TTL already expired: next turn would pay write_weight on full `live` anyway.
         (summary_cost - delta_ctx * cfg.write_weight + cfg.reread_penalty_units).max(4_000.0)
     } else {
-        let rebuild = post * cfg.rebuild_fraction * cfg.write_weight;
+        let rebuild_base = if observed_post_compact_floor.is_some() {
+            (post - fixed).max(0.0)
+        } else {
+            post
+        };
+        let rebuild = rebuild_base * cfg.rebuild_fraction * cfg.write_weight;
         summary_cost + rebuild + cfg.reread_penalty_units
     };
 
     let saving_per_turn = if cache_cold {
         delta_ctx * cfg.read_weight + 2_000.0
+    } else if observed_post_compact_floor.is_some() {
+        delta_ctx * cfg.read_weight
     } else {
         (delta_ctx * cfg.read_weight).max(500.0)
     };
-    let break_even_turns = upfront / saving_per_turn;
-    let expected_delta_units = saving_per_turn * (input.estimated_remaining_turns as f64) - upfront;
+    let break_even_turns = if saving_per_turn > 0.0 {
+        upfront / saving_per_turn
+    } else {
+        f64::INFINITY
+    };
+    let expected_delta_units = saving_per_turn * (input.payback_turns as f64) - upfront;
 
     // Lock 2: conservative margin when cache is warm; lower when TTL already expired.
     let required_margin = if cache_cold {
-        cfg.cold_margin_units
+        cfg.cold_min_savings_eq
     } else {
-        cfg.warm_margin_units
+        cfg.warm_min_savings_eq
     };
     if expected_delta_units > required_margin {
         CompactionDecision::Compact {
@@ -1323,7 +1455,7 @@ mod tests {
         let unsafe_input = BrtInput {
             live_context_tokens: 100_000,
             idle_secs: 0,
-            estimated_remaining_turns: 10,
+            payback_turns: 10,
             at_safe_boundary: false,
             in_repair_loop: false,
             has_cache_metrics: true,
@@ -1341,7 +1473,7 @@ mod tests {
             at_safe_boundary: true,
             live_context_tokens: 60_000,
             idle_secs: 30,
-            estimated_remaining_turns: 6,
+            payback_turns: 6,
             ..unsafe_input
         };
         assert!(matches!(
@@ -1355,7 +1487,7 @@ mod tests {
 
         let cold_ttl = BrtInput {
             idle_secs: 600,
-            estimated_remaining_turns: 6,
+            payback_turns: 6,
             ..warm_short
         };
         assert!(matches!(
@@ -1391,7 +1523,7 @@ mod tests {
             (200_000..=240_000).contains(&trigger_8),
             "trigger_8={trigger_8}"
         );
-        sonnet_16.remaining_turns = 16;
+        sonnet_16.payback_turns = 16;
         let trigger_16 = sonnet_16.warm_trigger_tokens().expect("16-turn trigger");
         assert!(
             (40_000..=80_000).contains(&trigger_16),
@@ -1447,5 +1579,149 @@ mod tests {
                 .abs()
                 < 1e-9
         );
+    }
+
+    #[test]
+    fn evaluate_brt_defers_immediately_after_compaction_drop() {
+        let now = Utc::now();
+        let mut profile = default_model_profile(ProviderKind::Agy, Some("gemini-4-hydrogen"));
+        profile.payback_turns = 16;
+
+        let mut summary = SessionTelemetrySummary::default();
+        let usage = TokenUsage {
+            uncached_input: 3_000,
+            cache_read: 141_000,
+            output: 500,
+            ..TokenUsage::default()
+        };
+        summary.record_turn(
+            Some(now),
+            usage,
+            Some(ContextOccupancy {
+                context_tokens: 144_000,
+                context_window: Some(profile.context_window),
+            }),
+        );
+        // Compaction drops context to ~33k; compacting again right away would loop.
+        summary.record_turn(
+            Some(now),
+            TokenUsage {
+                uncached_input: 3_000,
+                cache_read: 30_000,
+                output: 300,
+                ..TokenUsage::default()
+            },
+            Some(ContextOccupancy {
+                context_tokens: 33_000,
+                context_window: Some(profile.context_window),
+            }),
+        );
+        assert_eq!(summary.latest_post_compact_tokens(), Some(33_000));
+        assert!(matches!(
+            summary.evaluate_brt_with_profile(now, &profile),
+            Some(CompactionDecision::Defer { .. })
+        ));
+
+        // Slight growth above the post-compact floor still defers.
+        summary.record_turn(
+            Some(now),
+            TokenUsage {
+                uncached_input: 3_000,
+                cache_read: 37_000,
+                output: 300,
+                ..TokenUsage::default()
+            },
+            Some(ContextOccupancy {
+                context_tokens: 40_000,
+                context_window: Some(profile.context_window),
+            }),
+        );
+        assert!(matches!(
+            summary.evaluate_brt_with_profile(now, &profile),
+            Some(CompactionDecision::Defer {
+                reason: DeferReason::BelowMargin,
+                ..
+            })
+        ));
+
+        // Once context grows substantially above the floor, BRT recommends compacting again.
+        summary.record_turn(
+            Some(now),
+            TokenUsage {
+                uncached_input: 3_000,
+                cache_read: 117_000,
+                output: 300,
+                ..TokenUsage::default()
+            },
+            Some(ContextOccupancy {
+                context_tokens: 120_000,
+                context_window: Some(profile.context_window),
+            }),
+        );
+        assert!(matches!(
+            summary.evaluate_brt_with_profile(now, &profile),
+            Some(CompactionDecision::Compact { .. })
+        ));
+    }
+
+    #[test]
+    fn evaluate_brt_excludes_initial_passive_context_floor() {
+        let now = Utc::now();
+        let mut profile = default_model_profile(ProviderKind::Agy, Some("gemini-4-hydrogen"));
+        profile.payback_turns = 16;
+
+        let mut summary = SessionTelemetrySummary::default();
+        // Turn 1 starts with 60k passive context (system prompt + MCP + skills).
+        summary.record_turn(
+            Some(now),
+            TokenUsage {
+                uncached_input: 5_000,
+                cache_read: 55_000,
+                output: 400,
+                ..TokenUsage::default()
+            },
+            Some(ContextOccupancy {
+                context_tokens: 60_000,
+                context_window: Some(profile.context_window),
+            }),
+        );
+        // Turn 2 adds only 4k of conversation -> fixed 60k cannot be compacted away.
+        summary.record_turn(
+            Some(now),
+            TokenUsage {
+                uncached_input: 4_000,
+                cache_read: 60_000,
+                output: 300,
+                ..TokenUsage::default()
+            },
+            Some(ContextOccupancy {
+                context_tokens: 64_000,
+                context_window: Some(profile.context_window),
+            }),
+        );
+        assert_eq!(summary.observed_fixed_floor_tokens(), Some(60_000));
+        assert!(matches!(
+            summary.evaluate_brt_with_profile(now, &profile),
+            Some(CompactionDecision::Defer { .. })
+        ));
+
+        // Once conversation grows substantially above the 60k floor, BRT recommends compacting.
+        summary.record_turn(
+            Some(now),
+            TokenUsage {
+                uncached_input: 4_000,
+                cache_read: 126_000,
+                output: 300,
+                ..TokenUsage::default()
+            },
+            Some(ContextOccupancy {
+                context_tokens: 130_000,
+                context_window: Some(profile.context_window),
+            }),
+        );
+        assert!(matches!(
+            summary.evaluate_brt_with_profile(now, &profile),
+            Some(CompactionDecision::Compact { .. })
+        ));
     }
 }

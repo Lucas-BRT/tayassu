@@ -1,5 +1,5 @@
 ╭ toly ─────────────────────────────────────────────────────────────── 2 ready ╮
-│                                                                              │
+│                              ( Ready to roll. )                              │
 │                                                                              │
 │                             ▄▄▀▜▛▀▜█▄                                        │
 │                           █▄█▐█▌▐█▌███▄    ▄ ▄▀▜▜▄                           │
@@ -13,11 +13,11 @@
 │        │> type to search, / for commands                            │        │
 │        ╰────────────────────────────────────────────────────────────╯        │
 │        > Run claude on claude-work     5h 72% left, week 72% left            │
+│          Continue last session         this account in current folder        │
 │          Browse sessions                                                     │
-│          Run another agent...                                                │
+│          Account details                                                     │
+│          Run options                                                         │
 │          Probe quotas                  checked 12m ago                       │
-│          Accounts                                                            │
-│                                                                              │
 │ ~/Projects/demo, main, policy most-quota (project)                           │
 │──────────────────────────────────────────────────────────────────────────────│
 │ up/down choose  left/right account  enter run  o options  ? help             │

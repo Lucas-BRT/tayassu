@@ -1,9 +1,9 @@
 //! Minimal stdio MCP server powering Codex CLI's `tui_extensions_statusline`.
 
 use super::format::{StatusLineModel, account_coat_rgb};
-use super::{latest_session_telemetry, record};
+use super::{SessionScope, record, scoped_session_telemetry};
 use anyhow::{Context, Result};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::Path;
@@ -71,12 +71,13 @@ fn serve<R: BufRead, W: Write>(
     reader: R,
     mut writer: W,
 ) -> Result<()> {
+    let started_at = Utc::now();
     for line in reader.lines() {
         let line = line.context("failed to read MCP request")?;
         if line.trim().is_empty() {
             continue;
         }
-        if let Some(reply) = handle_line(account, paths, &line) {
+        if let Some(reply) = handle_line(account, paths, &line, Some(started_at)) {
             serde_json::to_writer(&mut writer, &reply).context("failed to encode MCP reply")?;
             writer.write_all(b"\n").context("failed to write newline")?;
             writer.flush().context("failed to flush MCP reply")?;
@@ -85,7 +86,12 @@ fn serve<R: BufRead, W: Write>(
     Ok(())
 }
 
-fn handle_line(account: &AccountId, paths: &XdgPaths, line: &str) -> Option<Value> {
+fn handle_line(
+    account: &AccountId,
+    paths: &XdgPaths,
+    line: &str,
+    started_at: Option<DateTime<Utc>>,
+) -> Option<Value> {
     let request: Value = match serde_json::from_str(line) {
         Ok(value) => value,
         Err(_) => return Some(error_reply(&Value::Null, ERR_PARSE, "Parse error")),
@@ -106,10 +112,12 @@ fn handle_line(account: &AccountId, paths: &XdgPaths, line: &str) -> Option<Valu
         return None;
     };
     let params = obj.get("params").cloned().unwrap_or_else(|| json!({}));
-    Some(match dispatch(account, paths, method, &params) {
-        Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
-        Err((code, message)) => error_reply(&id, code, message),
-    })
+    Some(
+        match dispatch(account, paths, method, &params, started_at) {
+            Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+            Err((code, message)) => error_reply(&id, code, message),
+        },
+    )
 }
 
 fn error_reply(id: &Value, code: i64, message: &str) -> Value {
@@ -125,6 +133,7 @@ fn dispatch(
     paths: &XdgPaths,
     method: &str,
     params: &Value,
+    started_at: Option<DateTime<Utc>>,
 ) -> std::result::Result<Value, (i64, &'static str)> {
     match method {
         "initialize" => Ok(json!({
@@ -176,7 +185,7 @@ fn dispatch(
                 return Err((ERR_INVALID_PARAMS, "Unknown resource URI"));
             }
             let state = &params["_meta"][STATE_META_KEY];
-            let tree = render_and_record(account, paths, state);
+            let tree = render_and_record(account, paths, state, started_at);
             let text = serde_json::to_string(&tree)
                 .map_err(|_| (ERR_INVALID_PARAMS, "Failed to serialize UI tree"))?;
             Ok(json!({
@@ -191,7 +200,12 @@ fn dispatch(
     }
 }
 
-fn render_and_record(account: &AccountId, paths: &XdgPaths, state: &Value) -> Value {
+fn render_and_record(
+    account: &AccountId,
+    paths: &XdgPaths,
+    state: &Value,
+    started_at: Option<DateTime<Utc>>,
+) -> Value {
     let live_windows = parse_codex_statusline(state);
     let config = AppConfig::load(&paths.config_file).unwrap_or_default();
     let settings = config.effective_statusline();
@@ -213,11 +227,20 @@ fn render_and_record(account: &AccountId, paths: &XdgPaths, state: &Value) -> Va
     };
 
     let coat = account_coat_rgb(&config, account, ProviderKind::Codex);
+    let thread_id = state["thread"]["id"]
+        .as_str()
+        .or_else(|| state["thread"]["thread_id"].as_str())
+        .filter(|id| !id.is_empty());
+    let scope = SessionScope {
+        session_id: thread_id,
+        transcript_path: None,
+        started_at,
+    };
     let telemetry = config
         .accounts
         .iter()
         .find(|cfg| &cfg.id == account)
-        .and_then(|cfg| latest_session_telemetry(paths, cfg, settings));
+        .and_then(|cfg| scoped_session_telemetry(paths, cfg, settings, scope));
     let model_profile = config.autocompact.resolve_model_profile(
         ProviderKind::Codex,
         telemetry.as_ref().and_then(|s| s.model.as_deref()),
@@ -430,11 +453,75 @@ mod tests {
             }
         });
 
-        let tree = render_and_record(&account, &paths, &state);
+        let tree = render_and_record(&account, &paths, &state, None);
         let serialized = tree.to_string();
         assert!(serialized.contains("5h ████░ 80%"), "{serialized}");
         assert!(serialized.contains("week █████ 95%"), "{serialized}");
         assert!(serialized.contains("\"color\":\"yellow\""), "{serialized}");
         assert!(serialized.contains("\"color\":\"red\""), "{serialized}");
+    }
+
+    #[test]
+    fn clean_codex_session_ignores_previous_rollout_telemetry() {
+        let dir = TempDir::new().expect("temp dir");
+        let paths = XdgPaths::under(dir.path());
+        let account: AccountId = "codex-host".parse().expect("id");
+        let mut config = AppConfig {
+            statusline_bridge: true,
+            statusline: toly_store::StatuslineSettings {
+                show_telemetry: true,
+                ..toly_store::StatuslineSettings::default()
+            },
+            ..AppConfig::default()
+        };
+        config.accounts.push(AccountConfig::new(
+            account.clone(),
+            ProviderKind::Codex,
+            "Codex Host".parse().expect("label"),
+        ));
+        config.save_atomic(&paths.config_file).expect("save config");
+
+        let profile = AdapterRegistry
+            .adapter_for(ProviderKind::Codex)
+            .build_environment(&config.accounts[0], &paths.profiles_dir);
+        let sessions_dir = profile.state_root().join("sessions/2026/12/03");
+        std::fs::create_dir_all(&sessions_dir).expect("mkdir");
+        let old_rollout = sessions_dir.join("rollout-2026-12-03T10-00-00-old-thread.jsonl");
+        std::fs::write(
+            &old_rollout,
+            concat!(
+                r#"{"timestamp":"2026-12-03T10:00:00Z","type":"session_meta","payload":{"cli_version":"0.171.0"}}"#,
+                "\n",
+                r#"{"timestamp":"2026-12-03T10:05:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":500000},"last_token_usage":{"input_tokens":192000,"cached_input_tokens":190000,"output_tokens":32000},"model_context_window":480000}}}"#,
+                "\n",
+            ),
+        )
+        .expect("write rollout");
+
+        let started_at = DateTime::parse_from_rfc3339("2026-12-03T12:00:00Z")
+            .expect("ts")
+            .with_timezone(&Utc);
+        let state = json!({
+            "thread": {
+                "model": { "display_name": "GPT-6.2-Sol", "reasoning_level": "high" }
+            }
+        });
+
+        let tree = render_and_record(&account, &paths, &state, Some(started_at));
+        let serialized = tree.to_string();
+        assert!(serialized.contains("GPT-6.2-Sol (high)"), "{serialized}");
+        assert!(!serialized.contains("192k"), "{serialized}");
+        assert!(!serialized.contains("! cmp"), "{serialized}");
+
+        // Matching thread.id still resolves a resumed session.
+        let resumed_state = json!({
+            "thread": {
+                "id": "old-thread",
+                "model": { "display_name": "GPT-6.2-Sol", "reasoning_level": "high" }
+            }
+        });
+        let resumed_tree = render_and_record(&account, &paths, &resumed_state, Some(started_at));
+        let resumed_serialized = resumed_tree.to_string();
+        assert!(resumed_serialized.contains("192k"), "{resumed_serialized}");
     }
 }

@@ -142,6 +142,10 @@ tracked.
 | `--no-failover` | failover on | Do not retry after a [rate limit](advanced.md#failover-after-a-rate-limit). Not with a named account. |
 | `--autocompact <MODE>` | from config | Override autocompact mode (`native`, `observe`, `adaptive`) for this run. |
 
+In `adaptive` mode, Toly requests live Codex compaction over the local app-server
+control socket when BRT recommends it. Telemetry counts a successful trigger
+only after Codex confirms compaction for the requested thread.
+
 `ARGS` after `--` go to the provider CLI. Without a named account, you need a
 provider, `--chain` or a project chain.
 
@@ -202,15 +206,22 @@ Prints wrapper functions and completion code to standard output.
 Keys: `default-policy` (`priority`, `most-quota`, `soonest-reset`),
 `autocompact` (`native`, `observe`, `adaptive`), and
 `update-check` (`on`/`off`; also `true`/`false`, `yes`/`no`, `1`/`0`).
-`statusline-bridge` (`on`/`off`), see
+`statusline-enabled` (`on`/`off`), see
 [quota from Claude Code sessions](everyday-use.md#quota-from-claude-code-sessions)
 and [from agy sessions](everyday-use.md#quota-from-agy-sessions).
 `statusline-telemetry` (`on`/`off`) appends the newest session's cache hit
 ratio and context occupancy to the status line, tuned by
 `statusline-telemetry-detail` (`compact`, `standard`, `full`) and
 `statusline-telemetry-style` (`inherit`, `percent`, `ascii`, `blocks`, `compact`).
-`statusline-compact-warning` (`on`/`off`) adds a manual-compaction warning
+`statusline-metric-compact-warning` (`inherit`/`on`/`off`) toggles the manual-compaction warning
 when the analytical BRT criterion recommends compacting.
+
+`adaptive` lets Codex and Claude Code compact natively. Toly can pass a
+calibrated threshold when a launch has enough confirmed post-compaction
+readings for the same model, CLI version, and context window. User thresholds
+and already-loaded Codex sessions take precedence. Antigravity, Copilot CLI,
+and OpenCode use their native thresholds. `observe` records advice and leaves
+the provider configuration to the user.
 
 ## telemetry
 

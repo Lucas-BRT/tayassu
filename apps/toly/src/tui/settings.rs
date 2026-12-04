@@ -115,7 +115,7 @@ impl Preferences {
 pub(crate) enum PreferenceChange {
     DefaultPolicy(SelectionPolicy),
     Autocompact(AutocompactMode),
-    AutocompactIntuitive(bool),
+    AutocompactHideDefer(bool),
     AutocompactProvider(ProviderKind, Option<AutocompactMode>),
     AutocompactAccount(AccountId, Option<AutocompactMode>),
     AutocompactTtl(u64),
@@ -151,7 +151,6 @@ pub(crate) enum PreferenceChange {
     StatuslineColor(StatuslineColor),
     StatuslineShowReset(bool),
     StatuslineTelemetry(bool),
-    StatuslineCompactWarning(bool),
     StatuslineTelemetryDetail(StatuslineTelemetryDetail),
     StatuslineTelemetryStyle(StatuslineTelemetryStyle),
     StatuslineMetricEnabled(TelemetryMetric, Option<bool>),
@@ -165,7 +164,7 @@ impl PreferenceChange {
         match self {
             Self::DefaultPolicy(policy) => config.default_policy = policy,
             Self::Autocompact(mode) => config.autocompact.mode = mode,
-            Self::AutocompactIntuitive(enabled) => config.autocompact.intuitive_warning = enabled,
+            Self::AutocompactHideDefer(enabled) => config.autocompact.hide_defer_advice = enabled,
             Self::AutocompactProvider(provider, mode) => match mode {
                 Some(value) => {
                     config.autocompact.providers.insert(provider, value);
@@ -183,9 +182,9 @@ impl PreferenceChange {
                 }
             },
             Self::AutocompactTtl(secs) => config.autocompact.provider_ttl_secs = secs,
-            Self::AutocompactWarmMargin(units) => config.autocompact.warm_margin_units = units,
-            Self::AutocompactColdMargin(units) => config.autocompact.cold_margin_units = units,
-            Self::AutocompactHorizon(turns) => config.autocompact.remaining_turns = turns,
+            Self::AutocompactWarmMargin(units) => config.autocompact.warm_min_savings_eq = units,
+            Self::AutocompactColdMargin(units) => config.autocompact.cold_min_savings_eq = units,
+            Self::AutocompactHorizon(turns) => config.autocompact.payback_turns = turns,
             Self::ModelContextWindow(key, val) => update_model_override(config, &key, |o| {
                 o.context_window = val;
             }),
@@ -222,13 +221,13 @@ impl PreferenceChange {
                 o.output_usd_per_mtok = val;
             }),
             Self::ModelWarmMargin(key, val) => update_model_override(config, &key, |o| {
-                o.warm_margin_units = val;
+                o.warm_min_savings_eq = val;
             }),
             Self::ModelColdMargin(key, val) => update_model_override(config, &key, |o| {
-                o.cold_margin_units = val;
+                o.cold_min_savings_eq = val;
             }),
             Self::ModelHorizon(key, val) => update_model_override(config, &key, |o| {
-                o.remaining_turns = val;
+                o.payback_turns = val;
             }),
             Self::ModelReset(key) => {
                 config.autocompact.models.remove(&key);
@@ -246,7 +245,6 @@ impl PreferenceChange {
             Self::StatuslineColor(color) => config.statusline.color = color,
             Self::StatuslineShowReset(show) => config.statusline.show_reset = show,
             Self::StatuslineTelemetry(show) => config.statusline.show_telemetry = show,
-            Self::StatuslineCompactWarning(show) => config.statusline.show_compact_warning = show,
             Self::StatuslineTelemetryDetail(detail) => config.statusline.telemetry_detail = detail,
             Self::StatuslineTelemetryStyle(style) => config.statusline.telemetry_style = style,
             Self::StatuslineMetricEnabled(metric, enabled) => {
@@ -339,7 +337,6 @@ impl Tab {
                 Setting::StatuslineColor,
                 Setting::StatuslineShowReset,
                 Setting::StatuslineTelemetry,
-                Setting::StatuslineCompactWarning,
                 Setting::StatuslineTelemetryDetail,
                 Setting::StatuslineTelemetryStyle,
             ]
@@ -354,9 +351,8 @@ impl Tab {
             .collect(),
             Self::Autocompact => [
                 Setting::Autocompact,
-                Setting::AutocompactIntuitive,
+                Setting::AutocompactHideDefer,
                 Setting::TelemetryPanel,
-                Setting::StatuslineCompactWarning,
                 Setting::AutocompactTtl,
                 Setting::AutocompactWarmMargin,
                 Setting::AutocompactColdMargin,
@@ -398,7 +394,7 @@ impl Tab {
 pub(super) enum Setting {
     DefaultPolicy,
     Autocompact,
-    AutocompactIntuitive,
+    AutocompactHideDefer,
     AutocompactProvider(ProviderKind),
     AutocompactAccount(usize),
     AutocompactTtl,
@@ -434,7 +430,6 @@ pub(super) enum Setting {
     StatuslineColor,
     StatuslineShowReset,
     StatuslineTelemetry,
-    StatuslineCompactWarning,
     StatuslineTelemetryDetail,
     StatuslineTelemetryStyle,
     StatuslineMetricEnabled(TelemetryMetric),
@@ -490,7 +485,7 @@ impl Setting {
         match self {
             Self::DefaultPolicy => "default policy".to_owned(),
             Self::Autocompact => "mode".to_owned(),
-            Self::AutocompactIntuitive => "intuitive warning".to_owned(),
+            Self::AutocompactHideDefer => "hide defer advice".to_owned(),
             Self::AutocompactProvider(provider)
             | Self::Interval(provider)
             | Self::StatuslineProvider(provider) => {
@@ -500,9 +495,9 @@ impl Setting {
                 .and_then(|prefs| prefs.autocompact_accounts.get(index))
                 .map_or_else(|| "  account".to_owned(), |id| format!("  {id}")),
             Self::AutocompactTtl => "cache ttl".to_owned(),
-            Self::AutocompactWarmMargin => "warm margin".to_owned(),
-            Self::AutocompactColdMargin => "cold margin".to_owned(),
-            Self::AutocompactHorizon => "turn horizon".to_owned(),
+            Self::AutocompactWarmMargin => "warm min savings".to_owned(),
+            Self::AutocompactColdMargin => "cold min savings".to_owned(),
+            Self::AutocompactHorizon => "payback horizon".to_owned(),
             Self::ModelSelect => "model profile".to_owned(),
             Self::ModelContextWindow => "  ctx window".to_owned(),
             Self::ModelCliff => "  long-ctx cliff".to_owned(),
@@ -515,9 +510,9 @@ impl Setting {
             Self::ModelOutputWeight => "  output mult".to_owned(),
             Self::ModelInputUsd => "  input $/MTok".to_owned(),
             Self::ModelOutputUsd => "  output $/MTok".to_owned(),
-            Self::ModelWarmMargin => "  warm margin".to_owned(),
-            Self::ModelColdMargin => "  cold margin".to_owned(),
-            Self::ModelHorizon => "  turn horizon".to_owned(),
+            Self::ModelWarmMargin => "  warm min savings".to_owned(),
+            Self::ModelColdMargin => "  cold min savings".to_owned(),
+            Self::ModelHorizon => "  payback horizon".to_owned(),
             Self::ModelReset => "  reset model".to_owned(),
             Self::TelemetryPanel => "telemetry panel".to_owned(),
             Self::Animations => "animations".to_owned(),
@@ -527,13 +522,12 @@ impl Setting {
             Self::AutoRefresh => "auto refresh".to_owned(),
             Self::StatuslineBridge => "enabled".to_owned(),
             Self::StatuslineDirection => "direction".to_owned(),
-            Self::StatuslineStyle => "style".to_owned(),
+            Self::StatuslineStyle => "quota format".to_owned(),
             Self::StatuslineColor => "color".to_owned(),
             Self::StatuslineShowReset => "show reset".to_owned(),
             Self::StatuslineTelemetry => "show telemetry".to_owned(),
-            Self::StatuslineCompactWarning => "compact warning".to_owned(),
-            Self::StatuslineTelemetryDetail => "telemetry detail".to_owned(),
-            Self::StatuslineTelemetryStyle => "telemetry style".to_owned(),
+            Self::StatuslineTelemetryDetail => "telemetry metrics".to_owned(),
+            Self::StatuslineTelemetryStyle => "telemetry format".to_owned(),
             Self::StatuslineMetricEnabled(metric) => format!("  metric {metric}"),
             Self::StatuslineMetricStyle(metric) => format!("  {metric} style"),
             Self::UpdateCheck => "check for updates".to_owned(),
@@ -545,10 +539,10 @@ impl Setting {
         match self {
             Self::DefaultPolicy => "How an account is chosen where no project says otherwise.",
             Self::Autocompact => {
-                "Default compaction policy: native, observe (passive BRT), or adaptive."
+                "native = CLI default; observe = passive BRT; adaptive = calibrated window or statusline ! cmp."
             }
-            Self::AutocompactIntuitive => {
-                "Intuitive mode: silent while Defer; warns only when exact model+provider BRT says Compact."
+            Self::AutocompactHideDefer => {
+                "Hide Defer explanations in toly telemetry; show only Compact advice."
             }
             Self::AutocompactProvider(_) => {
                 "Per-provider autocompact override (inherit uses the default mode)."
@@ -566,7 +560,7 @@ impl Setting {
                 "Minimum net equivalent-token saving after cache TTL has expired."
             }
             Self::AutocompactHorizon => {
-                "Estimated remaining turns used when evaluating passive/resume BRT advice."
+                "Post-compaction payback horizon (in turns) for BRT cost amortization."
             }
             Self::ModelSelect => {
                 "Choose which <provider>/<model> profile to inspect or override below."
@@ -589,7 +583,7 @@ impl Setting {
             Self::ModelWarmMargin | Self::ModelColdMargin => {
                 "Net equivalent-token saving margin required before recommending compaction."
             }
-            Self::ModelHorizon => "Estimated remaining turns horizon for this model.",
+            Self::ModelHorizon => "Post-compaction payback horizon (in turns) for this model.",
             Self::ModelReset => {
                 "Clear manual overrides for this model and restore researched defaults."
             }
@@ -614,14 +608,11 @@ impl Setting {
             Self::StatuslineTelemetry => {
                 "Append live cache hit and context occupancy from the newest session."
             }
-            Self::StatuslineCompactWarning => {
-                "Show a status line warning when BRT recommends manual compaction."
-            }
             Self::StatuslineTelemetryDetail => {
-                "How much session telemetry appears: compact, standard (tokens), or full (+ttft/cost)."
+                "Which session telemetry metrics appear: compact, standard (tokens), or full (+ttft/cost)."
             }
             Self::StatuslineTelemetryStyle => {
-                "Style for telemetry meters (inherit follows the status line style)."
+                "Format for telemetry meters (inherit follows quota format)."
             }
             Self::StatuslineMetricEnabled(metric) => match metric {
                 TelemetryMetric::Hit => "Toggle cache hit % metric in the status line.",
@@ -654,7 +645,7 @@ impl Setting {
                 PreferenceChange::DefaultPolicy,
             ),
             Self::Autocompact
-            | Self::AutocompactIntuitive
+            | Self::AutocompactHideDefer
             | Self::AutocompactProvider(_)
             | Self::AutocompactAccount(_)
             | Self::AutocompactTtl
@@ -726,7 +717,6 @@ impl Setting {
             | Self::StatuslineColor
             | Self::StatuslineShowReset
             | Self::StatuslineTelemetry
-            | Self::StatuslineCompactWarning
             | Self::StatuslineTelemetryDetail
             | Self::StatuslineTelemetryStyle
             | Self::StatuslineMetricEnabled(_)
@@ -775,10 +765,6 @@ fn statusline_choices(setting: Setting, now: &Preferences) -> Vec<Choice> {
         Setting::StatuslineTelemetry => switch(
             now.statusline.show_telemetry,
             PreferenceChange::StatuslineTelemetry,
-        ),
-        Setting::StatuslineCompactWarning => switch(
-            now.statusline.show_compact_warning,
-            PreferenceChange::StatuslineCompactWarning,
         ),
         Setting::StatuslineTelemetryDetail => choice_list(
             &[
@@ -868,9 +854,9 @@ fn autocompact_choices(setting: Setting, now: &Preferences) -> Vec<Choice> {
             now.autocompact.mode,
             PreferenceChange::Autocompact,
         ),
-        Setting::AutocompactIntuitive => switch(
-            now.autocompact.intuitive_warning,
-            PreferenceChange::AutocompactIntuitive,
+        Setting::AutocompactHideDefer => switch(
+            now.autocompact.hide_defer_advice,
+            PreferenceChange::AutocompactHideDefer,
         ),
         Setting::TelemetryPanel => switch(now.telemetry_panel, PreferenceChange::TelemetryPanel),
         Setting::AutocompactTtl => [180, 300, 600, 1800, 86_400]
@@ -894,7 +880,7 @@ fn autocompact_choices(setting: Setting, now: &Preferences) -> Vec<Choice> {
                 (
                     format!("{}k eq", units / 1_000),
                     PreferenceChange::AutocompactWarmMargin(units),
-                    units == now.autocompact.warm_margin_units,
+                    units == now.autocompact.warm_min_savings_eq,
                 )
             })
             .collect(),
@@ -909,7 +895,7 @@ fn autocompact_choices(setting: Setting, now: &Preferences) -> Vec<Choice> {
                 (
                     label,
                     PreferenceChange::AutocompactColdMargin(units),
-                    units == now.autocompact.cold_margin_units,
+                    units == now.autocompact.cold_min_savings_eq,
                 )
             })
             .collect(),
@@ -919,7 +905,7 @@ fn autocompact_choices(setting: Setting, now: &Preferences) -> Vec<Choice> {
                 (
                     format!("{turns} turns"),
                     PreferenceChange::AutocompactHorizon(turns),
-                    turns == now.autocompact.remaining_turns,
+                    turns == now.autocompact.payback_turns,
                 )
             })
             .collect(),
@@ -1162,25 +1148,25 @@ fn model_choices(setting: Setting, now: &Preferences, model_key: &str) -> Vec<Ch
             |v| PreferenceChange::ModelOutputUsd(key.clone(), v),
         ),
         Setting::ModelWarmMargin => f64_model_choices(
-            format!("default ({:.0}k)", eff.warm_margin_units / 1_000.0),
+            format!("default ({:.0}k)", eff.warm_min_savings_eq / 1_000.0),
             &[5_000.0, 10_000.0, 15_000.0, 25_000.0, 40_000.0],
-            ovr.and_then(|o| o.warm_margin_units),
+            ovr.and_then(|o| o.warm_min_savings_eq),
             1.0,
             |u| format!("{:.0}k eq", u / 1_000.0),
             |v| PreferenceChange::ModelWarmMargin(key.clone(), v),
         ),
         Setting::ModelColdMargin => f64_model_choices(
-            format!("default ({:.0}k)", eff.cold_margin_units / 1_000.0),
+            format!("default ({:.0}k)", eff.cold_min_savings_eq / 1_000.0),
             &[0.0, 2_000.0, 5_000.0, 10_000.0],
-            ovr.and_then(|o| o.cold_margin_units),
+            ovr.and_then(|o| o.cold_min_savings_eq),
             1.0,
             |u| format!("{:.0}k eq", u / 1_000.0),
             |v| PreferenceChange::ModelColdMargin(key.clone(), v),
         ),
         Setting::ModelHorizon => u64_model_choices(
-            format!("default ({} turns)", eff.remaining_turns),
+            format!("default ({} turns)", eff.payback_turns),
             &[4, 6, 8, 12, 16],
-            ovr.and_then(|o| o.remaining_turns),
+            ovr.and_then(|o| o.payback_turns),
             |turns| format!("{turns} turns"),
             |v| PreferenceChange::ModelHorizon(key.clone(), v),
         ),

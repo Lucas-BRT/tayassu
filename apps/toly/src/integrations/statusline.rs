@@ -9,7 +9,7 @@ use format::{StatusLineModel, account_coat_rgb};
 use toly_mascot::ColorMode;
 
 use anyhow::{Context, Result};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde_json::{Map, Value, json};
 use std::fs;
 use std::io::{Read, Write};
@@ -24,6 +24,8 @@ use toly_usage::{AgyStatusLine, parse_agy_statusline, parse_claude_statusline};
 pub(crate) const COMMAND_NAME: &str = "__statusline";
 /// Hidden command `OpenCode`'s TUI plugin runs to read the formatted status line JSON.
 pub(crate) const JSON_COMMAND_NAME: &str = "__statusline-json";
+/// Environment variable recording when a `toly`-launched CLI session started (RFC3339).
+pub(crate) const ENV_SESSION_STARTED_AT: &str = "TOLY_SESSION_STARTED_AT";
 /// Claude Code option that adds settings to one session.
 const SETTINGS_OPTION: &str = "--settings";
 /// Settings key of the status line.
@@ -122,12 +124,23 @@ pub(crate) fn opencode_profile_line(
 struct Report {
     windows: Vec<QuotaWindow>,
     users_command: Option<String>,
+    session_id: Option<String>,
+    transcript_path: Option<PathBuf>,
 }
 
 impl Report {
     /// `None` for a provider without a status line bridge.
     fn read(paths: &XdgPaths, account: &AccountConfig, input: &[u8]) -> Option<Self> {
         let reported: Value = serde_json::from_slice(input).unwrap_or_default();
+        let session_id = reported["session_id"]
+            .as_str()
+            .or_else(|| reported["conversation_id"].as_str())
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned);
+        let transcript_path = reported["transcript_path"]
+            .as_str()
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from);
         match account.provider {
             ProviderKind::Claude => {
                 let project = reported["workspace"]["project_dir"]
@@ -140,13 +153,25 @@ impl Report {
                 Some(Self {
                     windows: parse_claude_statusline(&reported),
                     users_command,
+                    session_id,
+                    transcript_path,
                 })
             }
             ProviderKind::Agy => Some(Self {
                 windows: parse_agy_statusline(&reported),
                 users_command: agy_profile_line(paths, account).users_command(),
+                session_id,
+                transcript_path,
             }),
             _ => None,
+        }
+    }
+
+    fn scope(&self, started_at: Option<DateTime<Utc>>) -> SessionScope<'_> {
+        SessionScope {
+            session_id: self.session_id.as_deref(),
+            transcript_path: self.transcript_path.as_deref(),
+            started_at,
         }
     }
 }
@@ -187,7 +212,13 @@ impl Statusline {
             writeln!(
                 out,
                 "{}",
-                own_line(&paths, &config, account, &report.windows)
+                own_line(
+                    &paths,
+                    &config,
+                    account,
+                    &report.windows,
+                    report.scope(session_started_at_from_env())
+                )
             )?;
             0
         };
@@ -210,6 +241,9 @@ pub struct StatuslineJson {
     /// Optional explicit `state.json` path (used when `OpenCode` runs under a fake `HOME`).
     #[arg(long)]
     state: Option<PathBuf>,
+    /// Optional RFC3339 timestamp marking when this TUI session started.
+    #[arg(long)]
+    started_at: Option<String>,
 }
 
 impl StatuslineJson {
@@ -250,9 +284,18 @@ impl StatuslineJson {
             .unwrap_or_default();
         let coat = account_coat_rgb(&config, &account.id, account.provider);
         let paths = XdgPaths::from_env().ok();
+        let started_at = self
+            .started_at
+            .as_deref()
+            .and_then(parse_rfc3339_utc)
+            .or_else(session_started_at_from_env);
+        let scope = SessionScope {
+            started_at,
+            ..SessionScope::default()
+        };
         let telemetry = paths
             .as_ref()
-            .and_then(|p| latest_session_telemetry(p, account, settings));
+            .and_then(|p| scoped_session_telemetry(p, account, settings, scope));
         let model_profile = config.autocompact.resolve_model_profile(
             account.provider,
             telemetry.as_ref().and_then(|s| s.model.as_deref()),
@@ -290,22 +333,83 @@ fn show(command: &str, input: &[u8]) -> Result<i32> {
     Ok(status.code().unwrap_or(1))
 }
 
-/// Reads the newest session's telemetry when `show_telemetry` or `show_compact_warning` is enabled.
-pub(super) fn latest_session_telemetry(
+/// Narrowing filter matching telemetry to the active CLI session.
+#[derive(Debug, Default, Clone, Copy)]
+pub(super) struct SessionScope<'a> {
+    pub session_id: Option<&'a str>,
+    pub transcript_path: Option<&'a Path>,
+    pub started_at: Option<DateTime<Utc>>,
+}
+
+fn parse_rfc3339_utc(raw: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(raw.trim())
+        .ok()
+        .map(|dt| dt.with_timezone(&Utc))
+}
+
+fn session_started_at_from_env() -> Option<DateTime<Utc>> {
+    std::env::var(ENV_SESSION_STARTED_AT)
+        .ok()
+        .as_deref()
+        .and_then(parse_rfc3339_utc)
+}
+
+fn parse_transcript_file(
+    provider: ProviderKind,
+    session_id: Option<&str>,
+    path: &Path,
+) -> Option<toly_core::SessionTelemetrySummary> {
+    let bytes = fs::read(path).ok()?;
+    let id = session_id.unwrap_or_else(|| {
+        path.file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("session")
+    });
+    match provider {
+        ProviderKind::Claude => toly_usage::parse_claude_transcript_bytes(id, &bytes),
+        ProviderKind::Agy => toly_usage::parse_agy_transcript_bytes(id, &bytes),
+        ProviderKind::Codex => toly_usage::parse_codex_rollout_bytes(id, &bytes),
+        ProviderKind::Copilot => toly_usage::parse_copilot_events_bytes(id, &bytes),
+        ProviderKind::Opencode => None,
+    }
+    .filter(|summary| summary.turns > 0)
+}
+
+/// Reads the active session's telemetry when `show_telemetry` or `show_compact_warning` is enabled.
+pub(super) fn scoped_session_telemetry(
     paths: &XdgPaths,
     account: &AccountConfig,
     settings: toly_store::StatuslineSettings,
+    scope: SessionScope<'_>,
 ) -> Option<toly_core::SessionTelemetrySummary> {
     if !settings.collects_session_telemetry() {
         return None;
     }
+    if let Some(transcript_path) = scope.transcript_path {
+        return parse_transcript_file(account.provider, scope.session_id, transcript_path);
+    }
     let profile = AdapterRegistry
         .adapter_for(account.provider)
         .build_environment(account, &paths.profiles_dir);
-    toly_usage::collect_account_telemetry(account, &profile, 1)
-        .recent_sessions
-        .into_iter()
-        .next()
+    let sessions = toly_usage::collect_account_telemetry(
+        account,
+        &profile,
+        toly_usage::DEFAULT_MAX_TELEMETRY_SESSIONS,
+    )
+    .recent_sessions;
+
+    if let Some(session_id) = scope.session_id {
+        return sessions.into_iter().find(|session| {
+            session.turns > 0
+                && (session.session_id == session_id || session.session_id.ends_with(session_id))
+        });
+    }
+    if let Some(started_at) = scope.started_at {
+        return sessions.into_iter().find(|session| {
+            session.turns > 0 && session.last_activity.is_some_and(|ts| ts >= started_at)
+        });
+    }
+    sessions.into_iter().next()
 }
 
 /// Enables the BRT manual-compaction warning chip automatically for `agy` (which cannot
@@ -330,10 +434,11 @@ fn own_line(
     config: &AppConfig,
     account: &AccountConfig,
     windows: &[QuotaWindow],
+    scope: SessionScope<'_>,
 ) -> String {
     let settings = effective_statusline_for(config, account.provider);
     let coat = account_coat_rgb(config, &account.id, account.provider);
-    let telemetry = latest_session_telemetry(paths, account, settings);
+    let telemetry = scoped_session_telemetry(paths, account, settings, scope);
     let model_profile = config.autocompact.resolve_model_profile(
         account.provider,
         telemetry.as_ref().and_then(|s| s.model.as_deref()),
@@ -376,9 +481,14 @@ pub(super) fn record(
 
 #[cfg(test)]
 mod tests {
-    use super::effective_statusline_for;
-    use toly_core::{AutocompactMode, ProviderKind};
-    use toly_store::AppConfig;
+    use super::{
+        Report, SessionScope, effective_statusline_for, own_line, scoped_session_telemetry,
+    };
+    use chrono::DateTime;
+    use tempfile::TempDir;
+    use toly_core::{AccountConfig, AccountId, AutocompactMode, ProviderKind};
+    use toly_providers::AdapterRegistry;
+    use toly_store::{AppConfig, StatuslineSettings, XdgPaths};
 
     #[test]
     fn agy_enables_compact_warning_when_autocompact_is_not_off() {
@@ -393,5 +503,84 @@ mod tests {
         config.statusline.telemetry_metrics.compact_warning.enabled = None;
         config.autocompact.mode = AutocompactMode::Native;
         assert!(!effective_statusline_for(&config, ProviderKind::Agy).show_compact_warning);
+    }
+
+    #[test]
+    fn clean_claude_session_ignores_previous_transcript_telemetry() {
+        let dir = TempDir::new().expect("temp dir");
+        let paths = XdgPaths::under(dir.path());
+        let id: AccountId = "claude-host".parse().expect("id");
+        let account = AccountConfig::new(
+            id.clone(),
+            ProviderKind::Claude,
+            "Claude Host".parse().expect("label"),
+        );
+        let config = AppConfig {
+            accounts: vec![account.clone()],
+            statusline: StatuslineSettings {
+                show_telemetry: true,
+                ..StatuslineSettings::default()
+            },
+            ..AppConfig::default()
+        };
+
+        let profile = AdapterRegistry
+            .adapter_for(ProviderKind::Claude)
+            .build_environment(&account, &paths.profiles_dir);
+        let project_dir = profile.state_root().join("projects/demo");
+        std::fs::create_dir_all(&project_dir).expect("mkdir");
+        let old_transcript = project_dir.join("old-session.jsonl");
+        std::fs::write(
+            &old_transcript,
+            concat!(
+                r#"{"timestamp":"2026-12-03T10:00:00Z","type":"assistant","message":{"model":"claude-sonnet-4-6","usage":{"input_tokens":1200,"cache_read_input_tokens":180000,"output_tokens":500}}}"#,
+                "\n",
+            ),
+        )
+        .expect("write transcript");
+
+        let clean_input = serde_json::json!({
+            "session_id": "new-clean-session",
+            "transcript_path": project_dir.join("new-clean-session.jsonl"),
+        });
+        let report = Report::read(&paths, &account, clean_input.to_string().as_bytes())
+            .expect("claude report");
+        let started_at = DateTime::parse_from_rfc3339("2026-12-03T12:00:00Z")
+            .expect("ts")
+            .to_utc();
+        let line = own_line(
+            &paths,
+            &config,
+            &account,
+            &report.windows,
+            report.scope(Some(started_at)),
+        );
+        assert!(!line.contains("181k"), "{line}");
+        assert!(!line.contains("t=1"), "{line}");
+
+        // Without transcript_path/session_id, started_at still excludes older transcripts.
+        let no_id_telemetry = scoped_session_telemetry(
+            &paths,
+            &account,
+            config.effective_statusline(),
+            SessionScope {
+                started_at: Some(started_at),
+                ..SessionScope::default()
+            },
+        );
+        assert!(no_id_telemetry.is_none());
+
+        // Matching an existing session_id still resolves resumed telemetry.
+        let resumed_input = serde_json::json!({ "session_id": "old-session" });
+        let resumed_report = Report::read(&paths, &account, resumed_input.to_string().as_bytes())
+            .expect("resumed report");
+        let resumed_line = own_line(
+            &paths,
+            &config,
+            &account,
+            &resumed_report.windows,
+            resumed_report.scope(Some(started_at)),
+        );
+        assert!(resumed_line.contains("181k"), "{resumed_line}");
     }
 }

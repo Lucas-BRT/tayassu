@@ -169,7 +169,7 @@ fn print_session_turns(
                     autocompact.resolve_model_profile(item.provider, ses.model.as_deref());
                 match ses.evaluate_brt_with_profile(Utc::now(), &profile) {
                     Some(CompactionDecision::Compact { .. }) => "  BRT: compact".to_owned(),
-                    Some(CompactionDecision::Defer { .. }) if !autocompact.intuitive_warning => {
+                    Some(CompactionDecision::Defer { .. }) if !autocompact.hide_defer_advice => {
                         "  BRT: defer".to_owned()
                     }
                     _ => String::new(),
@@ -324,6 +324,28 @@ fn render_calibration_report(
             row.brt_triggered_count,
             row.total_estimated_savings_usd,
         )?;
+        let samples = store.native_compaction_observations(row.provider, &row.model);
+        let versions: std::collections::BTreeSet<_> = samples
+            .clone()
+            .map(|sample| sample.cli_version.as_str())
+            .collect();
+        for version in versions {
+            let target = eff_profile.calibrated_native_limit(
+                samples
+                    .clone()
+                    .filter(|sample| sample.cli_version == version),
+            );
+            match target {
+                Some(tokens) => writeln!(
+                    out,
+                    "  {version}: {tokens} tokens recommended for a new launch"
+                )?,
+                None => writeln!(
+                    out,
+                    "  {version}: native default (insufficient compatible calibration)"
+                )?,
+            }
+        }
     }
     Ok(())
 }
