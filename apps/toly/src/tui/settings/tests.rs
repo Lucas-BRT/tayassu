@@ -589,7 +589,7 @@ fn autocompact_calibration_table_and_real_data_preview_render_observed_rates() {
     press(&mut state, KeyCode::Tab);
     press(&mut state, KeyCode::Tab);
 
-    shows(&state, &["92k/64k", "+15%", "HI", "22k/4.2k"]);
+    shows(&state, &["92k/64k", "+15%", "high", "22k / 4.2k"]);
 
     let preview_idx = state
         .visible_settings()

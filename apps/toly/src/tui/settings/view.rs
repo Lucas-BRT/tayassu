@@ -15,6 +15,8 @@ use toly_core::{
 
 /// Minimum width of the left column to include the `flr/g` column in the calibration table.
 const WIDE_CAL_TABLE_WIDTH: u16 = 46;
+/// Minimum width of the left column to expand abbreviated headers and badges in the calibration table.
+const FULL_CAL_TABLE_WIDTH: u16 = 74;
 /// Minimum body height needed to render the calibration table below the primary rows.
 const MIN_CAL_TABLE_HEIGHT: u16 = 11;
 /// Number of turns simulated in the synchronized Figura 5 charts.
@@ -40,6 +42,85 @@ const KEYS: &[(&str, &str)] = &[
     ("q or esc", "back"),
     ("ctrl+c", "quit"),
 ];
+
+struct CalibrationCols {
+    full_labels: bool,
+    show_flr_g: bool,
+    model_w: usize,
+    trigger_w: usize,
+    save_w: usize,
+    conf_w: usize,
+    flr_w: usize,
+}
+
+impl CalibrationCols {
+    fn for_width(width: u16) -> Self {
+        let full_labels = width >= FULL_CAL_TABLE_WIDTH;
+        let show_flr_g = width >= WIDE_CAL_TABLE_WIDTH;
+        let (trigger_w, save_w, conf_w, flr_w, fixed_cols, max_model_w) = if full_labels {
+            (19, 7, 10, 14, 54, 40)
+        } else if show_flr_g {
+            (9, 5, 4, 10, 32, 28)
+        } else {
+            (9, 5, 4, 0, 21, 28)
+        };
+        let model_w = usize::from(width)
+            .saturating_sub(fixed_cols)
+            .clamp(13, max_model_w);
+        Self {
+            full_labels,
+            show_flr_g,
+            model_w,
+            trigger_w,
+            save_w,
+            conf_w,
+            flr_w,
+        }
+    }
+
+    fn header(&self) -> String {
+        if self.full_labels {
+            format!(
+                "{:<model_w$} {:<trigger_w$} {:>save_w$} {:>conf_w$} {:>flr_w$}",
+                "model",
+                "trigger (warm/cold)",
+                "savings",
+                "confidence",
+                "floor / growth",
+                model_w = self.model_w,
+                trigger_w = self.trigger_w,
+                save_w = self.save_w,
+                conf_w = self.conf_w,
+                flr_w = self.flr_w,
+            )
+        } else if self.show_flr_g {
+            format!(
+                "{:<model_w$} {:<trigger_w$} {:>save_w$} {:>conf_w$} {:>9}",
+                "model",
+                "L* w/c",
+                "save",
+                "conf",
+                "flr/g",
+                model_w = self.model_w,
+                trigger_w = self.trigger_w,
+                save_w = self.save_w,
+                conf_w = self.conf_w,
+            )
+        } else {
+            format!(
+                "{:<model_w$} {:<trigger_w$} {:>save_w$} {:>conf_w$}",
+                "model",
+                "L* w/c",
+                "save",
+                "conf",
+                model_w = self.model_w,
+                trigger_w = self.trigger_w,
+                save_w = self.save_w,
+                conf_w = self.conf_w,
+            )
+        }
+    }
+}
 
 /// Everything one frame of the settings screen is drawn from.
 pub(in crate::tui) struct SettingsFrame<'a> {
@@ -242,25 +323,9 @@ impl SettingsFrame<'_> {
         if area.height < 2 || area.width < 20 {
             return;
         }
-        let show_flr_g = area.width >= WIDE_CAL_TABLE_WIDTH;
-        let fixed_cols = if show_flr_g { 32 } else { 21 };
-        let model_col_w = usize::from(area.width)
-            .saturating_sub(fixed_cols)
-            .clamp(13, 28);
+        let cols = CalibrationCols::for_width(area.width);
         let selected_key = self.state.selected_model_key(now);
-        let mut lines = Vec::new();
-        let hdr = if show_flr_g {
-            format!(
-                "{:<model_col_w$} {:<9} {:>5} {:>4} {:>9}",
-                "model", "L* w/c", "save", "conf", "flr/g"
-            )
-        } else {
-            format!(
-                "{:<model_col_w$} {:<9} {:>5} {:>4}",
-                "model", "L* w/c", "save", "conf"
-            )
-        };
-        lines.push(Line::styled(hdr, self.theme.muted()));
+        let mut lines = vec![Line::styled(cols.header(), self.theme.muted())];
         if now.calibration_reports.is_empty() {
             lines.push(Line::styled(
                 "no telemetry yet; press enter on [auto-calibrate]",
@@ -272,7 +337,7 @@ impl SettingsFrame<'_> {
         let max_rows = usize::from(area.height.saturating_sub(1));
         for report in now.calibration_reports.iter().take(max_rows) {
             let is_selected = report.model_key == selected_key;
-            let model_col = compact_model_label(&report.model_key, model_col_w);
+            let model_col = compact_model_label(&report.model_key, cols.model_w);
             let l_star_col = match report.recommendation {
                 CalibrationRecommendation::Adaptive {
                     warm_trigger_tokens,
@@ -290,9 +355,18 @@ impl SettingsFrame<'_> {
                 "-".to_owned()
             };
             let (conf_badge, conf_style) = match report.confidence {
-                CalibrationConfidence::High => ("HI", self.theme.leaf()),
-                CalibrationConfidence::Medium => ("MD", self.theme.warn()),
-                CalibrationConfidence::Low => ("LO", self.theme.muted()),
+                CalibrationConfidence::High => (
+                    if cols.full_labels { "high" } else { "HI" },
+                    self.theme.leaf(),
+                ),
+                CalibrationConfidence::Medium => (
+                    if cols.full_labels { "medium" } else { "MD" },
+                    self.theme.warn(),
+                ),
+                CalibrationConfidence::Low => (
+                    if cols.full_labels { "low" } else { "LO" },
+                    self.theme.muted(),
+                ),
             };
             let base_style = if is_selected {
                 self.theme.heading()
@@ -300,24 +374,35 @@ impl SettingsFrame<'_> {
                 self.theme.ink()
             };
             let mut spans = vec![
-                Span::styled(format!("{model_col:<model_col_w$} "), base_style),
-                Span::styled(format!("{l_star_col:<9} "), base_style),
+                Span::styled(format!("{model_col:<w$} ", w = cols.model_w), base_style),
+                Span::styled(format!("{l_star_col:<w$} ", w = cols.trigger_w), base_style),
                 Span::styled(
-                    format!("{save_col:>5} "),
+                    format!("{save_col:>w$} ", w = cols.save_w),
                     if report.replay.savings_pct > 0.0 {
                         self.theme.leaf()
                     } else {
                         self.theme.muted()
                     },
                 ),
-                Span::styled(format!("{conf_badge:>4}"), conf_style),
+                Span::styled(format!("{conf_badge:>w$}", w = cols.conf_w), conf_style),
             ];
-            if show_flr_g {
-                let flr_g = format!(
-                    " {:>4}k/{:.1}k",
-                    report.metrics.effective_floor_tokens / 1_000,
-                    report.metrics.growth_per_turn_median / 1_000.0
-                );
+            if cols.show_flr_g {
+                let flr_g = if cols.full_labels {
+                    format!(
+                        " {:>13}",
+                        format!(
+                            "{}k / {:.1}k",
+                            report.metrics.effective_floor_tokens / 1_000,
+                            report.metrics.growth_per_turn_median / 1_000.0
+                        )
+                    )
+                } else {
+                    format!(
+                        " {:>4}k/{:.1}k",
+                        report.metrics.effective_floor_tokens / 1_000,
+                        report.metrics.growth_per_turn_median / 1_000.0
+                    )
+                };
                 spans.push(Span::styled(flr_g, self.theme.muted()));
             }
             lines.push(Line::from(spans));
