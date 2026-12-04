@@ -33,8 +33,8 @@ const NAME_VALUE_GAP: usize = 1;
 
 /// Every key of the screen.
 const KEYS: &[(&str, &str)] = &[
-    ("tab, arrows", "next or previous tab"),
-    ("j k, arrows", "select a setting"),
+    ("tab, left/right", "next or previous tab"),
+    ("j k, up/down", "select a setting"),
     ("enter", "list its values"),
     ("? or esc", "close this help"),
     ("q or esc", "back"),
@@ -284,7 +284,11 @@ impl SettingsFrame<'_> {
                 ),
                 CalibrationRecommendation::KeepNative { reason } => reason.short_label().to_owned(),
             };
-            let save_col = format!("{:+.0}%", -report.replay.savings_pct);
+            let save_col = if report.replay.replayed_sessions > 0 {
+                format!("{:+.0}%", report.replay.savings_pct)
+            } else {
+                "-".to_owned()
+            };
             let (conf_badge, conf_style) = match report.confidence {
                 CalibrationConfidence::High => ("HI", self.theme.leaf()),
                 CalibrationConfidence::Medium => ("MD", self.theme.warn()),
@@ -549,7 +553,7 @@ impl SettingsFrame<'_> {
                     .style(self.theme.line())
                     .bounds([0.0, top_y])
                     .labels([
-                        Span::raw("0"),
+                        Span::raw("0k"),
                         Span::raw(format!("{mid_y:.0}k")),
                         Span::raw(format!("{top_y:.0}k")),
                     ]),
@@ -698,7 +702,7 @@ impl SettingsFrame<'_> {
                     .style(self.theme.line())
                     .bounds([0.0, top_y])
                     .labels([
-                        Span::raw("0"),
+                        Span::raw("0k"),
                         Span::raw(format!("{mid_y:.0}k")),
                         Span::raw(format!("{top_y:.0}k")),
                     ]),
@@ -767,10 +771,10 @@ fn preview_header_lines(
         }
     });
     let freq = match sim.mode {
-        AutocompactMode::Observe => format!(
-            "{} warns / {}x cap",
-            sim.warning_count, sim.compaction_count
-        ),
+            AutocompactMode::Observe => format!(
+                "{} warns / {}x compact",
+                sim.warning_count, sim.compaction_count
+            ),
         AutocompactMode::Native | AutocompactMode::Adaptive => {
             if sim.compaction_count == 0 {
                 "0x/40t".to_owned()
@@ -793,12 +797,12 @@ fn preview_header_lines(
 
     let rate_label = match observed_sim_params {
         Some((floor, growth)) => format!(
-            "L_post {}k g {:.1}k/t",
+            "L_post {}k (floor)  g {:.1}k/t",
             floor / 1_000,
             growth as f64 / 1_000.0
         ),
         None => format!(
-            "${:.2}/M {}t w:{warn_label}",
+            "${:.2}/MTok  {}t payback  warn:{warn_label}",
             profile.input_usd_per_mtok, profile.payback_turns
         ),
     };
@@ -818,9 +822,9 @@ fn preview_header_lines(
         Line::from(vec![
             Span::styled("crossover ", theme.muted()),
             Span::styled(crossover, theme.ink()),
-            Span::styled("  net ", theme.muted()),
+            Span::styled("  save ", theme.muted()),
             Span::styled(
-                format!("{:+.0}%{usd}", -sim.savings_pct_at_end),
+                format!("{:+.0}%{usd}", sim.savings_pct_at_end),
                 if sim.savings_pct_at_end > 0.0 {
                     theme.leaf()
                 } else {

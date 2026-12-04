@@ -633,9 +633,9 @@ impl TelemetryFrame<'_> {
         self.render_context_chart(frame, ctx_chart_area, timelines);
         frame.render_widget(
             Paragraph::new(Line::from(vec![
-                Span::styled("Cache hit & cum eq cost  ", self.theme.ink()),
+                Span::styled("Cache hit% & cum eq%  ", self.theme.ink()),
                 Span::styled("━ hit%  ", self.theme.leaf()),
-                Span::styled("┈ eq", self.theme.warn()),
+                Span::styled("┈ eq%", self.theme.warn()),
             ])),
             hit_label_area,
         );
@@ -655,7 +655,7 @@ impl TelemetryFrame<'_> {
         let breakdown = vec![
             Line::styled(
                 format!(
-                    "read(0.1x) {}  write(1.25x) {}  new(1x) {}  out(5x) {}",
+                    "read {}  write {}  new {}  out {}",
                     compact_tokens(summary_usage.cache_read),
                     compact_tokens(summary_usage.cache_write_total()),
                     compact_tokens(summary_usage.uncached_input),

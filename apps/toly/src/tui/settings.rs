@@ -1120,6 +1120,13 @@ fn model_choices(setting: Setting, now: &Preferences, model_key: &str) -> Vec<Ch
             format!("{tokens}")
         }
     };
+    let format_ttl = |secs: u64| match secs {
+        300 => "5 min".to_owned(),
+        1_800 => "30 min".to_owned(),
+        3_600 => "1 h".to_owned(),
+        86_400 => "24 h".to_owned(),
+        _ => format!("{secs}s"),
+    };
     match setting {
         Setting::ModelContextWindow => u64_model_choices(
             format!("default ({}k)", eff.context_window / 1_000),
@@ -1129,7 +1136,8 @@ fn model_choices(setting: Setting, now: &Preferences, model_key: &str) -> Vec<Ch
             |v| PreferenceChange::ModelContextWindow(key.clone(), v),
         ),
         Setting::ModelCliff => u64_model_choices(
-            "default".to_owned(),
+            eff.long_context_cliff
+                .map_or_else(|| "default (none)".to_owned(), |c| format!("default ({}k)", c / 1_000)),
             &[100_000, 200_000, 272_000, 500_000],
             ovr.and_then(|o| o.long_context_cliff),
             format_k,
@@ -1152,23 +1160,17 @@ fn model_choices(setting: Setting, now: &Preferences, model_key: &str) -> Vec<Ch
             |v| PreferenceChange::ModelLongContextOutputMult(key.clone(), v),
         ),
         Setting::ModelTtl => u64_model_choices(
-            format!("default ({}s)", eff.cache_ttl_secs),
+            format!("default ({})", format_ttl(eff.cache_ttl_secs)),
             &[300, 1_800, 3_600, 86_400],
             ovr.and_then(|o| o.cache_ttl_secs),
-            |secs| match secs {
-                300 => "5 min".to_owned(),
-                1_800 => "30 min".to_owned(),
-                3_600 => "1 h".to_owned(),
-                86_400 => "24 h".to_owned(),
-                _ => format!("{secs}s"),
-            },
+            format_ttl,
             |v| PreferenceChange::ModelTtl(key.clone(), v),
         ),
         Setting::ModelMinCache => u64_model_choices(
-            format!("default ({})", eff.min_cache_tokens),
+            format!("default ({} tok)", eff.min_cache_tokens),
             &[1_024, 2_048, 4_096, 8_192],
             ovr.and_then(|o| o.min_cache_tokens),
-            |tokens| format!("{tokens}"),
+            |tokens| format!("{tokens} tok"),
             |v| PreferenceChange::ModelMinCache(key.clone(), v),
         ),
         Setting::ModelReadWeight => f64_model_choices(
@@ -1196,19 +1198,19 @@ fn model_choices(setting: Setting, now: &Preferences, model_key: &str) -> Vec<Ch
             |v| PreferenceChange::ModelOutputWeight(key.clone(), v),
         ),
         Setting::ModelInputUsd => f64_model_choices(
-            format!("default (${:.2})", eff.input_usd_per_mtok),
+            format!("default (${:.2}/M)", eff.input_usd_per_mtok),
             &[0.10, 0.50, 1.25, 2.00, 4.00, 8.00],
             ovr.and_then(|o| o.input_usd_per_mtok),
             1e-6,
-            |usd| format!("${usd:.2}"),
+            |usd| format!("${usd:.2}/M"),
             |v| PreferenceChange::ModelInputUsd(key.clone(), v),
         ),
         Setting::ModelOutputUsd => f64_model_choices(
-            format!("default (${:.2})", eff.output_usd_per_mtok),
+            format!("default (${:.2}/M)", eff.output_usd_per_mtok),
             &[0.50, 0.60, 5.00, 10.00, 15.00, 20.00],
             ovr.and_then(|o| o.output_usd_per_mtok),
             1e-6,
-            |usd| format!("${usd:.2}"),
+            |usd| format!("${usd:.2}/M"),
             |v| PreferenceChange::ModelOutputUsd(key.clone(), v),
         ),
         Setting::ModelWarmMargin => f64_model_choices(
