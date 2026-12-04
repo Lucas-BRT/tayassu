@@ -287,7 +287,8 @@ impl SummaryFrame<'_> {
                 .collect();
             let failovers = match used.len() - 1 {
                 0 => String::new(),
-                count => format!("   ({count} failover)"),
+                1 => "   (1 failover)".to_owned(),
+                count => format!("   ({count} failovers)"),
             };
             facts.push(("ACCOUNTS USED", format!("{}{failovers}", used.join(" -> "))));
         }

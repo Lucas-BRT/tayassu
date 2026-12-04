@@ -52,7 +52,7 @@ pub(super) fn sharing_lines(account: &AccountConfig) -> Vec<String> {
             ProviderKind::Claude | ProviderKind::Codex | ProviderKind::Copilot => {
                 "isolated: only gh is separated, besides the provider login"
             }
-            _ => "isolated: only the provider allowlist is shared",
+            _ => "isolated: only skills and settings are shared",
         }
     } else {
         "default: everything is shared but the provider login"
