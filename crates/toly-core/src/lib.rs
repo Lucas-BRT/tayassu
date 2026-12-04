@@ -12,6 +12,7 @@ pub mod router;
 pub mod session;
 pub mod task;
 pub mod telemetry;
+pub mod telemetry_calibration;
 pub mod telemetry_overhead;
 pub mod telemetry_provenance;
 pub mod usage;
@@ -48,6 +49,11 @@ pub use telemetry::{
     CostBasis, DEFAULT_BRT_PAYBACK_TURNS, DeferReason, ModelProfileOverride, ModelTelemetryProfile,
     SessionTelemetrySummary, SessionTurnPoint, TokenUsage, TurnRecord, TurnTiming,
     default_model_profile, evaluate_compaction, model_profile_key,
+};
+pub use telemetry_calibration::{
+    AutocompactPreset, CalibrationConfidence, CalibrationRecommendation,
+    CounterfactualReplayResult, EmpiricalModelMetrics, KeepNativeReason, MIN_ADAPTIVE_SAVINGS_PCT,
+    MIN_QUOTA_SAMPLES_FOR_WEIGHT_FIT, ModelCalibrationReport, calibrate_model,
 };
 pub use telemetry_overhead::{
     BYTES_PER_ESTIMATED_TOKEN, DEFAULT_MCP_SERVER_SCHEMA_TOKENS, DEFAULT_MCP_TOOL_SCHEMA_TOKENS,

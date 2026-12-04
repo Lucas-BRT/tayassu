@@ -9,9 +9,10 @@ use std::path::Path;
 use std::str::FromStr;
 use std::time::Duration;
 use toly_core::{
-    AccountConfig, AccountId, AutocompactMode, BrtConfig, ChainName, DEFAULT_BRT_PAYBACK_TURNS,
-    FallbackTarget, ModelName, ModelProfileOverride, ModelTelemetryProfile, ProviderKind,
-    SelectionPolicy, Shade, default_model_profile, model_profile_key,
+    AccountConfig, AccountId, AutocompactMode, AutocompactPreset, BrtConfig, ChainName,
+    DEFAULT_BRT_PAYBACK_TURNS, FallbackTarget, ModelName, ModelProfileOverride,
+    ModelTelemetryProfile, ProviderKind, SelectionPolicy, Shade, default_model_profile,
+    model_profile_key,
 };
 
 /// Sibling lock filename for configuration read-modify-write operations.
@@ -687,6 +688,9 @@ const fn default_payback_turns() -> u64 {
 pub struct AutocompactSettings {
     /// Default mode when no provider or account override matches.
     pub mode: AutocompactMode,
+    /// User-facing compaction aggressiveness preset (`economic`, `balanced`, `focus`).
+    #[serde(default)]
+    pub preset: AutocompactPreset,
     /// Hide `Defer` diagnostics in `toly telemetry` and show only `Compact` advice.
     #[serde(default = "default_true")]
     pub hide_defer_advice: bool,
@@ -717,6 +721,7 @@ impl Default for AutocompactSettings {
     fn default() -> Self {
         Self {
             mode: AutocompactMode::default(),
+            preset: AutocompactPreset::default(),
             hide_defer_advice: true,
             provider_ttl_secs: default_ttl_secs(),
             warm_min_savings_eq: default_warm_min_savings(),
