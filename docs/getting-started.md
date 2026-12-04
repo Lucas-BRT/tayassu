@@ -23,25 +23,34 @@ The script:
 
 - downloads the release archive for your architecture, verifies its SHA-256
   checksum and installs the binary into `~/.local/bin`;
-- if the archive cannot be downloaded, builds that tag from source with `cargo`;
+- if the archive cannot be downloaded, builds that tag from source with `cargo`
+  using the same release channel (`stable` or `preview`);
+- checks whether the install directory is in `PATH` (and whether another `toly`
+  binary shadows it) and prints shell-specific instructions if needed;
 - sets up shell tab completion;
 - does **not** wrap your provider commands. That is
   [opt-in](advanced.md#shell-integration).
 
-Restart your shell to load completion. If `toly` is not found, add
-`~/.local/bin` to your `PATH`.
+Restart your shell to load completion. If you re-run the script when the
+requested stable version is already installed, it skips re-downloading, prints
+`PATH` guidance if needed, and retries `toly setup completion` without enabling
+provider wrappers.
 
-To choose another version or directory, set one of these variables on the `bash`
-side of the pipe:
+To choose another channel, version or directory, set one of these variables on
+the `bash` side of the pipe:
 
 | Variable | Meaning |
 | --- | --- |
-| `TOLY_VERSION` | Release tag to install, for example `vX.Y.Z`. |
+| `TOLY_CHANNEL` | Release channel: `stable` (default) or `preview` (rolling builds from `develop`; `dev` is accepted as an alias). |
+| `TOLY_VERSION` | Release tag to install, for example `vX.Y.Z` or `preview`. Takes precedence over `TOLY_CHANNEL`. |
 | `TOLY_INSTALL_DIR` | Destination directory. Default `$HOME/.local/bin`. |
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Lucas-BRT/toly/main/install.sh |
   TOLY_VERSION=vX.Y.Z bash
+
+curl -fsSL https://raw.githubusercontent.com/Lucas-BRT/toly/main/install.sh |
+  TOLY_CHANNEL=preview bash
 ```
 
 ### Build from source
