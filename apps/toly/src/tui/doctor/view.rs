@@ -106,7 +106,7 @@ impl DoctorFrame<'_> {
         match level {
             CheckLevel::Error => self.theme.danger(),
             CheckLevel::Warn => self.theme.warn(),
-            CheckLevel::Ok => self.theme.muted(),
+            CheckLevel::Ok => self.theme.leaf(),
         }
     }
 

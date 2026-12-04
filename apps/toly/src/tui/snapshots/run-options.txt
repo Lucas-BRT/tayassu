@@ -6,7 +6,7 @@
 │   Policy       < default >   most-quota (project)                            │
 │ > Arguments    [--resume_                                                 ]  │
 │   Failover     [x] try the next account on a rate limit                      │
-│   Quota        [ ] require measured quota, probing first                     │
+│   Probe quota  [ ] require measured quota, probing first                     │
 │                                                                              │
 │   WILL RUN     claude-work, 5h 72% left                                      │
 │                                                                              │

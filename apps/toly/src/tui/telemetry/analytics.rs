@@ -302,7 +302,7 @@ fn render_charts_pane(
         Paragraph::new(Line::from(vec![
             Span::styled("Savings & Cost  ", theme.ink()),
             Span::styled("█ saved$  ", theme.leaf()),
-            Span::styled("· cost$ / saved ctx", theme.muted()),
+            Span::styled("cost$ (+saved eq)", theme.muted()),
         ])),
         bars_label_area,
     );
@@ -321,7 +321,7 @@ fn render_charts_pane(
         Paragraph::new(Line::from(vec![
             Span::styled(format!("Daily trend [{trend_scope}]  "), theme.ink()),
             Span::styled("━ saved$  ", theme.leaf()),
-            Span::styled("┈ cost$", theme.warn()),
+            Span::styled("━ cost$", theme.warn()),
         ])),
         trend_label_area,
     );

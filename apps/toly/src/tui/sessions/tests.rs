@@ -77,7 +77,7 @@ fn renders_active_and_open_sessions_and_filters_with_slash() {
     assert!(rendered.contains("Fix MCP auth"));
     assert!(rendered.contains("agy agy-work ◐ recent"));
     assert!(rendered.contains("Investigate locks"));
-    assert!(rendered.contains("claude claude-main open"));
+    assert!(rendered.contains("claude claude-main saved"));
     assert!(rendered.contains("Refactor routing"));
 
     assert_eq!(

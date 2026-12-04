@@ -626,7 +626,7 @@ impl TelemetryFrame<'_> {
             Paragraph::new(Line::from(vec![
                 Span::styled("Context L(t)  ", self.theme.ink()),
                 Span::styled("━ ctx  ", self.theme.accent()),
-                Span::styled("◆ compact", self.theme.danger()),
+                Span::styled("• compact", self.theme.danger()),
             ])),
             ctx_label_area,
         );
@@ -635,7 +635,7 @@ impl TelemetryFrame<'_> {
             Paragraph::new(Line::from(vec![
                 Span::styled("Cache hit% & cum eq%  ", self.theme.ink()),
                 Span::styled("━ hit%  ", self.theme.leaf()),
-                Span::styled("┈ eq%", self.theme.warn()),
+                Span::styled("━ eq%", self.theme.warn()),
             ])),
             hit_label_area,
         );

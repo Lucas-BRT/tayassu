@@ -6,7 +6,7 @@
 │   Policy       n/a, a named account is not ranked                            │
 │   Arguments    [                                                          ]  │
 │   Failover     n/a, a named account never fails over                         │
-│   Quota        n/a, not available for a named account                        │
+│   Probe quota  n/a, not available for a named account                        │
 │                                                                              │
 │   WILL RUN     no available account for claude: claude-work is cooling down  │
 │                for 1h30m, claude-home needs a login; inspect with `toly...   │
