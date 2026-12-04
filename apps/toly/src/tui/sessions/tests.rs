@@ -73,6 +73,10 @@ fn renders_active_and_open_sessions_and_filters_with_slash() {
 
     state.set_report(sample_report());
     let rendered = screen(&state);
+    assert!(rendered.contains("Sessions · recovery"));
+    assert!(rendered.contains("Scope: folder toly"));
+    assert!(rendered.contains("up to 20 recent/acct"));
+    assert!(rendered.contains("Session recovery: resumes on owning account"));
     assert!(rendered.contains("codex codex-work ● active"));
     assert!(rendered.contains("Fix MCP auth"));
     assert!(rendered.contains("agy agy-work ◐ recent"));
@@ -89,6 +93,7 @@ fn renders_active_and_open_sessions_and_filters_with_slash() {
     }
     state.handle_key(KeyCode::Enter, KeyModifiers::NONE);
     let filtered = screen(&state);
+    assert!(filtered.contains("Search loaded scope: /Refactor"));
     assert!(filtered.contains("Refactor routing"));
     assert!(!filtered.contains("Fix MCP auth"));
 
@@ -127,36 +132,136 @@ fn toggles_scope_between_folder_and_all() {
     );
 }
 
+#[test]
+fn load_more_raises_recent_cap_and_clear_scope_resets_filters() {
+    let mut state = SessionsState::new(
+        PathBuf::from("/repo/toly"),
+        SessionFilter {
+            provider: Some(ProviderKind::Claude),
+            account: Some("claude-main".parse().expect("id")),
+            directory: Some(PathBuf::from("/repo/toly")),
+            limit_per_account: DEFAULT_SESSION_LIMIT,
+        },
+        vec![],
+    );
+    state.set_report(sample_report());
+    let rendered = screen(&state);
+    assert!(rendered.contains("claude · claude-main"));
+    assert!(rendered.contains("up to 20 recent/acct"));
+
+    assert_eq!(
+        state.handle_key(KeyCode::Char('m'), KeyModifiers::NONE),
+        SessionsEffect::Reload
+    );
+    assert_eq!(
+        state.filter().limit_per_account,
+        DEFAULT_SESSION_LIMIT + LOAD_MORE_STEP
+    );
+
+    // Clear scope drops folder, provider, account, and active query.
+    state.set_report(sample_report());
+    state.handle_key(KeyCode::Char('/'), KeyModifiers::NONE);
+    state.handle_key(KeyCode::Char('x'), KeyModifiers::NONE);
+    state.handle_key(KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(
+        state.handle_key(KeyCode::Char('c'), KeyModifiers::NONE),
+        SessionsEffect::Reload
+    );
+    assert!(state.filter().directory.is_none());
+    assert!(state.filter().provider.is_none());
+    assert!(state.filter().account.is_none());
+    assert!(state.query.is_empty());
+    assert!(!state.has_scope_restriction());
+}
+
+#[test]
+fn ctrl_c_quits_even_while_help_or_search_is_open() {
+    let mut state = SessionsState::default();
+    state.handle_key(KeyCode::Char('?'), KeyModifiers::NONE);
+    assert_eq!(
+        state.handle_key(KeyCode::Char('c'), KeyModifiers::CONTROL),
+        SessionsEffect::Quit
+    );
+    state.handle_key(KeyCode::Char('q'), KeyModifiers::NONE);
+    assert!(!state.help);
+
+    state.handle_key(KeyCode::Char('/'), KeyModifiers::NONE);
+    assert_eq!(
+        state.handle_key(KeyCode::Char('c'), KeyModifiers::CONTROL),
+        SessionsEffect::Quit
+    );
+}
+
 proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(24))]
+    #![proptest_config(proptest::test_runner::Config::with_cases(48))]
 
     #[test]
-    fn sessions_screen_invariants_hold_for_arbitrary_keys_and_sizes(
-        keys in proptest::collection::vec(0usize..9, 0..32),
+    fn sessions_navigation_filter_scope_and_focus_invariants_hold(
+        keys in proptest::collection::vec(0usize..18, 0..48),
         viewport_idx in 0usize..2,
+        scoped_account in proptest::bool::ANY,
     ) {
         use crate::tui::testing::{VIEWPORTS, assert_frame_invariants};
 
-        let mut state = SessionsState::new(
-            PathBuf::from("/repo/toly"),
-            SessionFilter::for_directory(Some(PathBuf::from("/repo/toly"))),
-            vec![],
-        );
+        let filter = if scoped_account {
+            SessionFilter {
+                provider: Some(ProviderKind::Codex),
+                account: Some("codex-work".parse().expect("id")),
+                directory: Some(PathBuf::from("/repo/toly")),
+                limit_per_account: DEFAULT_SESSION_LIMIT,
+            }
+        } else {
+            SessionFilter::for_directory(Some(PathBuf::from("/repo/toly")))
+        };
+        let mut state = SessionsState::new(PathBuf::from("/repo/toly"), filter, vec![]);
         state.set_report(sample_report());
         let palette = [
-            KeyCode::Down,
-            KeyCode::Up,
-            KeyCode::Char('j'),
-            KeyCode::Char('k'),
-            KeyCode::Char('a'),
-            KeyCode::Char('/'),
-            KeyCode::Char('r'),
-            KeyCode::Char('?'),
-            KeyCode::Esc,
+            (KeyCode::Down, KeyModifiers::NONE),
+            (KeyCode::Up, KeyModifiers::NONE),
+            (KeyCode::Home, KeyModifiers::NONE),
+            (KeyCode::End, KeyModifiers::NONE),
+            (KeyCode::Char('j'), KeyModifiers::NONE),
+            (KeyCode::Char('k'), KeyModifiers::NONE),
+            (KeyCode::Char('a'), KeyModifiers::NONE),
+            (KeyCode::Char('c'), KeyModifiers::NONE),
+            (KeyCode::Char('m'), KeyModifiers::NONE),
+            (KeyCode::Char('/'), KeyModifiers::NONE),
+            (KeyCode::Char('r'), KeyModifiers::NONE),
+            (KeyCode::Char('?'), KeyModifiers::NONE),
+            (KeyCode::Esc, KeyModifiers::NONE),
+            (KeyCode::Enter, KeyModifiers::NONE),
+            (KeyCode::Left, KeyModifiers::NONE),
+            (KeyCode::Right, KeyModifiers::NONE),
+            (KeyCode::Backspace, KeyModifiers::NONE),
+            (KeyCode::Char('u'), KeyModifiers::CONTROL),
         ];
         for idx in keys {
-            let _ = state.handle_key(palette[idx], KeyModifiers::NONE);
+            let (code, mods) = palette[idx];
+            let effect = state.handle_key(code, mods);
+            if effect == SessionsEffect::Reload {
+                state.set_report(sample_report());
+            }
+            // Focus exclusivity: help and search are never open simultaneously.
+            proptest::prop_assert!(!(state.help && state.searching));
+            // Cap bounds.
+            proptest::prop_assert!(state.filter().limit_per_account >= DEFAULT_SESSION_LIMIT);
+            proptest::prop_assert!(state.filter().limit_per_account <= MAX_SESSION_LIMIT);
+            // Cursor bounds against filtered list.
+            let vis = state.visible();
+            if vis.is_empty() {
+                proptest::prop_assert_eq!(state.cursor, 0);
+            } else {
+                proptest::prop_assert!(state.cursor < vis.len());
+            }
+            // Query cursor invariant.
+            proptest::prop_assert!(state.query.cursor() <= state.query.len_chars());
         }
+
+        // Ctrl+C always quits regardless of state.
+        proptest::prop_assert_eq!(
+            state.handle_key(KeyCode::Char('c'), KeyModifiers::CONTROL),
+            SessionsEffect::Quit
+        );
 
         let theme = Theme::default();
         let (w, h) = VIEWPORTS[viewport_idx];

@@ -104,6 +104,7 @@ fn control_c_quits_from_every_screen() {
         Screen::Settings,
         Screen::Doctor,
         Screen::Maintenance,
+        Screen::Sessions,
         Screen::Welcome,
         Screen::Summary,
     ] {
@@ -180,6 +181,7 @@ fn escape_leaves_a_screen_for_the_home() {
         Screen::Settings,
         Screen::Doctor,
         Screen::Maintenance,
+        Screen::Sessions,
     ] {
         let mut interface = on(screen);
         assert_eq!(world.press(&mut interface, KeyCode::Down), Step::Stay);
