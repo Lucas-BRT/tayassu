@@ -3,6 +3,7 @@
 use crate::atomic::{Persistable, StorageFormat};
 use crate::config::AutocompactSettings;
 use crate::error::StoreError;
+use crate::ledger::LedgerEntry;
 use chrono::{DateTime, FixedOffset, Local, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -10,12 +11,13 @@ use std::fmt;
 use std::path::Path;
 use std::str::FromStr;
 use toly_core::{
-    AccountId, AccountTelemetrySummary, AutocompactMode, ProviderKind, SessionTelemetrySummary,
-    TokenUsage, model_profile_key,
+    AccountId, AccountStatus, AccountTelemetrySummary, AutocompactMode, ContextBandTokens,
+    PlanKind, ProviderKind, QuotaBurnSample, SessionTelemetrySummary, TelemetryProvenance,
+    TokenUsage, default_model_profile, model_profile_key,
 };
 
 /// Current schema version written to `telemetry.json`.
-pub const TELEMETRY_SCHEMA_VERSION: u32 = 1;
+pub const TELEMETRY_SCHEMA_VERSION: u32 = 2;
 
 /// Lock filename sibling to `telemetry.json` guarding concurrent read-modify-write updates.
 const TELEMETRY_LOCK_FILE_NAME: &str = "telemetry.lock";
@@ -23,8 +25,47 @@ const TELEMETRY_LOCK_FILE_NAME: &str = "telemetry.lock";
 /// Maximum compaction evaluation events retained in `telemetry.json`.
 const MAX_COMPACTION_EVENTS: usize = 500;
 
+/// Maximum paired quota-burn samples retained in `telemetry.json` (untruncated history lives in the ledger).
+const MAX_QUOTA_BURN_SAMPLES: usize = 500;
+
 /// Maximum recorded sessions retained in `telemetry.json` (oldest pruned first).
 const MAX_RECORDED_SESSIONS: usize = 1_000;
+
+/// Maximum difference in seconds between two reports of the same quota window reset instant.
+const SAME_RESET_TOLERANCE_SECS: i64 = 60;
+
+/// Runtime binary/host context stamped onto newly captured telemetry records.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TelemetryCaptureContext {
+    /// Version of the running `toly` binary.
+    pub toly_version: String,
+    /// Optional anonymous host fingerprint for cross-machine dataset merging.
+    pub machine_id: Option<String>,
+}
+
+/// Last observed quota-window reading and cumulative account counters used to emit
+/// paired [`QuotaBurnSample`] deltas without double-counting across polls.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccountQuotaCheckpoint {
+    pub observed_at: DateTime<Utc>,
+    pub remaining_pct: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub account_usage: TokenUsage,
+    #[serde(default)]
+    pub account_turns: u64,
+    #[serde(default)]
+    pub account_compactions: u64,
+    #[serde(default)]
+    pub account_cold_misses: u64,
+    #[serde(default)]
+    pub account_spontaneous_evictions: u64,
+    #[serde(default)]
+    pub account_context_bands: ContextBandTokens,
+    #[serde(default)]
+    pub account_reported_cost_usd: f64,
+}
 
 const fn default_schema_version() -> u32 {
     TELEMETRY_SCHEMA_VERSION
@@ -45,6 +86,12 @@ pub struct TelemetryStore {
     /// Chronological BRT / autocompact evaluation and trigger log.
     #[serde(default)]
     pub compaction_events: Vec<CompactionEventRecord>,
+    /// Per-account/window quota checkpoints used to compute paired [`QuotaBurnSample`] deltas.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub quota_checkpoints: BTreeMap<String, AccountQuotaCheckpoint>,
+    /// Recent paired quota-burn observations (capped at [`MAX_QUOTA_BURN_SAMPLES`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quota_burn_samples: Vec<QuotaBurnSample>,
 }
 
 impl Default for TelemetryStore {
@@ -54,6 +101,8 @@ impl Default for TelemetryStore {
             sessions: BTreeMap::new(),
             models: BTreeMap::new(),
             compaction_events: Vec::new(),
+            quota_checkpoints: BTreeMap::new(),
+            quota_burn_samples: Vec::new(),
         }
     }
 }
@@ -72,6 +121,16 @@ pub struct RecordedSessionTelemetry {
     pub model: Option<String>,
     pub session_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toly_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness_version: Option<String>,
+    #[serde(default)]
+    pub parser_revision: u16,
+    #[serde(default)]
+    pub plan_kind: PlanKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_activity: Option<DateTime<Utc>>,
     pub turns: u64,
     pub usage: TokenUsage,
@@ -81,6 +140,12 @@ pub struct RecordedSessionTelemetry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reported_context_window: Option<u64>,
     pub compaction_count: u64,
+    #[serde(default)]
+    pub cold_miss_turns: u64,
+    #[serde(default)]
+    pub spontaneous_eviction_turns: u64,
+    #[serde(default)]
+    pub context_bands: ContextBandTokens,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub native_compactions: Vec<toly_core::telemetry::NativeCompactionObservation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -353,11 +418,46 @@ impl TelemetryStore {
         summaries: &[AccountTelemetrySummary],
         now: DateTime<Utc>,
     ) -> bool {
+        let empty = BTreeMap::new();
+        let capture = TelemetryCaptureContext::default();
+        self.record_accounts_with_quotas(summaries, &empty, &capture, now)
+            .0
+    }
+
+    /// Upserts sessions with full provenance and pairs live quota window transitions with
+    /// exact account token deltas, returning `(changed, new_ledger_entries)`.
+    pub fn record_accounts_with_quotas(
+        &mut self,
+        summaries: &[AccountTelemetrySummary],
+        statuses: &BTreeMap<AccountId, AccountStatus>,
+        capture: &TelemetryCaptureContext,
+        now: DateTime<Utc>,
+    ) -> (bool, Vec<LedgerEntry>) {
+        self.schema_version = TELEMETRY_SCHEMA_VERSION;
         let mut changed = false;
+        let mut ledger_entries = Vec::new();
         for account in summaries {
             for session in &account.recent_sessions {
-                if self.upsert_session(&account.account_id, account.provider, session, now) {
+                if let Some(recorded) = self.upsert_session(
+                    &account.account_id,
+                    account.provider,
+                    session,
+                    capture,
+                    now,
+                ) {
                     changed = true;
+                    let provenance = TelemetryProvenance {
+                        toly_version: capture.toly_version.clone(),
+                        harness_version: recorded.harness_version.clone(),
+                        parser_revision: recorded.parser_revision,
+                        machine_id: capture.machine_id.clone(),
+                        plan_kind: recorded.plan_kind,
+                        captured_at: now,
+                    };
+                    ledger_entries.push(LedgerEntry::SessionSnapshot {
+                        provenance,
+                        session: recorded,
+                    });
                 }
             }
         }
@@ -365,7 +465,20 @@ impl TelemetryStore {
             self.prune_sessions();
             self.rebuild_model_stats();
         }
-        changed
+        for account in summaries {
+            if let Some(status) = statuses.get(&account.account_id) {
+                let (cp_changed, samples) =
+                    self.record_quota_transitions(account, status, capture, now);
+                if cp_changed {
+                    changed = true;
+                }
+                for sample in samples {
+                    self.push_quota_burn_sample(sample.clone());
+                    ledger_entries.push(LedgerEntry::QuotaBurn(sample));
+                }
+            }
+        }
+        (changed, ledger_entries)
     }
 
     /// Upserts a single session snapshot and refreshes [`Self::models`] if it changed.
@@ -376,12 +489,158 @@ impl TelemetryStore {
         session: &SessionTelemetrySummary,
         now: DateTime<Utc>,
     ) -> bool {
-        let changed = self.upsert_session(account_id, provider, session, now);
+        let capture = TelemetryCaptureContext::default();
+        let changed = self
+            .upsert_session(account_id, provider, session, &capture, now)
+            .is_some();
         if changed {
             self.prune_sessions();
             self.rebuild_model_stats();
         }
         changed
+    }
+
+    fn push_quota_burn_sample(&mut self, sample: QuotaBurnSample) {
+        self.quota_burn_samples.push(sample);
+        if self.quota_burn_samples.len() > MAX_QUOTA_BURN_SAMPLES {
+            let excess = self.quota_burn_samples.len() - MAX_QUOTA_BURN_SAMPLES;
+            self.quota_burn_samples.drain(..excess);
+        }
+    }
+
+    fn record_quota_transitions(
+        &mut self,
+        account: &AccountTelemetrySummary,
+        status: &AccountStatus,
+        capture: &TelemetryCaptureContext,
+        now: DateTime<Utc>,
+    ) -> (bool, Vec<QuotaBurnSample>) {
+        let mut changed = false;
+        let mut emitted = Vec::new();
+        let totals = self.account_cumulative_totals(&account.account_id);
+        let latest_model = account
+            .recent_sessions
+            .first()
+            .and_then(|s| s.model.clone());
+        let latest_harness = account
+            .recent_sessions
+            .first()
+            .and_then(|s| s.harness_version.clone());
+        let latest_parser_rev = account
+            .recent_sessions
+            .first()
+            .map_or(0, |s| s.parser_revision);
+        let plan_kind = PlanKind::infer(account.provider, account.reported_cost_usd.is_some());
+
+        for window in &status.windows {
+            let Some(remaining) = window.remaining else {
+                continue;
+            };
+            let cur_pct = remaining.value();
+            let cp_key = format!(
+                "{}::{}::{}",
+                account.account_id.as_str(),
+                window.window_name,
+                window.bucket.as_str()
+            );
+            let next_cp = AccountQuotaCheckpoint {
+                observed_at: now,
+                remaining_pct: cur_pct,
+                resets_at: window.resets_at,
+                account_usage: totals.usage,
+                account_turns: totals.turns,
+                account_compactions: totals.compactions,
+                account_cold_misses: totals.cold_misses,
+                account_spontaneous_evictions: totals.spontaneous_evictions,
+                account_context_bands: totals.context_bands,
+                account_reported_cost_usd: totals.reported_cost_usd,
+            };
+
+            let Some(prev) = self.quota_checkpoints.get(&cp_key).cloned() else {
+                self.quota_checkpoints.insert(cp_key, next_cp);
+                changed = true;
+                continue;
+            };
+
+            let same_window = resets_match(prev.resets_at, window.resets_at);
+            if !same_window || cur_pct > prev.remaining_pct {
+                // Quota window reset: advance checkpoint cleanly without emitting a sample.
+                self.quota_checkpoints.insert(cp_key, next_cp);
+                changed = true;
+                continue;
+            }
+            if cur_pct == prev.remaining_pct {
+                continue;
+            }
+
+            let tokens_delta = totals.usage.saturating_sub(&prev.account_usage);
+            let turns_delta = totals.turns.saturating_sub(prev.account_turns);
+            if tokens_delta.total_tokens() > 0 {
+                let cost_delta = totals.reported_cost_usd - prev.account_reported_cost_usd;
+                let sample = QuotaBurnSample {
+                    provenance: TelemetryProvenance {
+                        toly_version: capture.toly_version.clone(),
+                        harness_version: latest_harness.clone(),
+                        parser_revision: latest_parser_rev,
+                        machine_id: capture.machine_id.clone(),
+                        plan_kind,
+                        captured_at: now,
+                    },
+                    timestamp_start: prev.observed_at,
+                    timestamp_end: now,
+                    account_id: account.account_id.clone(),
+                    provider: account.provider,
+                    model: latest_model.clone(),
+                    window_name: window.window_name.clone(),
+                    bucket: window.bucket.clone(),
+                    window_resets_at: window.resets_at,
+                    quota_before_pct: prev.remaining_pct,
+                    quota_after_pct: cur_pct,
+                    quota_delta_pct: prev.remaining_pct.saturating_sub(cur_pct),
+                    tokens_delta,
+                    turns_delta,
+                    context_bands: totals
+                        .context_bands
+                        .saturating_sub(&prev.account_context_bands),
+                    peak_context_tokens: totals.peak_context_tokens,
+                    cold_miss_turns: totals.cold_misses.saturating_sub(prev.account_cold_misses),
+                    spontaneous_eviction_turns: totals
+                        .spontaneous_evictions
+                        .saturating_sub(prev.account_spontaneous_evictions),
+                    compactions_in_interval: totals
+                        .compactions
+                        .saturating_sub(prev.account_compactions),
+                    reported_cost_usd_delta: (cost_delta > 0.0).then_some(cost_delta),
+                };
+                emitted.push(sample);
+            }
+            self.quota_checkpoints.insert(cp_key, next_cp);
+            changed = true;
+        }
+
+        (changed, emitted)
+    }
+
+    fn account_cumulative_totals(&self, account_id: &AccountId) -> AccountCumulativeTotals {
+        let mut out = AccountCumulativeTotals::default();
+        for ses in self.sessions.values() {
+            if &ses.account_id != account_id {
+                continue;
+            }
+            out.usage.add_assign(&ses.usage);
+            out.turns = out.turns.saturating_add(ses.turns);
+            out.compactions = out.compactions.saturating_add(ses.compaction_count);
+            out.cold_misses = out.cold_misses.saturating_add(ses.cold_miss_turns);
+            out.spontaneous_evictions = out
+                .spontaneous_evictions
+                .saturating_add(ses.spontaneous_eviction_turns);
+            out.context_bands.add_assign(&ses.context_bands);
+            out.peak_context_tokens = out.peak_context_tokens.max(ses.peak_context_tokens);
+            if let Some(cost) = ses.reported_cost_usd {
+                out.reported_cost_usd += cost;
+            }
+        }
+        out
     }
 
     /// Appends one BRT/autocompact event, keeping at most [`MAX_COMPACTION_EVENTS`].
@@ -641,12 +900,49 @@ impl TelemetryStore {
         account_id: &AccountId,
         provider: ProviderKind,
         session: &SessionTelemetrySummary,
+        capture: &TelemetryCaptureContext,
         now: DateTime<Utc>,
-    ) -> bool {
+    ) -> Option<RecordedSessionTelemetry> {
         if session.turns == 0 && session.latest_context.is_none() {
-            return false;
+            return None;
         }
         let key = format!("{}::{}", account_id.as_str(), session.session_id);
+        let incoming =
+            RecordedSessionTelemetry::from_summary(account_id, provider, session, capture, now);
+        if let Some(existing) = self.sessions.get_mut(&key) {
+            return existing
+                .merge_from(&incoming, now)
+                .then(|| existing.clone());
+        }
+        self.sessions.insert(key, incoming.clone());
+        Some(incoming)
+    }
+
+    fn prune_sessions(&mut self) {
+        if self.sessions.len() <= MAX_RECORDED_SESSIONS {
+            return;
+        }
+        let mut by_age: Vec<(String, DateTime<Utc>)> = self
+            .sessions
+            .iter()
+            .map(|(k, v)| (k.clone(), v.last_activity.unwrap_or(v.updated_at)))
+            .collect();
+        by_age.sort_by_key(|(_, ts)| *ts);
+        let remove_count = by_age.len() - MAX_RECORDED_SESSIONS;
+        for (key, _) in by_age.into_iter().take(remove_count) {
+            self.sessions.remove(&key);
+        }
+    }
+}
+
+impl RecordedSessionTelemetry {
+    fn from_summary(
+        account_id: &AccountId,
+        provider: ProviderKind,
+        session: &SessionTelemetrySummary,
+        capture: &TelemetryCaptureContext,
+        now: DateTime<Utc>,
+    ) -> Self {
         let observed_peak = session
             .turn_history
             .iter()
@@ -664,83 +960,121 @@ impl TelemetryStore {
                     .rev()
                     .find_map(|pt| pt.context.and_then(|ctx| ctx.context_window))
             });
-        let compactions = session.compaction_count() as u64;
-        let hit_pct = session.usage.cache_hit_percent();
-
-        if let Some(existing) = self.sessions.get_mut(&key) {
-            let new_peak = existing.peak_context_tokens.max(observed_peak);
-            let new_compactions = existing.compaction_count.max(compactions);
-            let new_window = reported_window.or(existing.reported_context_window);
-            let refresh_compactions = session.turns >= existing.turns
-                && !session.native_compactions.is_empty()
-                && existing.native_compactions != session.native_compactions;
-            let unchanged = !refresh_compactions
-                && existing.turns == session.turns
-                && existing.usage == session.usage
-                && existing.peak_context_tokens == new_peak
-                && existing.compaction_count == new_compactions
-                && existing.reported_context_window == new_window
-                && existing.model == session.model
-                && existing.reported_cost_usd == session.reported_cost_usd;
-            if unchanged {
-                return false;
-            }
-            existing.model.clone_from(&session.model);
-            existing.last_activity = session.last_activity.or(existing.last_activity);
-            existing.turns = existing.turns.max(session.turns);
-            existing.usage = session.usage;
-            existing.cache_hit_percent = hit_pct;
-            existing.peak_context_tokens = new_peak;
-            existing.reported_context_window = new_window;
-            existing.compaction_count = new_compactions;
-            if refresh_compactions {
-                existing
-                    .native_compactions
-                    .clone_from(&session.native_compactions);
-            }
-            existing.avg_ttft_ms = session.avg_ttft_ms.or(existing.avg_ttft_ms);
-            existing.reported_cost_usd = session.reported_cost_usd.or(existing.reported_cost_usd);
-            existing.updated_at = now;
-            return true;
+        let profile = default_model_profile(provider, session.model.as_deref());
+        let (cold_miss_turns, spontaneous_eviction_turns) =
+            session.cache_miss_counts(profile.cache_ttl_secs);
+        Self {
+            account_id: account_id.clone(),
+            provider,
+            model: session.model.clone(),
+            session_id: session.session_id.clone(),
+            toly_version: (!capture.toly_version.is_empty()).then(|| capture.toly_version.clone()),
+            harness_version: session.harness_version.clone(),
+            parser_revision: session.parser_revision,
+            plan_kind: PlanKind::infer(provider, session.reported_cost_usd.is_some()),
+            started_at: session.started_at,
+            last_activity: session.last_activity,
+            turns: session.turns,
+            usage: session.usage,
+            cache_hit_percent: session.usage.cache_hit_percent(),
+            peak_context_tokens: observed_peak,
+            reported_context_window: reported_window,
+            compaction_count: session.compaction_count() as u64,
+            cold_miss_turns,
+            spontaneous_eviction_turns,
+            context_bands: session.context_band_tokens(),
+            native_compactions: session.native_compactions.clone(),
+            avg_ttft_ms: session.avg_ttft_ms,
+            reported_cost_usd: session.reported_cost_usd,
+            updated_at: now,
         }
-
-        self.sessions.insert(
-            key,
-            RecordedSessionTelemetry {
-                account_id: account_id.clone(),
-                provider,
-                model: session.model.clone(),
-                session_id: session.session_id.clone(),
-                last_activity: session.last_activity,
-                turns: session.turns,
-                usage: session.usage,
-                cache_hit_percent: hit_pct,
-                peak_context_tokens: observed_peak,
-                reported_context_window: reported_window,
-                compaction_count: compactions,
-                native_compactions: session.native_compactions.clone(),
-                avg_ttft_ms: session.avg_ttft_ms,
-                reported_cost_usd: session.reported_cost_usd,
-                updated_at: now,
-            },
-        );
-        true
     }
 
-    fn prune_sessions(&mut self) {
-        if self.sessions.len() <= MAX_RECORDED_SESSIONS {
-            return;
+    fn merge_from(&mut self, incoming: &Self, now: DateTime<Utc>) -> bool {
+        let parser_upgraded = incoming.parser_revision > self.parser_revision;
+        let new_peak = if parser_upgraded {
+            incoming.peak_context_tokens
+        } else {
+            self.peak_context_tokens.max(incoming.peak_context_tokens)
+        };
+        let new_compactions = if parser_upgraded {
+            incoming.compaction_count
+        } else {
+            self.compaction_count.max(incoming.compaction_count)
+        };
+        let new_window = incoming
+            .reported_context_window
+            .or(self.reported_context_window);
+        let refresh_compactions = (parser_upgraded || incoming.turns >= self.turns)
+            && !incoming.native_compactions.is_empty()
+            && self.native_compactions != incoming.native_compactions;
+        let unchanged = !parser_upgraded
+            && !refresh_compactions
+            && self.turns == incoming.turns
+            && self.usage == incoming.usage
+            && self.peak_context_tokens == new_peak
+            && self.compaction_count == new_compactions
+            && self.reported_context_window == new_window
+            && self.model == incoming.model
+            && self.reported_cost_usd == incoming.reported_cost_usd
+            && self.cold_miss_turns == incoming.cold_miss_turns
+            && self.spontaneous_eviction_turns == incoming.spontaneous_eviction_turns
+            && self.context_bands == incoming.context_bands;
+        if unchanged {
+            return false;
         }
-        let mut by_age: Vec<(String, DateTime<Utc>)> = self
-            .sessions
-            .iter()
-            .map(|(k, v)| (k.clone(), v.last_activity.unwrap_or(v.updated_at)))
-            .collect();
-        by_age.sort_by_key(|(_, ts)| *ts);
-        let remove_count = by_age.len() - MAX_RECORDED_SESSIONS;
-        for (key, _) in by_age.into_iter().take(remove_count) {
-            self.sessions.remove(&key);
+        self.model.clone_from(&incoming.model);
+        if incoming.toly_version.is_some() {
+            self.toly_version.clone_from(&incoming.toly_version);
         }
+        if incoming.harness_version.is_some() {
+            self.harness_version.clone_from(&incoming.harness_version);
+        }
+        self.parser_revision = self.parser_revision.max(incoming.parser_revision);
+        self.plan_kind = incoming.plan_kind;
+        self.started_at = self.started_at.or(incoming.started_at);
+        self.last_activity = incoming.last_activity.or(self.last_activity);
+        self.turns = if parser_upgraded {
+            incoming.turns
+        } else {
+            self.turns.max(incoming.turns)
+        };
+        self.usage = incoming.usage;
+        self.cache_hit_percent = incoming.cache_hit_percent;
+        self.peak_context_tokens = new_peak;
+        self.reported_context_window = new_window;
+        self.compaction_count = new_compactions;
+        self.cold_miss_turns = incoming.cold_miss_turns;
+        self.spontaneous_eviction_turns = incoming.spontaneous_eviction_turns;
+        self.context_bands = incoming.context_bands;
+        if refresh_compactions {
+            self.native_compactions
+                .clone_from(&incoming.native_compactions);
+        }
+        self.avg_ttft_ms = incoming.avg_ttft_ms.or(self.avg_ttft_ms);
+        self.reported_cost_usd = incoming.reported_cost_usd.or(self.reported_cost_usd);
+        self.updated_at = now;
+        true
+    }
+}
+
+#[derive(Default)]
+struct AccountCumulativeTotals {
+    usage: TokenUsage,
+    turns: u64,
+    compactions: u64,
+    cold_misses: u64,
+    spontaneous_evictions: u64,
+    context_bands: ContextBandTokens,
+    peak_context_tokens: u64,
+    reported_cost_usd: f64,
+}
+
+fn resets_match(a: Option<DateTime<Utc>>, b: Option<DateTime<Utc>>) -> bool {
+    match (a, b) {
+        (Some(ta), Some(tb)) => (ta - tb).num_seconds().abs() <= SAME_RESET_TOLERANCE_SECS,
+        (None, None) => true,
+        _ => false,
     }
 }
 
@@ -1198,5 +1532,177 @@ mod tests {
         let loaded = TelemetryStore::load(&path).expect("reload");
         assert_eq!(loaded.sessions.len(), 4);
         assert_eq!(loaded.compaction_events.len(), 4);
+    }
+
+    fn quota_fixture_account(
+        account_id: &AccountId,
+        t0: DateTime<Utc>,
+        turns: u64,
+        cache_read_per_turn: u64,
+    ) -> AccountTelemetrySummary {
+        use chrono::TimeDelta;
+        use toly_core::CURRENT_PARSER_REVISION;
+
+        let mut ses = SessionTelemetrySummary {
+            session_id: "ses-q".to_owned(),
+            model: Some("claude-sonnet-5-5".to_owned()),
+            harness_version: Some("2.1.332".to_owned()),
+            parser_revision: CURRENT_PARSER_REVISION,
+            ..SessionTelemetrySummary::default()
+        };
+        for i in 0..turns {
+            ses.record_turn(
+                Some(t0 + TimeDelta::seconds(i64::try_from(i * 10).unwrap_or(0))),
+                TokenUsage {
+                    uncached_input: 500,
+                    cache_read: cache_read_per_turn,
+                    output: 200,
+                    ..TokenUsage::default()
+                },
+                Some(ContextOccupancy {
+                    context_tokens: 150_000,
+                    context_window: Some(1_000_000),
+                }),
+            );
+        }
+        AccountTelemetrySummary {
+            account_id: account_id.clone(),
+            provider: ProviderKind::Claude,
+            sessions_scanned: 1,
+            turns: ses.turns,
+            usage: ses.usage,
+            latest_context: ses.latest_context,
+            avg_ttft_ms: None,
+            reported_cost_usd: None,
+            last_activity: ses.last_activity,
+            recent_sessions: vec![ses],
+        }
+    }
+
+    fn quota_fixture_status(
+        account_id: &AccountId,
+        pct: u8,
+        reset: DateTime<Utc>,
+    ) -> BTreeMap<AccountId, AccountStatus> {
+        use toly_core::{ModelBucket, QuotaWindow, RemainingPercent};
+
+        let mut map = BTreeMap::new();
+        let mut status = AccountStatus::empty(account_id.clone());
+        status.windows.push(QuotaWindow {
+            window_name: "5h".to_owned(),
+            bucket: ModelBucket::default_bucket(),
+            remaining: Some(RemainingPercent::try_from(pct).expect("pct")),
+            resets_at: Some(reset),
+        });
+        map.insert(account_id.clone(), status);
+        map
+    }
+
+    #[test]
+    fn record_accounts_with_quotas_emits_burn_sample_and_handles_window_reset() {
+        use chrono::TimeDelta;
+
+        let mut store = TelemetryStore::default();
+        let account_id: AccountId = "claude-pro".parse().expect("account");
+        let t0 = Utc::now();
+        let resets_at = t0 + TimeDelta::hours(4);
+        let capture = TelemetryCaptureContext {
+            toly_version: "0.7.0".to_owned(),
+            machine_id: TelemetryProvenance::machine_fingerprint("test-box"),
+        };
+
+        // First observation seeds the checkpoint (no burn sample yet).
+        let (changed1, entries1) = store.record_accounts_with_quotas(
+            &[quota_fixture_account(&account_id, t0, 2, 100_000)],
+            &quota_fixture_status(&account_id, 90, resets_at),
+            &capture,
+            t0,
+        );
+        assert!(changed1);
+        assert_eq!(store.quota_burn_samples.len(), 0);
+        assert_eq!(entries1.len(), 1);
+
+        // Second observation drops remaining quota from 90% -> 84% after 4 more turns.
+        let (changed2, entries2) = store.record_accounts_with_quotas(
+            &[quota_fixture_account(&account_id, t0, 6, 100_000)],
+            &quota_fixture_status(&account_id, 84, resets_at),
+            &capture,
+            t0 + TimeDelta::minutes(5),
+        );
+        assert!(changed2);
+        assert_eq!(store.quota_burn_samples.len(), 1);
+        let sample = &store.quota_burn_samples[0];
+        assert_eq!(sample.quota_before_pct, 90);
+        assert_eq!(sample.quota_after_pct, 84);
+        assert_eq!(sample.quota_delta_pct, 6);
+        assert_eq!(sample.turns_delta, 4);
+        assert_eq!(sample.tokens_delta.cache_read, 400_000);
+        assert_eq!(sample.context_bands.band_100k_200k, 402_000);
+        assert_eq!(sample.provenance.toly_version, "0.7.0");
+        assert_eq!(
+            sample.provenance.harness_version.as_deref(),
+            Some("2.1.332")
+        );
+        assert!(
+            entries2
+                .iter()
+                .any(|e| matches!(e, LedgerEntry::QuotaBurn(_)))
+        );
+
+        // Window resets to 100% with new reset time: must NOT emit a bogus burn sample.
+        let (_, entries3) = store.record_accounts_with_quotas(
+            &[quota_fixture_account(&account_id, t0, 7, 100_000)],
+            &quota_fixture_status(&account_id, 100, resets_at + TimeDelta::hours(5)),
+            &capture,
+            t0 + TimeDelta::hours(5),
+        );
+        assert_eq!(store.quota_burn_samples.len(), 1);
+        assert!(
+            !entries3
+                .iter()
+                .any(|e| matches!(e, LedgerEntry::QuotaBurn(_)))
+        );
+    }
+
+    #[test]
+    fn parser_revision_upgrade_self_heals_inflated_legacy_session() {
+        use toly_core::CURRENT_PARSER_REVISION;
+
+        let mut store = TelemetryStore::default();
+        let account_id: AccountId = "claude-main".parse().expect("account");
+        let now = Utc::now();
+
+        // Seed legacy revision-0 session with inflated 10 turns.
+        let legacy = SessionTelemetrySummary {
+            session_id: "ses-legacy".to_owned(),
+            model: Some("claude-sonnet-5-5".to_owned()),
+            parser_revision: 0,
+            turns: 10,
+            usage: TokenUsage {
+                cache_read: 500_000,
+                ..TokenUsage::default()
+            },
+            ..SessionTelemetrySummary::default()
+        };
+        assert!(store.record_session_snapshot(&account_id, ProviderKind::Claude, &legacy, now));
+        assert_eq!(store.sessions.values().next().unwrap().turns, 10);
+
+        // Upgraded parser revision replaces inflated counts with true deduplicated 4 turns.
+        let clean = SessionTelemetrySummary {
+            session_id: "ses-legacy".to_owned(),
+            model: Some("claude-sonnet-5-5".to_owned()),
+            parser_revision: CURRENT_PARSER_REVISION,
+            turns: 4,
+            usage: TokenUsage {
+                cache_read: 200_000,
+                ..TokenUsage::default()
+            },
+            ..SessionTelemetrySummary::default()
+        };
+        assert!(store.record_session_snapshot(&account_id, ProviderKind::Claude, &clean, now));
+        let healed = store.sessions.values().next().unwrap();
+        assert_eq!(healed.turns, 4);
+        assert_eq!(healed.usage.cache_read, 200_000);
+        assert_eq!(healed.parser_revision, CURRENT_PARSER_REVISION);
     }
 }

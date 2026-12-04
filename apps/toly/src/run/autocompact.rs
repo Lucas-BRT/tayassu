@@ -6,13 +6,13 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 use toly_core::{
-    AccountConfig, AutocompactMode, CompactionDecision, ModelTelemetryProfile, ResumeMode,
-    SessionTelemetrySummary, model_profile_key,
+    AccountConfig, AutocompactMode, CompactionDecision, ModelTelemetryProfile, PlanKind,
+    ResumeMode, SessionTelemetrySummary, TelemetryProvenance, model_profile_key,
 };
 use toly_providers::{ProfileEnvironment, ProviderAdapter};
 use toly_store::{
-    AppConfig, CompactionEventRecord, ObservedModelStats, ProjectConfig, TelemetryStore,
-    resolve_autocompact_mode,
+    AppConfig, CompactionEventRecord, LedgerEntry, ObservedModelStats, ProjectConfig,
+    TelemetryLedger, TelemetryStore, resolve_autocompact_mode,
 };
 use toly_usage::collect_account_telemetry;
 use tracing::{debug, info};
@@ -295,11 +295,28 @@ fn record_autocompact_event(
         profile_cfg,
         external_triggered,
     );
+    let capture = crate::ops::telemetry::capture_context();
+    let provenance = TelemetryProvenance {
+        toly_version: capture.toly_version,
+        harness_version: session.harness_version.clone(),
+        parser_revision: session.parser_revision,
+        machine_id: capture.machine_id,
+        plan_kind: PlanKind::infer(account.provider, session.reported_cost_usd.is_some()),
+        captured_at: now,
+    };
+    let ledger_entry = LedgerEntry::CompactionEvent {
+        provenance,
+        event: event.clone(),
+    };
     if let Err(err) = TelemetryStore::update_locked(path, |store| {
         store.record_session_snapshot(&account.id, account.provider, session, now);
         store.record_compaction_event(event);
     }) {
         debug!(%err, path = %path.display(), "failed to persist autocompact event");
+    }
+    let ledger = TelemetryLedger::for_telemetry_file(path);
+    if let Err(err) = ledger.append_entries(&[ledger_entry]) {
+        debug!(%err, dir = %ledger.dir().display(), "failed to append compaction event to ledger");
     }
 }
 
