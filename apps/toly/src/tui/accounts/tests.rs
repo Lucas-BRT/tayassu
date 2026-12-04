@@ -155,8 +155,12 @@ fn problems_come_first_and_the_view_can_be_sorted_and_filtered() {
     );
     assert!(screen.contains("1 failed"), "{screen}");
     assert!(
-        screen.contains("Sign-in needed. Press l to log in."),
+        screen.contains("Sign-in needed. Press l to run provider login (leaves toly)."),
         "{screen}"
+    );
+    assert!(
+        screen.contains("a add") && screen.contains("i import"),
+        "accounts list must visibly advertise add/import even with existing accounts:\n{screen}"
     );
     assert!(!screen.contains("zeta"), "{screen}");
 
@@ -450,13 +454,13 @@ fn the_detail_says_what_an_account_shares() {
     shared.sharing = Sharing::Allowlist;
     assert_eq!(
         sharing_lines(&shared),
-        ["sharing  default: everything is shared but the provider login"]
+        ["sharing  isolated login: provider login is separate; other tools shared"]
     );
     shared.isolate_tools = true;
-    assert!(sharing_lines(&shared)[0].contains("only gh is separated"));
+    assert!(sharing_lines(&shared)[0].contains("provider login and gh are separate"));
     let mut older = account(ProviderKind::Codex);
     older.sharing = Sharing::Legacy;
-    assert!(sharing_lines(&older)[0].contains("older account"));
+    assert!(sharing_lines(&older)[0].contains("legacy profile"));
 }
 
 #[test]
@@ -745,8 +749,8 @@ fn the_form_shows_the_default_name_the_limit_and_a_leftover_profile() {
 
     assert!(screen.contains("< opencode >"), "{screen}");
     assert!(screen.contains("opencode-2"), "{screen}");
-    assert!(screen.contains("limit: its keyring use"), "{screen}");
-    assert!(screen.contains("keep it (choose another name)"), "{screen}");
+    assert!(screen.contains("limit: system keyring"), "{screen}");
+    assert!(screen.contains("keep existing (pick another name)"), "{screen}");
 
     // Enter alone does not delete the login; only the choice about it does.
     assert_eq!(
@@ -896,24 +900,24 @@ fn the_import_list_marks_only_what_brings_a_login_and_replaces_none() {
 
     let line = |text| World::line_with(&screen, text);
     assert!(
-        line("claude ").contains("[x] claude found 2 files"),
+        line("claude ").contains("[x] claude found 2 auth files"),
         "{screen}"
     );
     assert!(
-        line("codex ").contains("[ ] codex replaces the login saved here"),
+        line("codex ").contains("[ ] codex replaces saved toly login"),
         "{screen}"
     );
     assert!(
-        line("copilot ").contains("copilot already registered"),
+        line("copilot ").contains("copilot already imported in toly"),
         "{screen}"
     );
     assert!(!line("copilot ").contains('['), "{screen}");
     assert!(
-        line("agy ").contains("[ ] agy no login to copy"),
+        line("agy ").contains("[ ] agy no local login"),
         "{screen}"
     );
     assert!(
-        line("opencode ").contains("[x] opencode the CLI exports"),
+        line("opencode ").contains("[x] opencode CLI exports credentials"),
         "{screen}"
     );
     assert_eq!(
@@ -995,5 +999,43 @@ proptest::proptest! {
             }
             .render(frame, frame.area());
         });
+    }
+
+    #[test]
+    fn accounts_selection_survives_sort_and_refresh_reordering(
+        account_count in 2usize..=10,
+        moves in 1usize..15,
+        sort_presses in 0usize..8,
+        flip_health_idx in 0usize..10,
+    ) {
+        let mut world = World::new();
+        for idx in 0..account_count {
+            let provider = ProviderKind::ALL[idx % ProviderKind::ALL.len()];
+            world = world
+                .account(&format!("acc-{idx:02}"), provider)
+                .window("5h", "default", Some(u8::try_from((idx * 17) % 100).unwrap_or(50)));
+            world.accounts[idx].priority = Priority::new(u8::try_from(100 - idx * 5).unwrap_or(10));
+        }
+        let mut state = AccountsState::default();
+        for _ in 0..moves {
+            let _ = world.press(&mut state, KeyCode::Down);
+        }
+        let chosen = state
+            .current(world.data())
+            .map(|account| account.id.clone())
+            .expect("selected account");
+
+        for _ in 0..sort_presses {
+            let _ = world.press(&mut state, KeyCode::Char('s'));
+        }
+        let target = flip_health_idx % account_count;
+        world.statuses[target]
+            .set_probe_failure(ProbeFailure::authentication("expired during refresh"));
+
+        let after = state
+            .current(world.data())
+            .map(|account| account.id.clone())
+            .expect("account after refresh");
+        proptest::prop_assert_eq!(after, chosen);
     }
 }

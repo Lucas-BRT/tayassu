@@ -101,7 +101,8 @@ fn marked_logins_are_imported_and_an_empty_choice_says_how_to_go_on() {
         needs_login: true,
     }]);
     assert!(
-        screen(&state, Appearance::Armadillo).contains("claude-host: still has to be signed in")
+        screen(&state, Appearance::Armadillo)
+            .contains("claude-host: registered — sign in before running")
     );
 }
 
@@ -113,12 +114,95 @@ fn with_nothing_to_import_enter_goes_on_and_escape_leaves_the_setup() {
     assert_eq!(press(&mut state, KeyCode::Enter), WelcomeEffect::None);
     assert!(screen(&state, Appearance::Armadillo).contains("step 2 of 3"));
     state.found(Vec::new());
-    assert!(screen(&state, Appearance::Armadillo).contains("Press enter to import"));
+    let empty_import = screen(&state, Appearance::Armadillo);
+    assert!(
+        empty_import.contains("Press enter or s to continue"),
+        "{empty_import}"
+    );
+    assert!(
+        empty_import.contains("enter next"),
+        "empty import footer should show enter next:\n{empty_import}"
+    );
     press(&mut state, KeyCode::Enter);
     assert!(screen(&state, Appearance::Armadillo).contains("step 3 of 3"));
 
     for step in [WelcomeState::start(), state] {
         let mut step = step;
         assert_eq!(press(&mut step, KeyCode::Esc), WelcomeEffect::Finish);
+    }
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(32))]
+
+    #[test]
+    fn welcome_flow_invariants_hold_for_arbitrary_keys_and_candidates(
+        keys in proptest::collection::vec(0usize..8, 0..24),
+        candidate_kind in 0usize..4,
+        viewport_idx in 0usize..2,
+    ) {
+        use crate::tui::testing::{VIEWPORTS, assert_frame_invariants};
+
+        let mut state = WelcomeState::start();
+        let palette = [
+            KeyCode::Down,
+            KeyCode::Up,
+            KeyCode::Char(' '),
+            KeyCode::Char('s'),
+            KeyCode::Enter,
+            KeyCode::Char('j'),
+            KeyCode::Char('k'),
+            KeyCode::Char('x'),
+        ];
+        let candidates = match candidate_kind {
+            0 => Vec::new(),
+            1 => vec![candidate(ImportSource::Files(1))],
+            2 => vec![candidate(ImportSource::Registered)],
+            _ => vec![
+                candidate(ImportSource::Files(2)),
+                ImportCandidate {
+                    provider: ProviderKind::Codex,
+                    id: "codex-host".parse().expect("id"),
+                    source: ImportSource::Nothing,
+                    replaces_login: false,
+                },
+            ],
+        };
+        for idx in keys {
+            match press(&mut state, palette[idx]) {
+                WelcomeEffect::Choose { .. } | WelcomeEffect::ReadImport => {
+                    state.go_to_import();
+                    state.found(candidates.clone());
+                }
+                WelcomeEffect::Import(providers) => {
+                    let imported = providers
+                        .into_iter()
+                        .map(|provider| Imported {
+                            id: format!("{provider}-host").parse().expect("id"),
+                            needs_login: false,
+                        })
+                        .collect();
+                    state.imported(imported);
+                }
+                WelcomeEffect::Finish => break,
+                WelcomeEffect::None | WelcomeEffect::Quit => {}
+            }
+        }
+        proptest::prop_assert_eq!(
+            state.handle_key(KeyCode::Char('c'), KeyModifiers::CONTROL),
+            WelcomeEffect::Quit
+        );
+        let theme = Theme::default();
+        let mascot = Mascot::new(Motion::Off, ColorMode::TrueColor);
+        let (w, h) = VIEWPORTS[viewport_idx];
+        assert_frame_invariants(w, h, &["Welcome to toly"], |frame| {
+            WelcomeFrame {
+                state: &state,
+                theme: &theme,
+                mascot,
+                elapsed: Duration::ZERO,
+            }
+            .render(frame, frame.area());
+        });
     }
 }

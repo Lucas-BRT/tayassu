@@ -309,7 +309,7 @@ fn with_nothing_ready_the_first_line_is_a_probe() {
 fn without_accounts_the_commands_to_get_one_are_shown() {
     let model = World::default().model();
     assert_eq!(model.summary, "no accounts");
-    assert_eq!(labels(&model), ["Import installed CLIs", "Add an account"]);
+    assert_eq!(labels(&model), ["Import installed CLIs", "Add account"]);
     let mut home = HomeState::default();
     assert_snapshot("home-empty", &screen(&home, &model));
     assert_eq!(press(&mut home, &model, KeyCode::Enter), HomeEffect::Import);
@@ -346,7 +346,7 @@ fn the_mascot_says_one_thing_by_priority() {
     world.update = Some("9.9.9");
     assert_eq!(
         alert(&world).as_deref(),
-        Some("toly 9.9.9 is out. Run: toly update")
+        Some("toly 9.9.9 is out. Run /update or toly update")
     );
 }
 
@@ -515,11 +515,13 @@ fn on_another_account_the_lines_and_the_options_are_about_it() {
         [
             "Run codex on codex-main",
             "Continue last session",
-            "Browse sessions",
             "Account details",
+            "Add account",
+            "Import installed CLIs",
+            "Browse sessions",
             "Run options",
             "Probe quotas",
-            "Accounts"
+            "All accounts"
         ]
     );
     assert_eq!(
@@ -563,7 +565,7 @@ fn a_logged_out_account_offers_the_login_and_a_cooling_one_says_when_it_is_back(
 }
 
 #[test]
-fn vim_keys_choose_and_other_letters_search() {
+fn vim_keys_choose_and_tab_focuses_search_without_shortcut_collisions() {
     let model = two_accounts().model();
     let mut home = HomeState::default();
     press(&mut home, &model, KeyCode::Char('j'));
@@ -571,6 +573,24 @@ fn vim_keys_choose_and_other_letters_search() {
     press(&mut home, &model, KeyCode::Char('k'));
     assert_eq!(home.selected, 0);
 
+    // Random letters in normal mode never start a partial search.
+    assert_eq!(press(&mut home, &model, KeyCode::Char('c')), HomeEffect::None);
+    assert!(!home.typing);
+    assert_eq!(home.query, "");
+
+    // Shortcuts act directly in normal mode.
+    assert_eq!(press(&mut home, &model, KeyCode::Char('a')), HomeEffect::Add);
+    assert_eq!(
+        press(&mut home, &model, KeyCode::Char('i')),
+        HomeEffect::Import
+    );
+    assert_eq!(
+        press(&mut home, &model, KeyCode::Char('r')),
+        HomeEffect::Probe
+    );
+
+    // Tab opens universal search where every letter types cleanly without collisions.
+    press(&mut home, &model, KeyCode::Tab);
     type_text(&mut home, &model, "cod");
     assert!(home.typing);
     let found = model.search(&home.query);
@@ -586,6 +606,109 @@ fn vim_keys_choose_and_other_letters_search() {
         HomeEffect::Accounts(Some("codex-main".parse().expect("id")))
     );
     assert!(!home.typing);
+
+    // Shortcut letters (o, a, i, r, h, j, k, l, ?) are plain characters while typing.
+    press(&mut home, &model, KeyCode::Tab);
+    type_text(&mut home, &model, "oairhjkl?");
+    assert_eq!(home.query, "oairhjkl?");
+}
+
+#[test]
+fn commands_and_aliases_are_searchable_with_and_without_slash() {
+    let model = two_accounts().model();
+    for (query, expected) in [
+        ("/theme", "/settings"),
+        ("/prefs", "/settings"),
+        ("/exit", "/quit"),
+        ("/refresh", "/probe"),
+        ("/auth", "/login"),
+        ("/copy", "/import"),
+        ("theme", "/settings"),
+        ("exit", "/quit"),
+        ("diagnose", "/doctor"),
+    ] {
+        let found = model.search(query);
+        assert!(
+            found.iter().any(|entry| entry.label == expected),
+            "query `{query}` should match `{expected}`, got: {:?}",
+            found.iter().map(|e| &e.label).collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn urgent_global_alert_beats_ready_to_roll_and_explicit_account_alert_takes_focus() {
+    let world = World::default()
+        .account("claude-work", ProviderKind::Claude)
+        .quota(PLENTY)
+        .account("codex-main", ProviderKind::Codex)
+        .logged_out()
+        .account("agy-lab", ProviderKind::Agy)
+        .cooling()
+        .route(ProviderKind::Claude, Some("claude-work"))
+        .route(ProviderKind::Codex, None);
+    let model = world.model();
+
+    // Default view on ready recommended account still surfaces the urgent login alert.
+    let home = HomeState::default();
+    let rendered = screen(&home, &model);
+    assert!(
+        rendered.contains("codex-main logged out. One sign-in fixes it."),
+        "urgent login alert must not be shadowed by Ready to roll:\n{rendered}"
+    );
+    assert!(!rendered.contains("Ready to roll."), "{rendered}");
+
+    // Explicitly moving to cooling agy-lab surfaces agy-lab's own actionable alert.
+    let mut selected = HomeState::default();
+    press_times(&mut selected, &model, KeyCode::Right, 2);
+    let rendered_agy = screen(&selected, &model);
+    assert!(
+        rendered_agy.contains("Resting — back in 1h00m."),
+        "explicitly selected cooling account should show its own alert:\n{rendered_agy}"
+    );
+}
+
+#[test]
+fn home_preserves_selected_action_and_account_intent_across_refresh() {
+    let mut world = two_accounts();
+    let model = world.model();
+    let mut home = HomeState::default();
+
+    // Highlight `Add account` (index 3) on claude-work.
+    press_times(&mut home, &model, KeyCode::Down, 3);
+    assert_eq!(home.lines(&model)[home.selected].action, Action::Add);
+
+    // Background refresh shifts recommendation to codex-main and logs claude-work out.
+    world.routes.reverse();
+    world.statuses[0].last_probe_error = Some(ProbeFailure::authentication("expired"));
+    let refreshed = world.model();
+    home.clamp(&refreshed, Duration::ZERO);
+
+    // User's pinned account (claude-work) and chosen action (Add) stay intact.
+    assert_eq!(refreshed.herd[home.member(&refreshed)].id.as_str(), "claude-work");
+    assert_eq!(home.lines(&refreshed)[home.selected].action, Action::Add);
+
+    // Esc explicitly returns to the live recommendation.
+    press(&mut home, &refreshed, KeyCode::Esc);
+    assert_eq!(refreshed.herd[home.member(&refreshed)].id.as_str(), "codex-main");
+    assert_eq!(home.selected, 0);
+}
+
+#[test]
+fn home_shows_add_import_and_scroll_indicators_even_with_existing_accounts() {
+    let model = two_accounts().model();
+    let mut home = HomeState::default();
+    let initial = screen(&home, &model);
+    assert!(initial.contains("Add account"), "{initial}");
+    assert!(initial.contains("Import installed CLIs"), "{initial}");
+    assert!(initial.contains("a add") && initial.contains("i import"), "{initial}");
+    assert!(initial.contains("↓ 4 more"), "{initial}");
+
+    // Scrolling down keeps selection visible and shows the top indicator.
+    press_times(&mut home, &model, KeyCode::Down, 6);
+    let scrolled = screen(&home, &model);
+    assert!(scrolled.contains("↑ 4 above"), "{scrolled}");
+    assert!(scrolled.contains("> Run options"), "{scrolled}");
 }
 
 #[test]
@@ -687,6 +810,7 @@ fn the_home_stays_in_the_middle_of_a_large_terminal() {
     for world in [two_accounts(), many_accounts(12), World::default()] {
         let model = world.model();
         let mut searching = HomeState::default();
+        press(&mut searching, &model, KeyCode::Tab);
         type_text(&mut searching, &model, "run");
         for home in [HomeState::default(), searching] {
             // A search keeps the prompt where it was and lists below it.
@@ -768,7 +892,7 @@ fn recommended_account_menu_is_contextual_and_does_not_leak_other_logins() {
     assert_eq!(model.herd[0].balloon.as_deref(), Some("Ready to roll."));
     assert_eq!(
         model.herd[1].balloon.as_deref(),
-        Some("I'm logged out. Enter signs me in.")
+        Some("Sign-in needed. Enter runs provider login.")
     );
 }
 
@@ -830,5 +954,137 @@ proptest::proptest! {
             }
             .render(frame, frame.area());
         });
+    }
+
+    #[test]
+    fn normal_mode_has_no_shortcut_search_collisions_and_typing_accepts_every_letter(
+        letters in proptest::collection::vec(proptest::char::range('a', 'z'), 1..20),
+    ) {
+        let model = two_accounts().model();
+        let mut normal = HomeState::default();
+        for &ch in &letters {
+            let _ = press(&mut normal, &model, KeyCode::Char(ch));
+            proptest::prop_assert!(!normal.typing);
+            proptest::prop_assert!(normal.query.is_empty());
+        }
+
+        let mut typing = HomeState::default();
+        press(&mut typing, &model, KeyCode::Tab);
+        for &ch in &letters {
+            let effect = press(&mut typing, &model, KeyCode::Char(ch));
+            proptest::prop_assert_eq!(effect, HomeEffect::None);
+            proptest::prop_assert!(typing.typing);
+        }
+        let expected: String = letters.into_iter().collect();
+        proptest::prop_assert_eq!(typing.query, expected);
+    }
+
+    #[test]
+    fn search_never_panics_and_preserves_valid_sections(
+        query in "[ -~]{0,24}",
+    ) {
+        let model = two_accounts().model();
+        let results = model.search(&query);
+        for entry in results {
+            proptest::prop_assert!(matches!(entry.section, "ACCOUNTS" | "ACTIONS" | "COMMANDS"));
+            proptest::prop_assert!(!entry.label.is_empty());
+        }
+    }
+
+    #[test]
+    fn intent_and_bounds_survive_arbitrary_refresh_mutations(
+        account_count in 2usize..=12,
+        right_moves in 0usize..12,
+        down_moves in 0usize..10,
+        flip_route in proptest::bool::ANY,
+        log_out_idx in 0usize..12,
+    ) {
+        let mut world = many_accounts(account_count);
+        let initial = world.model();
+        let mut home = HomeState::default();
+        press_times(&mut home, &initial, KeyCode::Right, right_moves);
+        press_times(&mut home, &initial, KeyCode::Down, down_moves);
+
+        let chosen_account = initial.herd[home.member(&initial)].id.clone();
+        let chosen_action = home.selected_action.clone();
+        let was_pinned = home.account.is_some();
+
+        if flip_route {
+            let last = format!("claude-{}", account_count - 1);
+            world.routes.clear();
+            world = world.route(ProviderKind::Claude, Some(&last));
+        }
+        world.statuses[log_out_idx % account_count].last_probe_error =
+            Some(ProbeFailure::authentication("expired"));
+
+        let refreshed = world.model();
+        home.clamp(&refreshed, Duration::ZERO);
+
+        proptest::prop_assert!(home.member(&refreshed) < refreshed.herd.len());
+        proptest::prop_assert!(home.scroll.page() < herd::pages(refreshed.herd.len()));
+        if !home.lines(&refreshed).is_empty() {
+            proptest::prop_assert!(home.selected < home.lines(&refreshed).len());
+        }
+        if was_pinned {
+            proptest::prop_assert_eq!(
+                &refreshed.herd[home.member(&refreshed)].id,
+                &chosen_account
+            );
+        }
+        if let Some(wanted) = chosen_action
+            && home.lines(&refreshed).iter().any(|e| e.action == wanted)
+        {
+            proptest::prop_assert_eq!(&home.lines(&refreshed)[home.selected].action, &wanted);
+        }
+    }
+
+    #[test]
+    fn alert_priority_never_lets_ready_to_roll_shadow_urgent_global_alerts(
+        has_auth in proptest::bool::ANY,
+        has_probe_err in proptest::bool::ANY,
+        has_low_quota in proptest::bool::ANY,
+        has_update in proptest::bool::ANY,
+    ) {
+        let mut world = World::default()
+            .account("claude-work", ProviderKind::Claude)
+            .quota(if has_low_quota { LOW } else { PLENTY })
+            .route(ProviderKind::Claude, Some("claude-work"));
+        if has_probe_err {
+            world = world.account("codex-err", ProviderKind::Codex);
+            world.status().last_probe_error = Some(ProbeFailure::other("timeout"));
+        }
+        if has_auth {
+            world = world.account("agy-out", ProviderKind::Agy).logged_out();
+        }
+        if has_update {
+            world.update = Some("9.9.9");
+        }
+        let model = world.model();
+        let (_, text) = model.banner(model.recommended, false).expect("banner");
+        if has_auth {
+            proptest::prop_assert!(text.contains("logged out"), "got: {text}");
+        } else if has_probe_err {
+            proptest::prop_assert!(text.contains("probe failed"), "got: {text}");
+        } else if has_low_quota {
+            proptest::prop_assert!(text.contains("running out"), "got: {text}");
+        } else if has_update {
+            proptest::prop_assert!(text.contains("9.9.9"), "got: {text}");
+        } else {
+            proptest::prop_assert_eq!(text, "Ready to roll.");
+        }
+    }
+
+    #[test]
+    fn small_terminal_backdrop_never_panics_for_any_undersized_viewport(
+        width in 1u16..80,
+        height in 1u16..24,
+    ) {
+        let theme = Theme::default();
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test terminal");
+        terminal
+            .draw(|frame| {
+                assert!(!render_backdrop(frame, &theme));
+            })
+            .expect("draw");
     }
 }

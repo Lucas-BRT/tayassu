@@ -69,14 +69,22 @@ impl WelcomeFrame<'_> {
                     list,
                     frame,
                     padded(body),
-                    "Press enter to import marked logins, or s to skip.",
+                    "Press enter or s to continue; you can add accounts on Home.",
                 );
-                &[
-                    ("space", "mark"),
-                    ("enter", "import"),
-                    ("s", "skip step"),
-                    ("esc", "skip setup"),
-                ]
+                if list.has_nothing_to_import() {
+                    &[
+                        ("enter", "next"),
+                        ("s", "skip step"),
+                        ("esc", "skip setup"),
+                    ]
+                } else {
+                    &[
+                        ("space", "mark"),
+                        ("enter", "import"),
+                        ("s", "skip step"),
+                        ("esc", "skip setup"),
+                    ]
+                }
             }
             Step::Summary(imported) => {
                 let lines = self.summary_lines(imported);
@@ -84,7 +92,7 @@ impl WelcomeFrame<'_> {
                     Paragraph::new(lines).wrap(Wrap { trim: false }),
                     padded(body),
                 );
-                &[("enter", "finish")]
+                &[("enter", "go to home"), ("esc", "home")]
             }
             Step::Done => &[],
         };
@@ -131,9 +139,9 @@ impl WelcomeFrame<'_> {
         } else {
             lines.extend(imported.iter().map(|account| {
                 let state = if account.needs_login {
-                    "still has to be signed in"
+                    "registered — sign in before running"
                 } else {
-                    "imported"
+                    "imported into isolated profile"
                 };
                 Line::raw(format!("  {}: {state}", account.id))
             }));
@@ -141,9 +149,9 @@ impl WelcomeFrame<'_> {
         lines.extend([
             Line::raw(""),
             Line::raw("On the home screen:"),
-            Line::raw("  /add       add an account"),
-            Line::raw("  /import    import logins"),
-            Line::raw("  /accounts  sign in and see quotas"),
+            Line::raw("  a or /add       create a new isolated account"),
+            Line::raw("  i or /import    copy logins from installed CLIs"),
+            Line::raw("  /accounts       sign in, manage profiles and quotas"),
         ]);
         lines
     }

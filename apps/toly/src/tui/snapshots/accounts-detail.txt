@@ -1,7 +1,7 @@
 ╭ Accounts > claude-work ────────────────────────────────────────── 2 accounts ╮
 │  claude, READY, priority 50, "Work", 0 sessions                              │
 │  profile  ~/.local/share/toly/profiles/claude/claude-work                    │
-│  sharing  default: everything is shared but the provider login               │
+│  sharing  isolated login: provider login is separate; other tools shared     │
 │                                                                              │
 │  QUOTA  1-1 of 1, checked 0m ago                                             │
 │  5h                 █████████░░░░░░░░░░░ 47% left                            │
@@ -12,13 +12,13 @@
 │                                                                              │
 │                                                                              │
 │                                                                              │
-│  > Run on this account                                                       │
-│    Log in again                                                              │
-│    Disable                                                                   │
+│  > Run on this account (no failover)                                         │
+│    Re-authenticate (leaves toly)                                             │
+│    Disable (skip in routing)                                                 │
 │    Edit label and priority                                                   │
-│    Remove...                                                                 │
+│    Remove account...                                                         │
 │                                                                              │
 │                                                                              │
 │──────────────────────────────────────────────────────────────────────────────│
-│ j/k choose  enter select  r probe  m models  ? help  esc back                │
+│ ↑↓ choose  enter run  r probe  m models  t stats  ? help  esc back           │
 ╰──────────────────────────────────────────────────────────────────────────────╯

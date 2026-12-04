@@ -703,7 +703,9 @@ impl Setting {
                 "Show the side-by-side telemetry panel next to quota in Account Details."
             }
             Self::Animations => "auto reduces them over SSH.",
-            Self::Theme => "auto follows what the terminal reports about its background.",
+            Self::Theme => {
+                "auto uses your terminal's native background; dark and light paint the Mata palette."
+            }
             Self::Mouse => "With the mouse on, the terminal no longer selects text itself.",
             Self::Mascot => "Use text only where the drawing does not render well.",
             Self::AutoRefresh => "Whether the dashboard reads quotas again by itself.",

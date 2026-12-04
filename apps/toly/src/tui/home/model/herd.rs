@@ -4,7 +4,7 @@ use crate::run::agents::AgentRoute;
 use crate::tui::QUOTA_LOW_PERCENT;
 use crate::tui::home::model::JUST_CONNECTED;
 use crate::tui::home::model::login_entry;
-use crate::tui::home::model::{Action, Entry, HomeData, Member, Reading};
+use crate::tui::home::model::{Action, AlertLevel, Entry, HomeData, Member, Reading};
 use crate::tui::quota::windows_left;
 use toly_core::{
     AccountConfig, AccountHealth, AccountId, AccountStatus, ModelBucket, StatusLookup,
@@ -56,38 +56,46 @@ impl<'a> HomeData<'a> {
                         .as_ref()
                         .is_ok_and(|selection| selection.account.id == account.id)
                 });
+                let (balloon_level, balloon) = self.balloon(reading, recommended_route.is_some());
+                let (detail, detail_extra) = self.detail(reading, state);
                 Member {
                     id: account.id.clone(),
                     provider: account.provider,
                     coat,
                     posture,
                     state,
-                    balloon: self.balloon(reading, recommended_route.is_some()),
-                    detail: self.detail(reading, state),
+                    balloon_level,
+                    balloon,
+                    detail,
+                    detail_extra,
                     actions: self.account_actions(reading, readings, recommended_route),
                 }
             })
             .collect()
     }
 
-    fn detail(&self, reading: &Reading<'_>, state: &str) -> String {
+    fn detail(&self, reading: &Reading<'_>, state: &str) -> (String, Option<String>) {
         let account = reading.account;
+        let extra = match reading.health {
+            // The next step is in the list, and old quota would mislead.
+            AccountHealth::AuthRequired | AccountHealth::ProbeError => None,
+            AccountHealth::Cooling(left) => {
+                left.map(|left| format!("back in {}", toly_core::format_countdown(left)))
+            }
+            _ => Some(
+                self.account_windows_left(reading)
+                    .unwrap_or_else(|| "quota unmeasured".to_owned()),
+            ),
+        };
         let mut parts = vec![
             account.id.to_string(),
             account.provider.to_string(),
             state.to_owned(),
         ];
-        match reading.health {
-            // The next step is in the list, and old quota would mislead.
-            AccountHealth::AuthRequired | AccountHealth::ProbeError => {}
-            AccountHealth::Cooling(left) => parts
-                .extend(left.map(|left| format!("back in {}", toly_core::format_countdown(left)))),
-            _ => parts.push(
-                self.account_windows_left(reading)
-                    .unwrap_or_else(|| "quota unmeasured".to_owned()),
-            ),
+        if let Some(extra) = &extra {
+            parts.push(extra.clone());
         }
-        parts.join(" | ")
+        (parts.join(" | "), extra)
     }
 
     fn route_bucket(&self, reading: &Reading<'a>) -> Option<&'a ModelBucket> {
@@ -126,21 +134,30 @@ impl<'a> HomeData<'a> {
             })
     }
 
-    fn balloon(&self, reading: &Reading<'_>, is_recommended: bool) -> Option<String> {
+    fn balloon(&self, reading: &Reading<'_>, is_recommended: bool) -> (AlertLevel, Option<String>) {
         match reading.health {
-            AccountHealth::AuthRequired => Some("I'm logged out. Enter signs me in.".to_owned()),
-            AccountHealth::ProbeError => Some("Last probe failed.".to_owned()),
-            AccountHealth::Cooling(left) => Some(left.map_or_else(
-                || "Cooling down right now.".to_owned(),
-                |duration| {
-                    format!(
-                        "Resting — back in {}.",
-                        toly_core::format_countdown(duration)
-                    )
-                },
-            )),
-            AccountHealth::Exhausted => Some("Out of quota for now.".to_owned()),
-            AccountHealth::Disabled => None,
+            AccountHealth::AuthRequired => (
+                AlertLevel::Warn,
+                Some("Sign-in needed. Enter runs provider login.".to_owned()),
+            ),
+            AccountHealth::ProbeError => (AlertLevel::Danger, Some("Last probe failed.".to_owned())),
+            AccountHealth::Cooling(left) => (
+                AlertLevel::Warn,
+                Some(left.map_or_else(
+                    || "Cooling down right now.".to_owned(),
+                    |duration| {
+                        format!(
+                            "Resting — back in {}.",
+                            toly_core::format_countdown(duration)
+                        )
+                    },
+                )),
+            ),
+            AccountHealth::Exhausted => (
+                AlertLevel::Danger,
+                Some("Out of quota for now.".to_owned()),
+            ),
+            AccountHealth::Disabled => (AlertLevel::Info, None),
             AccountHealth::Unknown | AccountHealth::Partial | AccountHealth::Ready => {
                 let low = reading.status.and_then(|status| {
                     let bucket = self
@@ -151,22 +168,25 @@ impl<'a> HomeData<'a> {
                     (left.value() < QUOTA_LOW_PERCENT).then(|| format!("Running low: {left} left."))
                 });
                 if low.is_some() {
-                    return low;
+                    return (AlertLevel::Warn, low);
                 }
                 let just_connected = reading
                     .account
                     .connected_at
                     .is_some_and(|at| self.now.signed_duration_since(at) < JUST_CONNECTED);
                 if just_connected {
-                    return Some("Just rolled in — ready!".to_owned());
+                    return (AlertLevel::Info, Some("Just rolled in — ready!".to_owned()));
                 }
                 if is_recommended {
-                    return Some(self.update.map_or_else(
-                        || "Ready to roll.".to_owned(),
-                        |version| format!("toly {version} is out. Run: toly update"),
-                    ));
+                    return match self.update {
+                        Some(version) => (
+                            AlertLevel::Notice,
+                            Some(format!("toly {version} is out. Run /update or toly update")),
+                        ),
+                        None => (AlertLevel::Info, Some("Ready to roll.".to_owned())),
+                    };
                 }
-                None
+                (AlertLevel::Info, None)
             }
         }
     }
@@ -196,11 +216,25 @@ impl<'a> HomeData<'a> {
                 "this account in current folder",
                 Action::ResumeLast(id.clone()),
             ),
-            Entry::new("Browse sessions", "", Action::Sessions(Some(id.clone()))),
-            Entry::new("Account details", "", Action::Accounts(Some(id.clone()))),
-            Entry::new("Run options", "", Action::Options(id)),
+            Entry::new(
+                "Account details",
+                "quotas, login, profile",
+                Action::Accounts(Some(id.clone())),
+            ),
+            Entry::new("Add account", "new isolated profile", Action::Add),
+            Entry::new(
+                "Import installed CLIs",
+                "copy existing CLI logins",
+                Action::Import,
+            ),
+            Entry::new(
+                "Browse sessions",
+                "saved or active sessions",
+                Action::Sessions(Some(id.clone())),
+            ),
+            Entry::new("Run options", "model, policy, dry run", Action::Options(id)),
             self.probe_entry(readings),
-            Entry::new("Accounts", "", Action::Accounts(None)),
+            Entry::new("All accounts", "list, sort, filter", Action::Accounts(None)),
         ]
     }
 

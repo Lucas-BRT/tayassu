@@ -253,16 +253,18 @@ impl Herd<'_> {
     /// The account name, what needs attention and, when selected, the bar under them.
     fn caption(buffer: &mut Buffer, area: Rect, member: &Member, selected: bool, theme: &Theme) {
         let width = usize::from(area.width);
-        let name = if selected {
+        let name_style = if selected {
             theme.selected()
         } else {
-            theme.ink()
+            theme.muted()
         };
-        let lines: [(&str, Style); 2] = [
-            (member.id.as_str(), name),
-            (member.alert().unwrap_or_default(), theme.warn()),
+        let alert_text = member.alert().unwrap_or_default();
+        let alert_style = state_style(member.state, theme);
+        let lines: [(&str, Style, bool); 2] = [
+            (member.id.as_str(), name_style, selected),
+            (alert_text, alert_style, false),
         ];
-        for (row, (text, style)) in (area.y..area.bottom()).zip(lines) {
+        for (row, (text, style, fill_slot)) in (area.y..area.bottom()).zip(lines) {
             let shown = if text.chars().count() > width && width > 1 {
                 let mut truncated: String = text.chars().take(width - 1).collect();
                 truncated.push('\u{2026}');
@@ -270,14 +272,32 @@ impl Herd<'_> {
             } else {
                 text.chars().take(width).collect()
             };
-            let pad =
-                u16::try_from(width.saturating_sub(shown.chars().count()) / 2).unwrap_or_default();
-            buffer.set_stringn(area.x + pad, row, shown, width, style);
+            if fill_slot {
+                let pad_left = width.saturating_sub(shown.chars().count()) / 2;
+                let pad_right = width.saturating_sub(shown.chars().count() + pad_left);
+                let full = format!("{}{shown}{}", " ".repeat(pad_left), " ".repeat(pad_right));
+                buffer.set_stringn(area.x, row, full, width, style);
+            } else {
+                let pad = u16::try_from(width.saturating_sub(shown.chars().count()) / 2)
+                    .unwrap_or_default();
+                buffer.set_stringn(area.x + pad, row, shown, width, style);
+            }
         }
         if selected && area.height > CAPTION_ROWS {
             let bar = MARKER.repeat(width);
             buffer.set_stringn(area.x, area.y + CAPTION_ROWS, bar, width, theme.accent());
         }
+    }
+}
+
+/// Colour of a mascot state caption matching its urgency.
+pub(super) fn state_style(state: &str, theme: &Theme) -> Style {
+    match state {
+        "probe error" | "no quota" => theme.danger(),
+        "needs login" | "cooldown" => theme.warn(),
+        "ready" | "rolling in" => theme.leaf(),
+        "checking" => theme.accent(),
+        _ => theme.muted(),
     }
 }
 

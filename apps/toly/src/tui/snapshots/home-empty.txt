@@ -1,5 +1,5 @@
 ╭ toly ─────────────────────────────────────────────────────────── no accounts ╮
-│                  ( No accounts yet. Let's find your CLIs. )                  │
+│           ( No accounts yet. Import an installed CLI or add one. )           │
 │                                                                              │
 │                                                                              │
 │                                                                              │
@@ -10,15 +10,15 @@
 │                                                                              │
 │                                                                              │
 │        ╭────────────────────────────────────────────────────────────╮        │
-│        │> type to search, / for commands                            │        │
+│        │> press Tab to search, / for commands                       │        │
 │        ╰────────────────────────────────────────────────────────────╯        │
-│        > Import installed CLIs                                               │
-│          Add an account                                                      │
+│        > Import installed CLIs         copy existing CLI logins              │
+│          Add account                   new isolated profile                  │
 │                                                                              │
 │                                                                              │
 │                                                                              │
 │                                                                              │
 │ ~/Projects/demo, main, policy most-quota (project)                           │
 │──────────────────────────────────────────────────────────────────────────────│
-│ up/down choose  enter run  o options  / commands  ? help  ctrl+c quit        │
+│ ↑↓ choose  enter import  a add  i import  / cmd  ? help  ctrl+c quit         │
 ╰──────────────────────────────────────────────────────────────────────────────╯

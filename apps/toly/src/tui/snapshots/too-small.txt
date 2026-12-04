@@ -1,17 +1,17 @@
+
+
+
+
+
+
+
+
+
                               Terminal too small
                                   need 80x24
                                    now 79x23
-                                q or esc quits
-
-
-
-
-
-
-
-
-
-
+                              resize to continue
+                               q or ctrl+c quits
 
 
 

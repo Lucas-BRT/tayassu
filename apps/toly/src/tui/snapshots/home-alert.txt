@@ -1,5 +1,5 @@
 ╭ toly ──────────────────────────────────────────────── 1 ready, 1 needs login ╮
-│                              ( Ready to roll. )                              │
+│                ! codex-main logged out. One sign-in fixes it.                │
 │                                                                              │
 │                             ▄▄▀▜▛▀▜█▄                                        │
 │                           █▄█▐█▌▐█▌███▄     ▄▀▜▜▀▄                           │
@@ -10,15 +10,15 @@
 │                        ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀                                     │
 │           claude-work | claude | ready | 5h 72% left, week 72% left          │
 │        ╭────────────────────────────────────────────────────────────╮        │
-│        │> type to search, / for commands                            │        │
+│        │> press Tab to search, / for commands                       │        │
 │        ╰────────────────────────────────────────────────────────────╯        │
 │        > Run claude on claude-work     5h 72% left, week 72% left            │
 │          Continue last session         this account in current folder        │
-│          Browse sessions                                                     │
-│          Account details                                                     │
-│          Run options                                                         │
-│          Probe quotas                  checked 12m ago                       │
+│          Account details               quotas, login, profile                │
+│          Add account                   new isolated profile                  │
+│          Import installed CLIs         copy existing CLI logins              │
+│          ↓ 4 more                                                            │
 │ ~/Projects/demo, main, policy most-quota (project)                           │
 │──────────────────────────────────────────────────────────────────────────────│
-│ up/down choose  left/right account  enter run  o options  ? help             │
+│ ↑↓ choose  ←→ account  enter run  o opts  a add  i import  / cmd  ? help     │
 ╰──────────────────────────────────────────────────────────────────────────────╯

@@ -41,8 +41,9 @@ pub enum AnimationSetting {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ThemeSetting {
-    /// Light when the terminal reports a light background, dark otherwise.
+    /// Uses the terminal's native background and foreground, adapting accents to `COLORFGBG`.
     #[default]
+    #[serde(alias = "native")]
     Auto,
     Dark,
     Light,

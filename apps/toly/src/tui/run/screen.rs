@@ -31,8 +31,9 @@ pub(in crate::tui::run) fn key_of(event: &Event) -> Option<(KeyCode, KeyModifier
     }
 }
 
+/// Quits from the small-terminal notice. `Esc` never quits the app, matching every other screen.
 pub(in crate::tui) fn is_quit(code: KeyCode, modifiers: KeyModifiers) -> bool {
-    matches!(code, KeyCode::Char('q') | KeyCode::Esc)
+    (code == KeyCode::Char('q') && !modifiers.contains(KeyModifiers::CONTROL))
         || (code == KeyCode::Char('c') && modifiers.contains(KeyModifiers::CONTROL))
 }
 

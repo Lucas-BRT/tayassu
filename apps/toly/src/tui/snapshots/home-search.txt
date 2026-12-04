@@ -1,14 +1,14 @@
 ╭ toly ─────────────────────────────────────────────────────────────── 2 ready ╮
 │                                                                              │
-│        ╭────────────────────────────────────────────────────────────╮        │
+│        ╭ Search ────────────────────────────────────────────────────╮        │
 │        │> cod_                                                      │        │
 │        ╰────────────────────────────────────────────────────────────╯        │
 │   ACCOUNTS                                                                   │
 │ > codex-main                    codex, READY                                 │
 │   ACTIONS                                                                    │
 │   Run codex on codex-main       5h 72% left, week 72% left                   │
+│   Log in to codex-main          re-authenticate (leaves toly)                │
 │   Run claude on claude-work     5h 72% left, week 72% left                   │
-│                                                                              │
 │                                                                              │
 │                                                                              │
 │                                                                              │
@@ -20,5 +20,5 @@
 │                                                                              │
 │ ~/Projects/demo, main, policy most-quota (project)                           │
 │──────────────────────────────────────────────────────────────────────────────│
-│ up/down choose  enter open  esc close                                        │
+│ ↑↓ choose  enter open  esc close                                             │
 ╰──────────────────────────────────────────────────────────────────────────────╯

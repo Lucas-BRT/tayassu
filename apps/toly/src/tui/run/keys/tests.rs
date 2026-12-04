@@ -132,6 +132,9 @@ impl World {
 
     /// Types `text` on the home and takes the first line that matches.
     fn command(&self, interface: &mut Interface, text: &str) -> Step {
+        if !text.starts_with('/') {
+            self.press(interface, KeyCode::Tab);
+        }
         for letter in text.chars() {
             self.press(interface, KeyCode::Char(letter));
         }
@@ -345,4 +348,61 @@ fn the_summary_runs_again_or_goes_home() {
     );
     assert_eq!(world.press(&mut interface, KeyCode::Char('q')), Step::Stay);
     assert_eq!(interface.screen, Screen::Home);
+}
+
+#[test]
+fn home_shortcuts_open_add_import_and_probe_directly() {
+    let world = World::new();
+
+    let mut add_iface = on(Screen::Home);
+    assert_eq!(
+        world.press(&mut add_iface, KeyCode::Char('a')),
+        Step::Manage(Manage::PreviewAdd(ProviderKind::Claude, None))
+    );
+    assert_eq!(add_iface.screen, Screen::Accounts);
+
+    let mut import_iface = on(Screen::Home);
+    assert_eq!(
+        world.press(&mut import_iface, KeyCode::Char('i')),
+        Step::Manage(Manage::ReadImport)
+    );
+    assert_eq!(import_iface.screen, Screen::Accounts);
+
+    let mut probe_iface = on(Screen::Home);
+    assert_eq!(
+        world.press(&mut probe_iface, KeyCode::Char('r')),
+        Step::Probe
+    );
+}
+
+#[test]
+fn small_terminal_escape_does_not_quit_while_q_and_ctrl_c_do() {
+    use crate::tui::run::screen::is_quit;
+
+    assert!(!is_quit(KeyCode::Esc, KeyModifiers::NONE));
+    assert!(!is_quit(KeyCode::Esc, KeyModifiers::CONTROL));
+    assert!(is_quit(KeyCode::Char('q'), KeyModifiers::NONE));
+    assert!(is_quit(KeyCode::Char('c'), KeyModifiers::CONTROL));
+    assert!(!is_quit(KeyCode::Char('c'), KeyModifiers::NONE));
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(32))]
+
+    #[test]
+    fn small_terminal_is_quit_never_triggers_on_escape_or_random_letters(
+        ch in proptest::char::range('a', 'z'),
+        ctrl in proptest::bool::ANY,
+    ) {
+        use crate::tui::run::screen::is_quit;
+
+        let mods = if ctrl {
+            KeyModifiers::CONTROL
+        } else {
+            KeyModifiers::NONE
+        };
+        proptest::prop_assert!(!is_quit(KeyCode::Esc, mods));
+        let expected = (ch == 'q' && !ctrl) || (ch == 'c' && ctrl);
+        proptest::prop_assert_eq!(is_quit(KeyCode::Char(ch), mods), expected);
+    }
 }

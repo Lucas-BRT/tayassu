@@ -67,6 +67,8 @@ pub(super) struct HomeState {
     /// The prompt has the focus, so every letter is typed into it.
     typing: bool,
     selected: usize,
+    /// Action the user deliberately highlighted, preserved across background refreshes.
+    selected_action: Option<Action>,
     /// The account moved to; `None` follows the recommendation.
     account: Option<AccountId>,
     /// Answer to the last choice, shown above the project line.
@@ -123,6 +125,7 @@ impl HomeState {
             .filter(|_| next != model.recommended)
             .map(|member| member.id.clone());
         self.selected = 0;
+        self.selected_action = None;
         self.notice = None;
         self.show_member(next, now, animate);
     }
@@ -134,14 +137,29 @@ impl HomeState {
         }
     }
 
-    /// Keeps the selection and the page valid after the accounts changed.
     /// Replaces the answer to the last choice.
     pub(super) fn set_notice(&mut self, notice: impl Into<String>) {
         self.notice = Some(notice.into());
     }
 
+    /// Keeps the selection, intent and page valid after accounts or quotas refresh.
     pub(super) fn clamp(&mut self, model: &HomeModel, now: Duration) {
-        self.selected = self.selected.min(self.lines(model).len().saturating_sub(1));
+        if let Some(id) = &self.account
+            && !model.herd.iter().any(|member| &member.id == id)
+        {
+            self.account = None;
+        }
+        let lines = self.lines(model);
+        if let Some(wanted) = &self.selected_action {
+            if let Some(pos) = lines.iter().position(|entry| &entry.action == wanted) {
+                self.selected = pos;
+            } else {
+                self.selected = self.selected.min(lines.len().saturating_sub(1));
+                self.selected_action = lines.get(self.selected).map(|entry| entry.action.clone());
+            }
+        } else {
+            self.selected = self.selected.min(lines.len().saturating_sub(1));
+        }
         let last = herd::pages(model.herd.len()) - 1;
         if self.scroll.page() > last {
             self.scroll.turn_to(last, now, false);
@@ -151,10 +169,20 @@ impl HomeState {
     }
 
     fn move_selection(&mut self, forward: bool, model: &HomeModel) {
-        let count = self.lines(model).len();
+        let lines = self.lines(model);
+        let count = lines.len();
         if count > 0 {
             let step = if forward { 1 } else { count - 1 };
             self.selected = (self.selected + step) % count;
+            self.selected_action = lines.get(self.selected).map(|entry| entry.action.clone());
+            // Pin the current account while the user is browsing its action list so a
+            // background refresh shifting the recommendation does not yank the menu away.
+            if !self.typing && self.selected > 0 && self.account.is_none() {
+                self.account = model
+                    .herd
+                    .get(self.member(model))
+                    .map(|member| member.id.clone());
+            }
         }
     }
 
@@ -162,6 +190,7 @@ impl HomeState {
         self.query = query;
         self.typing = true;
         self.selected = 0;
+        self.selected_action = None;
         self.notice = None;
     }
 
@@ -169,6 +198,7 @@ impl HomeState {
         self.query.clear();
         self.typing = false;
         self.selected = 0;
+        self.selected_action = None;
         self.notice = None;
     }
 
@@ -208,12 +238,15 @@ impl HomeState {
             Action::Options(id) => HomeEffect::Options(OptionsStart::Account(id)),
             Action::Login(id) => HomeEffect::Login(id),
         };
-        self.close_prompt();
+        if self.typing {
+            self.close_prompt();
+        }
         effect
     }
 
-    /// Handles one key at `now`. With the focus on the list, `j k` choose, `h l` select an account;
-    /// the armadillos and any other letter starts a search; `tab` focuses the prompt.
+    /// Handles one key at `now`. In normal mode, arrows or `h j k l` navigate and single-key
+    /// shortcuts act directly without colliding with search; `tab` opens universal search and
+    /// `/` opens the command palette, where every printable character types into the query.
     pub(super) fn handle_key(
         &mut self,
         code: KeyCode,
@@ -235,12 +268,15 @@ impl HomeState {
             }
             return HomeEffect::None;
         }
-        // With the focus on the list, the vim keys stand for the arrows.
+        if self.typing {
+            return self.handle_typing_key(code, model);
+        }
+        // Normal mode: arrows or vim keys navigate; shortcuts never collide with search.
         let code = match code {
-            KeyCode::Char('j') if !self.typing => KeyCode::Down,
-            KeyCode::Char('k') if !self.typing => KeyCode::Up,
-            KeyCode::Char('h') if !self.typing => KeyCode::Left,
-            KeyCode::Char('l') if !self.typing => KeyCode::Right,
+            KeyCode::Char('j') => KeyCode::Down,
+            KeyCode::Char('k') => KeyCode::Up,
+            KeyCode::Char('h') => KeyCode::Left,
+            KeyCode::Char('l') => KeyCode::Right,
             other => other,
         };
         match code {
@@ -256,37 +292,18 @@ impl HomeState {
                 }
             }
             KeyCode::Esc => {
-                if !self.typing {
-                    self.account = None;
-                }
+                self.account = None;
                 self.close_prompt();
                 self.show_member(self.member(model), now, animate);
             }
-            KeyCode::Right if !self.typing => self.move_account(true, model, now, animate),
-            KeyCode::Left if !self.typing => self.move_account(false, model, now, animate),
-            KeyCode::Tab if !self.typing => self.type_text(String::new()),
-            // In the palette, tab completes the selected command.
-            KeyCode::Tab if self.query.starts_with(PALETTE_PREFIX) => {
-                let label = self
-                    .lines(model)
-                    .get(self.selected)
-                    .map(|e| e.label.clone());
-                if let Some(label) = label {
-                    self.type_text(label);
-                }
-            }
-            KeyCode::Backspace if self.typing => {
-                if self.query.pop().is_none() {
-                    self.close_prompt();
-                } else {
-                    self.selected = 0;
-                }
-            }
-            KeyCode::Char(letter) if self.typing => {
-                let query = format!("{}{letter}", self.query);
-                self.type_text(query);
-            }
+            KeyCode::Right => self.move_account(true, model, now, animate),
+            KeyCode::Left => self.move_account(false, model, now, animate),
+            KeyCode::Tab => self.type_text(String::new()),
+            KeyCode::Char(PALETTE_PREFIX) => self.type_text(PALETTE_PREFIX.to_string()),
             KeyCode::Char('?') => self.help = true,
+            KeyCode::Char('a') => return HomeEffect::Add,
+            KeyCode::Char('i') => return HomeEffect::Import,
+            KeyCode::Char('r') => return HomeEffect::Probe,
             KeyCode::Char('o') => {
                 if let Some(member) = self.other_account(model) {
                     return HomeEffect::Options(OptionsStart::Account(member.id.clone()));
@@ -297,8 +314,45 @@ impl HomeState {
                     _ => OptionsStart::Recommended,
                 });
             }
-            KeyCode::Char(letter) if !letter.is_whitespace() => {
-                self.type_text(letter.to_string());
+            _ => {}
+        }
+        HomeEffect::None
+    }
+
+    fn handle_typing_key(&mut self, code: KeyCode, model: &HomeModel) -> HomeEffect {
+        match code {
+            KeyCode::Down => self.move_selection(true, model),
+            KeyCode::Up => self.move_selection(false, model),
+            KeyCode::Enter => {
+                let action = self
+                    .lines(model)
+                    .get(self.selected)
+                    .map(|e| e.action.clone());
+                if let Some(action) = action {
+                    return self.activate(action);
+                }
+            }
+            KeyCode::Esc => self.close_prompt(),
+            KeyCode::Tab if self.query.starts_with(PALETTE_PREFIX) => {
+                let label = self
+                    .lines(model)
+                    .get(self.selected)
+                    .map(|e| e.label.clone());
+                if let Some(label) = label {
+                    self.type_text(label);
+                }
+            }
+            KeyCode::Backspace => {
+                if self.query.pop().is_none() {
+                    self.close_prompt();
+                } else {
+                    self.selected = 0;
+                    self.selected_action = None;
+                }
+            }
+            KeyCode::Char(letter) => {
+                let query = format!("{}{letter}", self.query);
+                self.type_text(query);
             }
             _ => {}
         }
