@@ -626,6 +626,13 @@ pub struct ModelTelemetryProfile {
     pub warm_min_savings_eq: f64,
     pub cold_min_savings_eq: f64,
     pub payback_turns: u64,
+    /// Optional empirically calibrated warm-cache compaction trigger in tokens.
+    /// When set, takes precedence over the analytical BRT scan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warm_trigger_tokens: Option<u64>,
+    /// Optional empirically calibrated cold-cache compaction trigger in tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cold_trigger_tokens: Option<u64>,
 }
 
 impl Default for ModelTelemetryProfile {
@@ -645,6 +652,8 @@ impl Default for ModelTelemetryProfile {
             warm_min_savings_eq: 10_000.0,
             cold_min_savings_eq: 2_000.0,
             payback_turns: DEFAULT_BRT_PAYBACK_TURNS,
+            warm_trigger_tokens: None,
+            cold_trigger_tokens: None,
         }
     }
 }
@@ -681,6 +690,10 @@ pub struct ModelProfileOverride {
     pub cold_min_savings_eq: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub payback_turns: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warm_trigger_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cold_trigger_tokens: Option<u64>,
 }
 
 impl ModelProfileOverride {
@@ -706,6 +719,8 @@ impl ModelProfileOverride {
             warm_min_savings_eq: self.warm_min_savings_eq.unwrap_or(base.warm_min_savings_eq),
             cold_min_savings_eq: self.cold_min_savings_eq.unwrap_or(base.cold_min_savings_eq),
             payback_turns: self.payback_turns.unwrap_or(base.payback_turns),
+            warm_trigger_tokens: self.warm_trigger_tokens.or(base.warm_trigger_tokens),
+            cold_trigger_tokens: self.cold_trigger_tokens.or(base.cold_trigger_tokens),
         }
     }
 
@@ -726,6 +741,8 @@ impl ModelProfileOverride {
             && self.warm_min_savings_eq.is_none()
             && self.cold_min_savings_eq.is_none()
             && self.payback_turns.is_none()
+            && self.warm_trigger_tokens.is_none()
+            && self.cold_trigger_tokens.is_none()
     }
 }
 
@@ -979,9 +996,15 @@ impl ModelTelemetryProfile {
         )
     }
 
-    /// Smallest live context token count where warm-cache BRT recommends compacting.
+    /// Smallest live context token count where warm-cache compaction is recommended.
+    ///
+    /// Returns the calibrated [`Self::warm_trigger_tokens`] override when configured;
+    /// otherwise scans the analytical BRT curve.
     #[must_use]
     pub fn warm_trigger_tokens(&self) -> Option<u64> {
+        if let Some(calibrated) = self.warm_trigger_tokens.filter(|&t| t > 0) {
+            return Some(calibrated);
+        }
         let window = self.context_window.max(BRT_MIN_CONTEXT_TOKENS);
         (1..=TRIGGER_SCAN_STEPS).find_map(|step| {
             let live_tokens = window
