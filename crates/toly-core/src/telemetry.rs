@@ -1077,14 +1077,27 @@ impl ModelTelemetryProfile {
 
     /// Runs a synchronized `total_turns` simulation (Figura 5) comparing `mode` vs `No compact`.
     #[must_use]
+    pub fn simulate_brt(&self, total_turns: usize, mode: AutocompactMode) -> BrtSimulation {
+        self.simulate_brt_with(total_turns, mode, SIM_FLOOR_TOKENS, SIM_GROWTH_PER_TURN)
+    }
+
+    /// Runs a synchronized `total_turns` simulation using custom floor and per-turn growth tokens.
+    #[must_use]
     #[allow(
         clippy::cast_precision_loss,
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss
     )]
-    pub fn simulate_brt(&self, total_turns: usize, mode: AutocompactMode) -> BrtSimulation {
+    pub fn simulate_brt_with(
+        &self,
+        total_turns: usize,
+        mode: AutocompactMode,
+        floor_tokens: u64,
+        growth_per_turn: u64,
+    ) -> BrtSimulation {
         let window = self.context_window.max(SIM_FLOOR_TOKENS);
-        let floor = SIM_FLOOR_TOKENS.min(window);
+        let floor = floor_tokens.max(1).min(window);
+        let growth = growth_per_turn.max(1);
         let native_cap = (window * SIM_NATIVE_CAP_PCT) / 100;
         let pause_turn = total_turns / 2;
         let mut base_ctx = floor;
@@ -1114,14 +1127,14 @@ impl ModelTelemetryProfile {
             } else {
                 0
             };
-            base_ctx = base_ctx.saturating_add(SIM_GROWTH_PER_TURN).min(window);
+            base_ctx = base_ctx.saturating_add(growth).min(window);
             let prev_base_cum = base_cum_eq;
-            base_cum_eq += self.simulate_turn_cost_k(base_ctx, idle_secs);
+            base_cum_eq += self.simulate_turn_cost_k(base_ctx, idle_secs, growth);
 
-            compact_ctx = compact_ctx.saturating_add(SIM_GROWTH_PER_TURN).min(window);
+            compact_ctx = compact_ctx.saturating_add(growth).min(window);
             let prev_compact_cum = compact_cum_eq;
             let (next_ctx, step_cost_k, compacted, brt_warning) =
-                self.simulate_compact_step(compact_ctx, floor, native_cap, idle_secs, mode);
+                self.simulate_compact_step(compact_ctx, floor, growth, native_cap, idle_secs, mode);
             if compacted {
                 compaction_count += 1;
             }
@@ -1144,7 +1157,7 @@ impl ModelTelemetryProfile {
                     0.5
                 };
                 crossover_turn = Some((t - 1) as f64 + frac);
-                let prev_base_k = base_ctx.saturating_sub(SIM_GROWTH_PER_TURN) as f64 / 1_000.0;
+                let prev_base_k = base_ctx.saturating_sub(growth) as f64 / 1_000.0;
                 let cur_base_k = base_ctx as f64 / 1_000.0;
                 crossover_base_ctx_k = Some(prev_base_k + frac * (cur_base_k - prev_base_k));
                 crossover_cost_k_eq = Some(prev_base_cum + frac * (base_cum_eq - prev_base_cum));
@@ -1198,12 +1211,22 @@ impl ModelTelemetryProfile {
         &self,
         live_ctx: u64,
         floor: u64,
+        growth_per_turn: u64,
         native_cap: u64,
         idle_secs: u64,
         mode: AutocompactMode,
     ) -> (u64, f64, bool, bool) {
-        let cfg = BrtConfig::from_profile(self, live_ctx);
+        let mut cfg = BrtConfig::from_profile(self, live_ctx);
+        // Ensure evaluate_compaction sees the real post-compaction floor so it never assumes
+        // context can shrink below `floor` (which would cause a compaction loop every turn).
+        if live_ctx > 0 {
+            let effective_post = ((live_ctx as f64) * cfg.target_post_compact_ratio)
+                .max(floor as f64)
+                .min(live_ctx as f64);
+            cfg.target_post_compact_ratio = effective_post / (live_ctx as f64);
+        }
         let brt_recommends = mode != AutocompactMode::Native
+            && live_ctx > floor
             && matches!(
                 evaluate_compaction(
                     &BrtInput {
@@ -1247,7 +1270,7 @@ impl ModelTelemetryProfile {
         } else {
             (
                 live_ctx,
-                self.simulate_turn_cost_k(live_ctx, idle_secs),
+                self.simulate_turn_cost_k(live_ctx, idle_secs, growth_per_turn),
                 false,
                 brt_warning,
             )
@@ -1255,7 +1278,7 @@ impl ModelTelemetryProfile {
     }
 
     #[allow(clippy::cast_precision_loss)]
-    fn simulate_turn_cost_k(&self, live_ctx: u64, idle_secs: u64) -> f64 {
+    fn simulate_turn_cost_k(&self, live_ctx: u64, idle_secs: u64, growth_per_turn: u64) -> f64 {
         let cfg = BrtConfig::from_profile(self, live_ctx);
         let cache_cold = idle_secs > cfg.provider_ttl_secs;
         let read_mult = if live_ctx < self.min_cache_tokens {
@@ -1266,7 +1289,7 @@ impl ModelTelemetryProfile {
             cfg.read_weight
         };
         ((live_ctx as f64) * read_mult
-            + (SIM_GROWTH_PER_TURN as f64) * cfg.write_weight
+            + (growth_per_turn as f64) * cfg.write_weight
             + SIM_OUTPUT_PER_TURN * cfg.output_weight)
             / 1_000.0
     }
@@ -1944,5 +1967,22 @@ mod tests {
             summary.evaluate_brt_with_profile(now, &profile),
             Some(CompactionDecision::Compact { .. })
         ));
+    }
+
+    #[test]
+    fn simulate_brt_with_high_floor_does_not_loop_every_turn() {
+        let mut profile = default_model_profile(ProviderKind::Claude, Some("claude-opus-5-5"));
+        profile.context_window = 200_000;
+        let sim = profile.simulate_brt_with(40, AutocompactMode::Adaptive, 83_000, 3_500);
+        assert!(
+            sim.compaction_count <= 4,
+            "high floor must not trigger compaction every turn: got {} compactions",
+            sim.compaction_count
+        );
+        assert!(
+            sim.savings_pct_at_end >= -5.0,
+            "must not blow up cumulative cost: savings_pct={:.1}%",
+            sim.savings_pct_at_end
+        );
     }
 }
