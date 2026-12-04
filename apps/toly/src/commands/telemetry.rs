@@ -6,8 +6,14 @@ use anyhow::Result;
 use chrono::Utc;
 use clap::Args;
 use std::io::Write;
-use toly_core::{AccountId, CompactionDecision, default_model_profile};
+use toly_core::{
+    AccountId, AccountTelemetrySummary, CompactionDecision, DynamicContextAttribution,
+    HEAVY_OVERHEAD_THRESHOLD_TOKENS, StaticContextOverhead, default_model_profile,
+};
 use toly_store::{AutocompactSettings, TelemetryGroupBy, TelemetryGroupStats, TelemetryStore};
+
+/// Maximum top dynamic items (tool categories, MCP servers, or loaded skills) shown per account.
+const MAX_OVERHEAD_TOP_ITEMS: usize = 6;
 
 /// Inspect local token, cache, and context telemetry across accounts.
 #[derive(Debug, Args)]
@@ -31,6 +37,9 @@ pub struct Telemetry {
     /// Group captured telemetry by provider, account, model, day, month, or mode.
     #[arg(long)]
     group_by: Option<TelemetryGroupBy>,
+    /// Show fixed profile overhead (rules, MCP schemas, skills) and dynamic tool/MCP/skill attribution.
+    #[arg(long)]
+    overhead: bool,
     /// Maximum newest session files scanned per account.
     #[arg(long, default_value_t = default_max_sessions())]
     limit: usize,
@@ -70,6 +79,9 @@ impl Execute for Telemetry {
             }
             summaries.retain(|item| !item.recent_sessions.is_empty());
         }
+        if self.overhead {
+            return print_overhead(&summaries, self.json, out);
+        }
         if self.json {
             writeln!(out, "{}", serde_json::to_string_pretty(&summaries)?)?;
             return Ok(());
@@ -108,6 +120,215 @@ impl Execute for Telemetry {
             )?;
         }
         Ok(())
+    }
+}
+
+#[derive(serde::Serialize)]
+struct OverheadAccountReport {
+    account_id: AccountId,
+    provider: toly_core::ProviderKind,
+    sessions_scanned: usize,
+    observed_initial_context_median: Option<u64>,
+    measured_fixed_tokens_est: u64,
+    harness_residual_tokens_est: Option<u64>,
+    static_overhead: StaticContextOverhead,
+    dynamic_attribution: DynamicContextAttribution,
+}
+
+fn build_overhead_report(item: &AccountTelemetrySummary) -> OverheadAccountReport {
+    let mut initial_ctxs: Vec<u64> = item
+        .recent_sessions
+        .iter()
+        .filter_map(|s| {
+            s.turn_history
+                .first()
+                .and_then(|t| t.context.map(|c| c.context_tokens))
+                .filter(|&c| c > 0)
+        })
+        .collect();
+    initial_ctxs.sort_unstable();
+    let observed_l0 = (!initial_ctxs.is_empty()).then(|| initial_ctxs[initial_ctxs.len() / 2]);
+    let measured_fixed = item.static_overhead.total_fixed_tokens_est();
+    let harness_residual = observed_l0.map(|l0| l0.saturating_sub(measured_fixed));
+
+    let mut dynamic_attribution = DynamicContextAttribution::default();
+    for ses in &item.recent_sessions {
+        dynamic_attribution.add_assign(&ses.attribution);
+    }
+
+    OverheadAccountReport {
+        account_id: item.account_id.clone(),
+        provider: item.provider,
+        sessions_scanned: item.sessions_scanned,
+        observed_initial_context_median: observed_l0,
+        measured_fixed_tokens_est: measured_fixed,
+        harness_residual_tokens_est: harness_residual,
+        static_overhead: item.static_overhead.clone(),
+        dynamic_attribution,
+    }
+}
+
+fn print_overhead(
+    summaries: &[AccountTelemetrySummary],
+    as_json: bool,
+    out: &mut dyn Write,
+) -> Result<()> {
+    let reports: Vec<OverheadAccountReport> = summaries.iter().map(build_overhead_report).collect();
+    if as_json {
+        writeln!(out, "{}", serde_json::to_string_pretty(&reports)?)?;
+        return Ok(());
+    }
+    if reports.is_empty() {
+        writeln!(out, "No matching telemetry found.")?;
+        return Ok(());
+    }
+    for (idx, report) in reports.iter().enumerate() {
+        if idx > 0 {
+            writeln!(out)?;
+        }
+        render_account_overhead(report, out)?;
+    }
+    Ok(())
+}
+
+fn render_account_overhead(report: &OverheadAccountReport, out: &mut dyn Write) -> Result<()> {
+    let l0_str = report
+        .observed_initial_context_median
+        .map_or_else(|| "-".to_owned(), format_k_tokens);
+    let residual_str = report
+        .harness_residual_tokens_est
+        .map_or_else(|| "-".to_owned(), format_k_tokens);
+    writeln!(
+        out,
+        "{} ({}) — fixed est {} | observed L0 med {} | harness residual {}",
+        report.account_id,
+        report.provider,
+        format_k_tokens(report.measured_fixed_tokens_est),
+        l0_str,
+        residual_str,
+    )?;
+    render_static_overhead(&report.static_overhead, out)?;
+    render_dynamic_overhead(&report.dynamic_attribution, out)?;
+    Ok(())
+}
+
+fn render_static_overhead(oh: &StaticContextOverhead, out: &mut dyn Write) -> Result<()> {
+    if !oh.rules_tokens_by_file.is_empty() {
+        let rules: Vec<String> = oh
+            .rules_tokens_by_file
+            .iter()
+            .map(|(file, tok)| format!("{file} ({})", format_k_tokens(*tok)))
+            .collect();
+        writeln!(
+            out,
+            "  rules ({}): {}",
+            format_k_tokens(oh.rules_total_tokens()),
+            rules.join(", ")
+        )?;
+    }
+    if oh.skills.installed_count > 0 {
+        let heavy = if oh.skills.catalog_tokens_est >= HEAVY_OVERHEAD_THRESHOLD_TOKENS {
+            " [heavy]"
+        } else {
+            ""
+        };
+        writeln!(
+            out,
+            "  skills: {} installed | catalog est {}{heavy} (full bodies {})",
+            oh.skills.installed_count,
+            format_k_tokens(oh.skills.catalog_tokens_est),
+            format_k_tokens(oh.skills.total_body_tokens_est),
+        )?;
+    }
+    if !oh.mcp_servers.is_empty() {
+        let mut servers: Vec<_> = oh.mcp_servers.iter().collect();
+        servers.sort_by_key(|a| std::cmp::Reverse(a.1.schema_tokens_est));
+        writeln!(
+            out,
+            "  mcp schemas ({} servers, total {}):",
+            servers.len(),
+            format_k_tokens(oh.mcp_total_tokens())
+        )?;
+        for (name, srv) in servers.into_iter().take(MAX_OVERHEAD_TOP_ITEMS) {
+            let src = if srv.measured_from_schemas {
+                "measured"
+            } else {
+                "est"
+            };
+            let heavy = if srv.schema_tokens_est >= HEAVY_OVERHEAD_THRESHOLD_TOKENS {
+                " [heavy]"
+            } else {
+                ""
+            };
+            writeln!(
+                out,
+                "    - {:<22} {:>3} tools  {:>7} ({src}){heavy}",
+                name,
+                srv.tool_count,
+                format_k_tokens(srv.schema_tokens_est),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn render_dynamic_overhead(
+    dyn_attr: &DynamicContextAttribution,
+    out: &mut dyn Write,
+) -> Result<()> {
+    if !dyn_attr.by_category.is_empty() {
+        let mut cats: Vec<_> = dyn_attr.by_category.iter().collect();
+        cats.sort_by_key(|a| std::cmp::Reverse(a.1.total_tokens_est()));
+        let top: Vec<String> = cats
+            .into_iter()
+            .take(MAX_OVERHEAD_TOP_ITEMS)
+            .map(|(cat, stats)| {
+                format!(
+                    "{cat}: {} ({} calls)",
+                    format_k_tokens(stats.total_tokens_est()),
+                    stats.calls
+                )
+            })
+            .collect();
+        writeln!(out, "  dynamic tools: {}", top.join(" | "))?;
+    }
+    if !dyn_attr.by_mcp_server.is_empty() {
+        let mut mcps: Vec<_> = dyn_attr.by_mcp_server.iter().collect();
+        mcps.sort_by_key(|a| std::cmp::Reverse(a.1.total_tokens_est()));
+        let top: Vec<String> = mcps
+            .into_iter()
+            .take(MAX_OVERHEAD_TOP_ITEMS)
+            .map(|(srv, stats)| {
+                format!(
+                    "{srv}: {} ({} calls)",
+                    format_k_tokens(stats.total_tokens_est()),
+                    stats.calls
+                )
+            })
+            .collect();
+        writeln!(out, "  dynamic mcp:   {}", top.join(" | "))?;
+    }
+    if !dyn_attr.by_skill.is_empty() {
+        let mut skills: Vec<_> = dyn_attr.by_skill.iter().collect();
+        skills.sort_by_key(|a| std::cmp::Reverse(*a.1));
+        let top: Vec<String> = skills
+            .into_iter()
+            .take(MAX_OVERHEAD_TOP_ITEMS)
+            .map(|(name, tok)| format!("{name}: {}", format_k_tokens(*tok)))
+            .collect();
+        writeln!(out, "  skills loaded: {}", top.join(" | "))?;
+    }
+    Ok(())
+}
+
+fn format_k_tokens(tokens: u64) -> String {
+    const THOUSAND: u64 = 1_000;
+    if tokens >= THOUSAND {
+        #[allow(clippy::cast_precision_loss)]
+        let k = tokens as f64 / THOUSAND as f64;
+        format!("{k:.1}k")
+    } else {
+        format!("{tokens}")
     }
 }
 

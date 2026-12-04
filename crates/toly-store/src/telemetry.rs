@@ -12,8 +12,9 @@ use std::path::Path;
 use std::str::FromStr;
 use toly_core::{
     AccountId, AccountStatus, AccountTelemetrySummary, AutocompactMode, ContextBandTokens,
-    PlanKind, ProviderKind, QuotaBurnSample, SessionTelemetrySummary, TelemetryProvenance,
-    TokenUsage, default_model_profile, model_profile_key,
+    DynamicContextAttribution, PlanKind, ProviderKind, QuotaBurnSample, SessionTelemetrySummary,
+    StaticContextOverhead, TelemetryProvenance, TokenUsage, default_model_profile,
+    model_profile_key,
 };
 
 /// Current schema version written to `telemetry.json`.
@@ -92,6 +93,9 @@ pub struct TelemetryStore {
     /// Recent paired quota-burn observations (capped at [`MAX_QUOTA_BURN_SAMPLES`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub quota_burn_samples: Vec<QuotaBurnSample>,
+    /// Latest measured static prompt overhead (rules, MCP schemas, skills) per account.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub account_overheads: BTreeMap<AccountId, StaticContextOverhead>,
 }
 
 impl Default for TelemetryStore {
@@ -103,6 +107,7 @@ impl Default for TelemetryStore {
             compaction_events: Vec::new(),
             quota_checkpoints: BTreeMap::new(),
             quota_burn_samples: Vec::new(),
+            account_overheads: BTreeMap::new(),
         }
     }
 }
@@ -148,6 +153,8 @@ pub struct RecordedSessionTelemetry {
     pub context_bands: ContextBandTokens,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub native_compactions: Vec<toly_core::telemetry::NativeCompactionObservation>,
+    #[serde(default, skip_serializing_if = "DynamicContextAttribution::is_empty")]
+    pub attribution: DynamicContextAttribution,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avg_ttft_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -437,6 +444,31 @@ impl TelemetryStore {
         let mut changed = false;
         let mut ledger_entries = Vec::new();
         for account in summaries {
+            if !account.static_overhead.is_empty()
+                && self.account_overheads.get(&account.account_id) != Some(&account.static_overhead)
+            {
+                self.account_overheads
+                    .insert(account.account_id.clone(), account.static_overhead.clone());
+                changed = true;
+                let latest_session = account.recent_sessions.first();
+                let provenance = TelemetryProvenance {
+                    toly_version: capture.toly_version.clone(),
+                    harness_version: latest_session.and_then(|s| s.harness_version.clone()),
+                    parser_revision: latest_session.map_or(0, |s| s.parser_revision),
+                    machine_id: capture.machine_id.clone(),
+                    plan_kind: PlanKind::infer(
+                        account.provider,
+                        account.reported_cost_usd.is_some(),
+                    ),
+                    captured_at: now,
+                };
+                ledger_entries.push(LedgerEntry::OverheadSnapshot {
+                    provenance,
+                    account_id: account.account_id.clone(),
+                    provider: account.provider,
+                    overhead: account.static_overhead.clone(),
+                });
+            }
             for session in &account.recent_sessions {
                 if let Some(recorded) = self.upsert_session(
                     &account.account_id,
@@ -984,6 +1016,7 @@ impl RecordedSessionTelemetry {
             spontaneous_eviction_turns,
             context_bands: session.context_band_tokens(),
             native_compactions: session.native_compactions.clone(),
+            attribution: session.attribution.clone(),
             avg_ttft_ms: session.avg_ttft_ms,
             reported_cost_usd: session.reported_cost_usd,
             updated_at: now,
@@ -1019,7 +1052,8 @@ impl RecordedSessionTelemetry {
             && self.reported_cost_usd == incoming.reported_cost_usd
             && self.cold_miss_turns == incoming.cold_miss_turns
             && self.spontaneous_eviction_turns == incoming.spontaneous_eviction_turns
-            && self.context_bands == incoming.context_bands;
+            && self.context_bands == incoming.context_bands
+            && self.attribution == incoming.attribution;
         if unchanged {
             return false;
         }
@@ -1047,6 +1081,9 @@ impl RecordedSessionTelemetry {
         self.cold_miss_turns = incoming.cold_miss_turns;
         self.spontaneous_eviction_turns = incoming.spontaneous_eviction_turns;
         self.context_bands = incoming.context_bands;
+        if !incoming.attribution.is_empty() || parser_upgraded {
+            self.attribution.clone_from(&incoming.attribution);
+        }
         if refresh_compactions {
             self.native_compactions
                 .clone_from(&incoming.native_compactions);
@@ -1576,6 +1613,7 @@ mod tests {
             reported_cost_usd: None,
             last_activity: ses.last_activity,
             recent_sessions: vec![ses],
+            static_overhead: StaticContextOverhead::default(),
         }
     }
 
