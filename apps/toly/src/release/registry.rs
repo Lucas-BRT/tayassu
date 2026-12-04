@@ -13,6 +13,7 @@ use std::str::FromStr;
 use std::time::Duration;
 use std::{env, fs};
 use tar::Archive;
+use toly_store::UpdateChannel;
 use ureq::http::{HeaderMap, StatusCode};
 
 /// GitHub repository slug (`owner/repo`).
@@ -23,6 +24,18 @@ const GITHUB_TOKEN_ENV: &str = "TOLY_GITHUB_TOKEN";
 
 /// Binary filename inside release archives.
 pub const BIN_NAME: &str = "toly";
+
+/// Rolling pre-release tag published automatically from `develop`.
+pub const PREVIEW_TAG: &str = "preview";
+
+/// Line prefix inside the preview release body declaring the exact built commit SHA.
+const PREVIEW_COMMIT_MARKER: &str = "commit:";
+
+/// Number of hex characters shown for short commit labels.
+const SHORT_COMMIT_LEN: usize = 7;
+
+/// Minimum hex characters required to treat a string as a commit SHA.
+const MIN_COMMIT_HEX_LEN: usize = 7;
 
 /// Checksum manifest filename uploaded with every release (fallback).
 pub const CHECKSUMS_ASSET_NAME: &str = "SHA256SUMS";
@@ -54,22 +67,37 @@ pub struct ReleaseAsset {
     pub download_url: String,
 }
 
-/// The tag of a release: a version, with or without a leading `v`.
+/// The tag of a release: either a `SemVer` version (with or without leading `v`) or the rolling
+/// `preview` tag built from `develop`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ReleaseTag {
-    text: String,
-    version: Version,
+pub(crate) enum ReleaseTag {
+    Version { text: String, version: Version },
+    Preview,
 }
 
 impl ReleaseTag {
-    /// The version the tag names.
-    pub(crate) fn version(&self) -> &Version {
-        &self.version
+    /// The `SemVer` version named by this tag, or `None` for rolling tags like `preview`.
+    pub(crate) fn version(&self) -> Option<&Version> {
+        match self {
+            Self::Version { version, .. } => Some(version),
+            Self::Preview => None,
+        }
+    }
+
+    /// True when this tag is the rolling `preview` release.
+    pub(crate) const fn is_preview(&self) -> bool {
+        matches!(self, Self::Preview)
     }
 
     /// Whether `asked`, with or without a leading `v`, names this release.
     pub(crate) fn is_named(&self, asked: &str) -> bool {
-        without_prefix(asked) == without_prefix(&self.text)
+        match self {
+            Self::Preview => matches!(
+                asked.trim().to_ascii_lowercase().as_str(),
+                "preview" | "dev"
+            ),
+            Self::Version { text, .. } => without_prefix(asked) == without_prefix(text),
+        }
     }
 }
 
@@ -82,7 +110,10 @@ impl FromStr for ReleaseTag {
     type Err = semver::Error;
 
     fn from_str(raw: &str) -> Result<Self, Self::Err> {
-        Ok(Self {
+        if raw.trim().eq_ignore_ascii_case(PREVIEW_TAG) {
+            return Ok(Self::Preview);
+        }
+        Ok(Self::Version {
             version: Version::parse(without_prefix(raw))?,
             text: raw.to_owned(),
         })
@@ -91,25 +122,79 @@ impl FromStr for ReleaseTag {
 
 impl fmt::Display for ReleaseTag {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.pad(&self.text)
+        match self {
+            Self::Preview => f.pad(PREVIEW_TAG),
+            Self::Version { text, .. } => f.pad(text),
+        }
     }
 }
 
 /// A parsed release entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Release {
-    /// Git tag (e.g. `v0.2.0`), which holds the version of the release.
+    /// Git tag (e.g. `v0.7.0` or `preview`).
     pub(crate) tag: ReleaseTag,
     /// Whether GitHub marked this release as a pre-release.
     pub prerelease: bool,
+    /// Optional git branch or commit SHA reported by GitHub for this release.
+    pub target_commitish: Option<String>,
+    /// Optional release notes body (used to read the exact `commit: <sha>` for preview builds).
+    pub body: Option<String>,
     /// Attached release assets.
     pub assets: Vec<ReleaseAsset>,
+}
+
+impl Release {
+    /// Returns the lowercase git commit SHA published with this release, if present.
+    #[must_use]
+    pub fn commit_sha(&self) -> Option<String> {
+        if let Some(body) = &self.body {
+            for line in body.lines() {
+                let trimmed = line.trim();
+                if let Some(rest) = trimmed
+                    .strip_prefix(PREVIEW_COMMIT_MARKER)
+                    .or_else(|| trimmed.strip_prefix("Commit:"))
+                {
+                    let candidate = rest.trim().trim_matches('`').to_ascii_lowercase();
+                    if is_hex_sha(&candidate) {
+                        return Some(candidate);
+                    }
+                }
+            }
+        }
+        self.target_commitish
+            .as_deref()
+            .map(|raw| raw.trim().to_ascii_lowercase())
+            .filter(|sha| is_hex_sha(sha))
+    }
+
+    /// Short 7-character commit label when [`Self::commit_sha`] is available.
+    #[must_use]
+    pub fn short_commit(&self) -> Option<String> {
+        self.commit_sha()
+            .map(|sha| sha.chars().take(SHORT_COMMIT_LEN).collect())
+    }
+
+    /// Human-readable label shown in CLI notices (e.g. `v0.7.0` or `preview (4a7f610)`).
+    #[must_use]
+    pub fn display_label(&self) -> String {
+        if self.tag.is_preview()
+            && let Some(short) = self.short_commit()
+        {
+            return format!("{PREVIEW_TAG} ({short})");
+        }
+        self.tag.to_string()
+    }
+}
+
+fn is_hex_sha(raw: &str) -> bool {
+    raw.len() >= MIN_COMMIT_HEX_LEN && raw.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// Abstraction over release registries so update logic is testable offline.
 #[cfg_attr(test, mockall::automock)]
 pub trait ReleaseSource {
-    /// Lists releases sorted or unsorted; callers pick by semver.
+    /// Lists releases sorted or unsorted; callers pick by semver or rolling tag.
     ///
     /// # Errors
     ///
@@ -123,7 +208,8 @@ pub trait ReleaseSource {
     /// Returns an error on network failure or non-success HTTP status.
     fn download(&self, url: &str) -> Result<Vec<u8>>;
 
-    /// Returns the highest-version release, filtering out pre-releases unless `include_pre` is set.
+    /// Returns the highest `SemVer` release, excluding rolling tags like `preview` and
+    /// filtering out pre-releases unless `include_pre` is set.
     ///
     /// # Errors
     ///
@@ -131,12 +217,28 @@ pub trait ReleaseSource {
     fn latest(&self, include_pre: bool) -> Result<Release> {
         self.fetch_releases()?
             .into_iter()
-            .filter(|rel| include_pre || (!rel.prerelease && rel.tag.version().pre.is_empty()))
-            .max_by(|a, b| a.tag.version().cmp(b.tag.version()))
+            .filter(|rel| {
+                rel.tag
+                    .version()
+                    .is_some_and(|v| include_pre || (!rel.prerelease && v.pre.is_empty()))
+            })
+            .max_by(|a, b| a.tag.version().cmp(&b.tag.version()))
             .context("no matching release found")
     }
 
-    /// Finds a release matching `tag` (with or without leading `v`).
+    /// Returns the rolling `preview` pre-release built from `develop`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if no `preview` release has been published yet.
+    fn latest_preview(&self) -> Result<Release> {
+        self.fetch_releases()?
+            .into_iter()
+            .find(|rel| rel.tag.is_preview())
+            .context("no preview release found")
+    }
+
+    /// Finds a release matching `tag` (with or without leading `v`, or `preview`).
     ///
     /// # Errors
     ///
@@ -221,6 +323,10 @@ struct GhRelease {
     tag_name: String,
     prerelease: bool,
     draft: bool,
+    #[serde(default)]
+    target_commitish: Option<String>,
+    #[serde(default)]
+    body: Option<String>,
     assets: Vec<GhAsset>,
 }
 
@@ -269,6 +375,8 @@ impl ReleaseSource for GitHubReleases {
             parsed.push(Release {
                 tag,
                 prerelease: item.prerelease,
+                target_commitish: item.target_commitish,
+                body: item.body,
                 assets: item
                     .assets
                     .into_iter()
@@ -329,6 +437,32 @@ pub fn archive_name(target: &str) -> String {
 /// Returns an error if `CARGO_PKG_VERSION` is not valid semver.
 pub fn current_version() -> Result<Version> {
     Version::parse(env!("CARGO_PKG_VERSION")).context("invalid compiled package version")
+}
+
+/// Release channel compiled into this binary (`stable` or `preview`).
+#[must_use]
+pub fn current_channel() -> UpdateChannel {
+    if env!("TOLY_RELEASE_CHANNEL") == "preview" {
+        UpdateChannel::Preview
+    } else {
+        UpdateChannel::Stable
+    }
+}
+
+/// Git commit SHA compiled into this binary, if available.
+#[must_use]
+pub fn current_build_commit() -> Option<&'static str> {
+    let raw = env!("TOLY_BUILD_COMMIT").trim();
+    (!raw.is_empty()).then_some(raw)
+}
+
+/// Returns `true` when two commit SHAs refer to the same commit (prefix match of `>= 7` hex chars).
+#[must_use]
+pub fn commits_match(a: &str, b: &str) -> bool {
+    let left = a.trim().to_ascii_lowercase();
+    let right = b.trim().to_ascii_lowercase();
+    let cmp_len = left.len().min(right.len());
+    cmp_len >= MIN_COMMIT_HEX_LEN && left[..cmp_len] == right[..cmp_len]
 }
 
 /// Returns `true` when `exe` lives inside Cargo's bin directory (`$CARGO_HOME/bin` or `~/.cargo/bin`).
@@ -460,6 +594,8 @@ mod tests {
         Release {
             tag: tag.parse().expect("tag"),
             prerelease,
+            target_commitish: None,
+            body: None,
             assets: Vec::new(),
         }
     }
@@ -506,6 +642,27 @@ mod tests {
             src.by_tag("0.1.0").expect("by_tag").tag.to_string(),
             "v0.1.0"
         );
+    }
+
+    #[test]
+    fn preview_tag_is_resolved_separately_and_extracts_commit_sha() {
+        let preview = Release {
+            tag: "preview".parse().expect("preview tag"),
+            prerelease: true,
+            target_commitish: Some("develop".to_owned()),
+            body: Some("Rolling preview from `develop`.\ncommit: 4a7f610abcdef1234\n".to_owned()),
+            assets: Vec::new(),
+        };
+        let src = FakeSource(vec![rel("v0.7.0", false), preview]);
+        // SemVer latest ignores rolling `preview` even when `include_pre` is true.
+        assert_eq!(src.latest(false).expect("stable").tag.to_string(), "v0.7.0");
+        assert_eq!(src.latest(true).expect("pre").tag.to_string(), "v0.7.0");
+        let resolved = src.latest_preview().expect("preview");
+        assert_eq!(resolved.commit_sha().as_deref(), Some("4a7f610abcdef1234"));
+        assert_eq!(resolved.short_commit().as_deref(), Some("4a7f610"));
+        assert_eq!(resolved.display_label(), "preview (4a7f610)");
+        assert!(commits_match("4a7f610", "4a7f610abcdef1234"));
+        assert!(!commits_match("1234567", "4a7f610abcdef1234"));
     }
 
     #[test]

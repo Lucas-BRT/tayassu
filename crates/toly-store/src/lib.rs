@@ -17,7 +17,7 @@ pub use config::{
     RefreshSettings, ResolvedAutocompact, ResolvedMetric, ResolvedTelemetryMetrics, SetupProgress,
     StatuslineColor, StatuslineDirection, StatuslineProviders, StatuslineSettings, StatuslineStyle,
     StatuslineTelemetryDetail, StatuslineTelemetryMetrics, StatuslineTelemetryStyle,
-    TelemetryMetric, ThemeSetting, resolve_autocompact_mode,
+    TelemetryMetric, ThemeSetting, UpdateChannel, resolve_autocompact_mode,
 };
 pub use error::StoreError;
 pub use logs::{ExternalizedLog, externalize_sanitized_log};

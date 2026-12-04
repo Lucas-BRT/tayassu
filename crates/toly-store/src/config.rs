@@ -886,6 +886,48 @@ pub fn resolve_autocompact_mode(
     }
 }
 
+/// Release channel checked and installed by `toly update`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum UpdateChannel {
+    /// Tagged stable releases published from `main`.
+    #[default]
+    Stable,
+    /// Rolling preview builds published automatically from `develop`.
+    Preview,
+}
+
+impl UpdateChannel {
+    /// Canonical lowercase identifier.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Stable => "stable",
+            Self::Preview => "preview",
+        }
+    }
+}
+
+impl fmt::Display for UpdateChannel {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl FromStr for UpdateChannel {
+    type Err = String;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "stable" => Ok(Self::Stable),
+            "preview" | "dev" => Ok(Self::Preview),
+            _ => Err(format!(
+                "invalid update channel '{raw}'; expected stable or preview"
+            )),
+        }
+    }
+}
+
 /// Top-level user configuration persisted in `config.toml`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[allow(clippy::struct_excessive_bools)]
@@ -896,6 +938,9 @@ pub struct AppConfig {
     /// Whether background update checks and terminal notices are enabled.
     #[serde(default = "default_true")]
     pub update_check: bool,
+    /// Release channel tracked by `toly update` (`stable` or `preview`).
+    #[serde(default, skip_serializing_if = "is_unset")]
+    pub update_channel: UpdateChannel,
     /// Animation level of the terminal interface.
     #[serde(default)]
     pub animations: AnimationSetting,
@@ -945,6 +990,7 @@ impl Default for AppConfig {
         Self {
             default_policy: SelectionPolicy::default(),
             update_check: true,
+            update_channel: UpdateChannel::default(),
             animations: AnimationSetting::default(),
             theme: ThemeSetting::default(),
             mascot: MascotSetting::default(),
