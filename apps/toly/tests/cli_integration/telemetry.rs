@@ -629,7 +629,7 @@ fn pty_vt100_dash_navigates_captured_analytics_resizes_and_opens_settings_in_ram
     tui.wait_all(&["[2026-11-30]", "Daily trend", "Est. savings & spend"]);
 
     // 4. Return to Home, open Settings -> autocompact tab -> edit mode, then quit via `/quit`.
-    tui.send(b"q");
+    tui.send(b"\x1b");
     tui.wait_all(&["claude-main", "press Tab to search, / for commands"]);
     tui.send(b"/settings\r");
     tui.wait_all(&["Settings", "[interface]"]);
@@ -641,7 +641,7 @@ fn pty_vt100_dash_navigates_captured_analytics_resizes_and_opens_settings_in_ram
     tui.send(b"j\r");
     tui.wait_for("observe");
 
-    tui.send(b"q");
+    tui.send(b"\x1b");
     tui.wait_all(&["claude-main", "press Tab to search, / for commands"]);
     tui.send(b"/quit\r");
 
