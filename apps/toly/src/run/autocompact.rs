@@ -12,7 +12,7 @@ use toly_core::{
 use toly_providers::{ProfileEnvironment, ProviderAdapter};
 use toly_store::{
     AppConfig, CompactionEventRecord, LedgerEntry, ObservedModelStats, ProjectConfig,
-    TelemetryLedger, TelemetryStore, resolve_autocompact_mode,
+    TelemetryLedger, TelemetryStore, resolve_autocompact_mode, resolve_autocompact_mode_for_model,
 };
 use toly_usage::collect_account_telemetry;
 use tracing::{debug, info};
@@ -45,16 +45,6 @@ pub(crate) fn adaptive_autocompact_args(
     telemetry_path: Option<&Path>,
     launch: &NativeCompactionLaunch<'_>,
 ) -> Vec<String> {
-    let resolved = resolve_autocompact_mode(
-        &config.autocompact,
-        project.and_then(|proj| proj.autocompact.as_ref()),
-        cli_override,
-        account.provider,
-        &account.id,
-    );
-    if resolved.effective != AutocompactMode::Adaptive {
-        return Vec::new();
-    }
     let Some(rules) = adapter.launch_rules() else {
         return Vec::new();
     };
@@ -79,6 +69,17 @@ pub(crate) fn adaptive_autocompact_args(
     else {
         return Vec::new();
     };
+    let resolved = resolve_autocompact_mode_for_model(
+        &config.autocompact,
+        project.and_then(|proj| proj.autocompact.as_ref()),
+        cli_override,
+        account.provider,
+        &account.id,
+        Some(model),
+    );
+    if resolved.effective != AutocompactMode::Adaptive {
+        return Vec::new();
+    }
     let Some(store) = telemetry_path.and_then(|path| TelemetryStore::load(path).ok()) else {
         return Vec::new();
     };
@@ -204,19 +205,35 @@ pub(crate) fn evaluate_before_resume(
     telemetry_path: Option<&Path>,
 ) -> Option<SessionTelemetrySummary> {
     let resume_mode = resume?;
-    let resolved = resolve_autocompact_mode(
+    let resolved_base = resolve_autocompact_mode(
         &config.autocompact,
         project.and_then(|proj| proj.autocompact.as_ref()),
         cli_override,
         account.provider,
         &account.id,
     );
-    if !resolved.effective.collects_telemetry() {
+    let prefix = format!("{}/", account.provider);
+    let any_model_collects = cli_override.is_none()
+        && config.autocompact.models.iter().any(|(key, ovr)| {
+            key.starts_with(&prefix) && ovr.mode.is_some_and(AutocompactMode::collects_telemetry)
+        });
+    if !resolved_base.effective.collects_telemetry() && !any_model_collects {
         return None;
     }
 
     let summary = collect_account_telemetry(account, profile, RESUME_TELEMETRY_SCAN_LIMIT);
     let session = target_session(&summary.recent_sessions, resume_mode)?;
+    let resolved = resolve_autocompact_mode_for_model(
+        &config.autocompact,
+        project.and_then(|proj| proj.autocompact.as_ref()),
+        cli_override,
+        account.provider,
+        &account.id,
+        session.model.as_deref(),
+    );
+    if !resolved.effective.collects_telemetry() {
+        return Some(session.clone());
+    }
     let observed = observed_stats_for(telemetry_path, account.provider, session.model.as_deref());
     let (profile_cfg, _) = config.autocompact.resolve_model_profile_with_observed(
         account.provider,

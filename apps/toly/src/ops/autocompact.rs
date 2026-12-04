@@ -1,15 +1,21 @@
 //! Shared quota-first autocompact calibration workflow used by both CLI and dashboard.
 
+use crate::app::App;
 use crate::ops::telemetry::collect_telemetry_for;
 use anyhow::{Context, Result};
+use chrono::Utc;
 use serde::Serialize;
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use toly_core::{
-    AccountId, AccountTelemetrySummary, AutocompactPreset, ModelCalibrationReport, ProviderKind,
-    QuotaBurnSample, SessionTelemetrySummary, calibrate_model, default_model_profile,
+    AccountId, AccountTelemetrySummary, AutocompactMode, AutocompactPreset, CalibrationConfidence,
+    ModelCalibrationReport, ProviderKind, QuotaBurnSample, SessionTelemetrySummary,
+    calibrate_model, default_model_profile,
 };
-use toly_store::{AppConfig, LedgerEntry, TelemetryLedger, TelemetryStore, XdgPaths};
+use toly_store::{
+    AppConfig, LedgerEntry, RuntimeState, TelemetryLedger, TelemetryStore, XdgPaths,
+};
+use tracing::debug;
 
 /// Default session scan limit used during auto-calibration (wider than summary view to maximize
 /// clean empirical sample size).
@@ -32,6 +38,7 @@ pub(crate) struct CalibrationApplyOutcome {
     pub(crate) adaptive_models_applied: usize,
     pub(crate) native_models_kept: usize,
     pub(crate) stale_overrides_cleared: usize,
+    pub(crate) manual_overrides_preserved: usize,
 }
 
 /// Scans live sessions + append-only ledger quota samples and calibrates every discovered model.
@@ -125,13 +132,13 @@ pub(crate) fn calibrate_from_summaries(
     }
 }
 
-/// Applies calibrated overrides from `report` atomically to `config.toml` and returns the updated
-/// [`AppConfig`] along with counts of applied/kept models.
+/// Applies calibrated overrides from `report` atomically to `config.toml`, records
+/// `last_calibrated_at` in `state.json`, and returns the updated [`AppConfig`] and outcome.
 pub(crate) fn apply_calibration(
     paths: &XdgPaths,
     report: &CalibrationBatchReport,
 ) -> Result<(AppConfig, CalibrationApplyOutcome)> {
-    AppConfig::update_locked(&paths.config_file, |cfg| {
+    let updated = AppConfig::update_locked(&paths.config_file, |cfg| {
         apply_calibration_to_config(cfg, report)
     })
     .with_context(|| {
@@ -139,10 +146,50 @@ pub(crate) fn apply_calibration(
             "failed to persist calibrated autocompact settings to {}",
             paths.config_file.display()
         )
-    })
+    })?;
+    let now = Utc::now();
+    if let Err(error) = RuntimeState::update_locked(&paths.state_file, |state| {
+        state.last_calibrated_at = Some(now);
+    }) {
+        debug!(%error, "failed to record last_calibrated_at in state.json");
+    }
+    Ok(updated)
 }
 
-/// Mutates an in-memory [`AppConfig`] with calibrated triggers from `report`.
+/// Runs automatic calibration at `dash` / `run` startup when `calibration_type` is `Auto`
+/// or `Periodic` (and due relative to `last_calibrated_at`), without overwriting manual overrides.
+pub(crate) fn maybe_run_scheduled_calibration(app: &mut App) {
+    let now = Utc::now();
+    if !app
+        .config
+        .autocompact
+        .is_calibration_due(app.state.last_calibrated_at, now)
+    {
+        return;
+    }
+    let report = calibrate_all(
+        &app.config,
+        &app.paths,
+        app.config.autocompact.preset,
+        None,
+        CALIBRATION_SCAN_SESSIONS,
+    );
+    match apply_calibration(&app.paths, &report) {
+        Ok((updated, _outcome)) => {
+            app.config = updated;
+            app.state.last_calibrated_at = RuntimeState::load(&app.paths.state_file)
+                .ok()
+                .and_then(|state| state.last_calibrated_at)
+                .or(Some(now));
+        }
+        Err(error) => {
+            debug!(%error, "scheduled autocompact calibration failed");
+        }
+    }
+}
+
+/// Mutates an in-memory [`AppConfig`] with calibrated triggers from `report`, gating per-model
+/// `mode` by [`CalibrationConfidence`] and preserving manual user overrides.
 pub(crate) fn apply_calibration_to_config(
     config: &mut AppConfig,
     report: &CalibrationBatchReport,
@@ -154,12 +201,27 @@ pub(crate) fn apply_calibration_to_config(
     };
 
     for model in &report.models {
+        if let Some(existing) = config.autocompact.models.get(&model.model_key)
+            && !existing.auto_calibrated
+        {
+            outcome.manual_overrides_preserved += 1;
+            continue;
+        }
+
         if let Some(calibrated) = &model.calibrated_override {
+            let mode = match model.confidence {
+                CalibrationConfidence::High => AutocompactMode::Adaptive,
+                CalibrationConfidence::Medium | CalibrationConfidence::Low => {
+                    AutocompactMode::Observe
+                }
+            };
             let entry = config
                 .autocompact
                 .models
                 .entry(model.model_key.clone())
                 .or_default();
+            entry.auto_calibrated = true;
+            entry.mode = Some(mode);
             entry.warm_trigger_tokens = calibrated.warm_trigger_tokens;
             entry.cold_trigger_tokens = calibrated.cold_trigger_tokens;
             if let Some(window) = calibrated.context_window {
@@ -179,9 +241,11 @@ pub(crate) fn apply_calibration_to_config(
             outcome.native_models_kept += 1;
             if let Some(existing) = config.autocompact.models.get_mut(&model.model_key) {
                 let had_triggers = existing.warm_trigger_tokens.is_some()
-                    || existing.cold_trigger_tokens.is_some();
+                    || existing.cold_trigger_tokens.is_some()
+                    || existing.mode.is_some();
                 existing.warm_trigger_tokens = None;
                 existing.cold_trigger_tokens = None;
+                existing.mode = None;
                 if had_triggers {
                     outcome.stale_overrides_cleared += 1;
                 }
@@ -214,4 +278,187 @@ fn load_quota_samples(paths: &XdgPaths) -> Vec<QuotaBurnSample> {
     TelemetryStore::load(&paths.telemetry_file)
         .map(|store| store.quota_burn_samples)
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeDelta;
+    use tempfile::TempDir;
+    use toly_core::{CalibrationRecommendation, KeepNativeReason, ModelProfileOverride};
+    use toly_store::CalibrationType;
+
+    fn sample_report_entry(
+        model_key: &str,
+        confidence: CalibrationConfidence,
+        warm_trigger: Option<u64>,
+    ) -> ModelCalibrationReport {
+        let recommendation = match warm_trigger {
+            Some(warm) => CalibrationRecommendation::Adaptive {
+                warm_trigger_tokens: warm,
+                cold_trigger_tokens: warm.saturating_add(10_000),
+            },
+            None => CalibrationRecommendation::KeepNative {
+                reason: KeepNativeReason::InsufficientData,
+            },
+        };
+        let calibrated_override = warm_trigger.map(|warm| ModelProfileOverride {
+            warm_trigger_tokens: Some(warm),
+            cold_trigger_tokens: Some(warm.saturating_add(10_000)),
+            ..ModelProfileOverride::default()
+        });
+        let model = model_key
+            .split_once('/')
+            .map_or(model_key, |(_, m)| m);
+        let mut report = calibrate_model(
+            ProviderKind::Claude,
+            model,
+            &default_model_profile(ProviderKind::Claude, Some(model)),
+            &[],
+            &[],
+            None,
+            AutocompactPreset::Balanced,
+        );
+        report.confidence = confidence;
+        report.recommendation = recommendation;
+        report.calibrated_override = calibrated_override;
+        report
+    }
+
+    #[test]
+    fn apply_calibration_gates_mode_by_confidence() {
+        let mut config = AppConfig::default();
+        let report = CalibrationBatchReport {
+            preset: AutocompactPreset::Balanced,
+            scanned_accounts: 1,
+            scanned_sessions: 10,
+            quota_samples_loaded: 0,
+            models: vec![
+                sample_report_entry(
+                    "claude/claude-opus-4-6",
+                    CalibrationConfidence::High,
+                    Some(120_000),
+                ),
+                sample_report_entry(
+                    "claude/claude-sonnet-4-6",
+                    CalibrationConfidence::Medium,
+                    Some(110_000),
+                ),
+                sample_report_entry("claude/claude-haiku-4-5", CalibrationConfidence::Low, None),
+            ],
+        };
+
+        let outcome = apply_calibration_to_config(&mut config, &report);
+        assert_eq!(outcome.adaptive_models_applied, 2);
+        assert_eq!(outcome.native_models_kept, 1);
+
+        let opus = config
+            .autocompact
+            .models
+            .get("claude/claude-opus-4-6")
+            .expect("opus calibrated");
+        assert_eq!(opus.mode, Some(AutocompactMode::Adaptive));
+        assert!(opus.auto_calibrated);
+
+        let sonnet = config
+            .autocompact
+            .models
+            .get("claude/claude-sonnet-4-6")
+            .expect("sonnet calibrated");
+        assert_eq!(sonnet.mode, Some(AutocompactMode::Observe));
+        assert!(sonnet.auto_calibrated);
+
+        assert!(!config.autocompact.models.contains_key("claude/claude-haiku-4-5"));
+    }
+
+    #[test]
+    fn apply_calibration_preserves_manual_overrides() {
+        let mut config = AppConfig::default();
+        config.autocompact.models.insert(
+            "claude/claude-opus-4-6".to_owned(),
+            ModelProfileOverride {
+                mode: Some(AutocompactMode::Observe),
+                warm_trigger_tokens: Some(95_000),
+                auto_calibrated: false,
+                ..ModelProfileOverride::default()
+            },
+        );
+        config.autocompact.models.insert(
+            "claude/claude-sonnet-4-6".to_owned(),
+            ModelProfileOverride {
+                mode: Some(AutocompactMode::Observe),
+                warm_trigger_tokens: Some(80_000),
+                auto_calibrated: true,
+                ..ModelProfileOverride::default()
+            },
+        );
+
+        let report = CalibrationBatchReport {
+            preset: AutocompactPreset::Balanced,
+            scanned_accounts: 1,
+            scanned_sessions: 10,
+            quota_samples_loaded: 0,
+            models: vec![
+                sample_report_entry(
+                    "claude/claude-opus-4-6",
+                    CalibrationConfidence::High,
+                    Some(130_000),
+                ),
+                sample_report_entry(
+                    "claude/claude-sonnet-4-6",
+                    CalibrationConfidence::High,
+                    Some(115_000),
+                ),
+            ],
+        };
+
+        let outcome = apply_calibration_to_config(&mut config, &report);
+        assert_eq!(outcome.manual_overrides_preserved, 1);
+        assert_eq!(outcome.adaptive_models_applied, 1);
+
+        let opus = config
+            .autocompact
+            .models
+            .get("claude/claude-opus-4-6")
+            .expect("manual opus preserved");
+        assert_eq!(opus.mode, Some(AutocompactMode::Observe));
+        assert_eq!(opus.warm_trigger_tokens, Some(95_000));
+        assert!(!opus.auto_calibrated);
+
+        let sonnet = config
+            .autocompact
+            .models
+            .get("claude/claude-sonnet-4-6")
+            .expect("auto sonnet updated");
+        assert_eq!(sonnet.mode, Some(AutocompactMode::Adaptive));
+        assert_eq!(sonnet.warm_trigger_tokens, Some(115_000));
+    }
+
+    #[test]
+    fn maybe_run_scheduled_calibration_updates_state_when_due() {
+        let tmp = TempDir::new().expect("tempdir");
+        let paths = XdgPaths::under(tmp.path());
+        let mut config = AppConfig::default();
+        config.autocompact.calibration_type = CalibrationType::Periodic;
+        config.save_atomic(&paths.config_file).expect("save config");
+
+        let mut app = App {
+            paths: paths.clone(),
+            config,
+            state: RuntimeState::default(),
+        };
+
+        assert!(app.state.last_calibrated_at.is_none());
+        maybe_run_scheduled_calibration(&mut app);
+        assert!(app.state.last_calibrated_at.is_some());
+
+        let persisted = RuntimeState::load(&paths.state_file).expect("load state");
+        assert_eq!(persisted.last_calibrated_at, app.state.last_calibrated_at);
+
+        // Subsequent call before interval elapses should not overwrite timestamp.
+        let recent = Utc::now() - TimeDelta::hours(1);
+        app.state.last_calibrated_at = Some(recent);
+        maybe_run_scheduled_calibration(&mut app);
+        assert_eq!(app.state.last_calibrated_at, Some(recent));
+    }
 }

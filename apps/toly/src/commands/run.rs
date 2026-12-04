@@ -146,6 +146,9 @@ impl Run {
 impl Execute for Run {
     fn execute(self, app: &mut App, mut out: &mut dyn Write) -> Result<()> {
         let request = self.request(app)?;
+        if !request.dry_run {
+            crate::ops::autocompact::maybe_run_scheduled_calibration(app);
+        }
         if request.resume == Some(ResumeMode::Picker) {
             if request.dry_run || !std::io::stdout().is_terminal() {
                 bail!("`--resume` without a session id requires an interactive terminal");
