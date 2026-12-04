@@ -36,6 +36,7 @@ pub(crate) fn open_sessions(
 }
 
 fn run_tui(app: &mut App, initial_sessions: Option<tui::InitialSessions>) -> Result<()> {
+    crate::ops::autocompact::maybe_run_scheduled_calibration(app);
     let paths = app.paths.clone();
     let cwd = env::current_dir().context("failed to resolve current directory")?;
     let project = ProjectConfig::discover(&cwd)

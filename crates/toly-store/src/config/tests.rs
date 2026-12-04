@@ -354,3 +354,124 @@ fn resolve_model_profile_with_observed_respects_manual_overrides() {
     assert!(!used_obs_manual);
     assert_eq!(manual.context_window, 500_000);
 }
+
+#[test]
+fn calibration_schedule_serializes_and_checks_due_state() {
+    use chrono::{TimeDelta, Utc};
+
+    let mut cfg = AppConfig::default();
+    assert_eq!(cfg.autocompact.calibration_type, CalibrationType::Manual);
+    assert_eq!(
+        cfg.autocompact.calibration_interval,
+        CalibrationInterval::SEVEN_DAYS
+    );
+
+    cfg.autocompact.calibration_type = CalibrationType::Periodic;
+    cfg.autocompact.calibration_interval = CalibrationInterval::THREE_DAYS;
+    let encoded = toml::to_string_pretty(&cfg).expect("serialize");
+    let decoded: AppConfig = toml::from_str(&encoded).expect("deserialize");
+    assert_eq!(
+        decoded.autocompact.calibration_type,
+        CalibrationType::Periodic
+    );
+    assert_eq!(
+        decoded.autocompact.calibration_interval,
+        CalibrationInterval::THREE_DAYS
+    );
+
+    assert!(CalibrationInterval::try_from(MIN_CALIBRATION_INTERVAL_SECS - 1).is_err());
+
+    let now = Utc::now();
+    assert!(decoded.autocompact.is_calibration_due(None, now));
+    assert!(
+        decoded
+            .autocompact
+            .is_calibration_due(Some(now - TimeDelta::days(3)), now)
+    );
+    assert!(
+        !decoded
+            .autocompact
+            .is_calibration_due(Some(now - TimeDelta::hours(71)), now)
+    );
+
+    cfg.autocompact.calibration_type = CalibrationType::Manual;
+    assert!(!cfg.autocompact.is_calibration_due(None, now));
+
+    cfg.autocompact.calibration_type = CalibrationType::Auto;
+    assert!(cfg.autocompact.is_calibration_due(Some(now), now));
+}
+
+#[test]
+fn resolve_autocompact_mode_for_model_respects_per_model_mode_and_project_cap() {
+    use toly_core::{AutocompactMode, ModelProfileOverride};
+
+    let mut global = AutocompactSettings::default();
+    global.models.insert(
+        "claude/claude-opus-4-6".to_owned(),
+        ModelProfileOverride {
+            mode: Some(AutocompactMode::Adaptive),
+            auto_calibrated: true,
+            ..ModelProfileOverride::default()
+        },
+    );
+    global.models.insert(
+        "claude/claude-sonnet-4-6".to_owned(),
+        ModelProfileOverride {
+            mode: Some(AutocompactMode::Observe),
+            auto_calibrated: true,
+            ..ModelProfileOverride::default()
+        },
+    );
+    let account: AccountId = "work".parse().expect("valid account id");
+
+    let opus = resolve_autocompact_mode_for_model(
+        &global,
+        None,
+        None,
+        ProviderKind::Claude,
+        &account,
+        Some("claude-opus-4-6"),
+    );
+    assert_eq!(opus.effective, AutocompactMode::Adaptive);
+    assert_eq!(opus.source, "global.model");
+
+    let sonnet = resolve_autocompact_mode_for_model(
+        &global,
+        None,
+        None,
+        ProviderKind::Claude,
+        &account,
+        Some("claude-sonnet-4-6"),
+    );
+    assert_eq!(sonnet.effective, AutocompactMode::Observe);
+    assert_eq!(sonnet.source, "global.model");
+
+    let project = AutocompactSettings {
+        mode: AutocompactMode::Observe,
+        ..AutocompactSettings::default()
+    };
+    let capped = resolve_autocompact_mode_for_model(
+        &global,
+        Some(&project),
+        None,
+        ProviderKind::Claude,
+        &account,
+        Some("claude-opus-4-6"),
+    );
+    assert_eq!(capped.effective, AutocompactMode::Observe);
+}
+
+#[test]
+fn runtime_state_persists_last_calibrated_at() {
+    use crate::RuntimeState;
+    use chrono::Utc;
+
+    let now = Utc::now();
+    let state = RuntimeState {
+        last_calibrated_at: Some(now),
+        ..RuntimeState::default()
+    };
+    let json = serde_json::to_string(&state).expect("serialize state");
+    let decoded: RuntimeState = serde_json::from_str(&json).expect("deserialize state");
+    assert_eq!(decoded.last_calibrated_at, Some(now));
+}

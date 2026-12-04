@@ -436,13 +436,22 @@ fn own_line(
     windows: &[QuotaWindow],
     scope: SessionScope<'_>,
 ) -> String {
-    let settings = effective_statusline_for(config, account.provider);
+    let mut settings = effective_statusline_for(config, account.provider);
     let coat = account_coat_rgb(config, &account.id, account.provider);
     let telemetry = scoped_session_telemetry(paths, account, settings, scope);
-    let model_profile = config.autocompact.resolve_model_profile(
-        account.provider,
-        telemetry.as_ref().and_then(|s| s.model.as_deref()),
-    );
+    let model_name = telemetry.as_ref().and_then(|s| s.model.as_deref());
+    if account.provider == ProviderKind::Agy
+        && settings.telemetry_metrics.compact_warning.enabled.is_none()
+        && config
+            .autocompact
+            .mode_for_model(account.provider, &account.id, model_name)
+            != toly_core::AutocompactMode::Native
+    {
+        settings.show_compact_warning = true;
+    }
+    let model_profile = config
+        .autocompact
+        .resolve_model_profile(account.provider, model_name);
     let model = StatusLineModel::build_with_profile(
         &account.id,
         coat,

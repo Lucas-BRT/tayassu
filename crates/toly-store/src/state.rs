@@ -1,5 +1,6 @@
 use crate::atomic::{FileLock, Persistable, StorageFormat};
 use crate::error::StoreError;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -24,6 +25,9 @@ pub struct RuntimeState {
     /// Last account used per `<cwd>::<provider>` key to support `--continue`/`--resume`.
     #[serde(default)]
     pub last_account_by_cwd: BTreeMap<String, AccountId>,
+    /// Timestamp of the last completed autocompact calibration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_calibrated_at: Option<DateTime<Utc>>,
 }
 
 const fn default_schema_version() -> u32 {
@@ -36,6 +40,7 @@ impl Default for RuntimeState {
             schema_version: STATE_SCHEMA_VERSION,
             statuses: Vec::new(),
             last_account_by_cwd: BTreeMap::new(),
+            last_calibrated_at: None,
         }
     }
 }

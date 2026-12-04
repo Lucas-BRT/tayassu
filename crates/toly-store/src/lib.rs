@@ -14,11 +14,13 @@ pub mod telemetry;
 
 pub use atomic::{FileLock, Persistable, StorageFormat, create_private_dir_all, write_atomic};
 pub use config::{
-    AnimationSetting, AppConfig, AutocompactSettings, MascotSetting, MetricAppearance,
+    AnimationSetting, AppConfig, AutocompactSettings, CalibrationInterval, CalibrationType,
+    InvalidCalibrationInterval, MIN_CALIBRATION_INTERVAL_SECS, MascotSetting, MetricAppearance,
     RefreshSettings, ResolvedAutocompact, ResolvedMetric, ResolvedTelemetryMetrics, SetupProgress,
     StatuslineColor, StatuslineDirection, StatuslineProviders, StatuslineSettings, StatuslineStyle,
     StatuslineTelemetryDetail, StatuslineTelemetryMetrics, StatuslineTelemetryStyle,
     TelemetryMetric, ThemeSetting, UpdateChannel, resolve_autocompact_mode,
+    resolve_autocompact_mode_for_model,
 };
 pub use error::StoreError;
 pub use ledger::{LedgerEntry, TELEMETRY_LEDGER_DIR_NAME, TelemetryLedger};

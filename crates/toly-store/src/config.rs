@@ -682,6 +682,151 @@ const fn default_payback_turns() -> u64 {
     DEFAULT_BRT_PAYBACK_TURNS
 }
 
+/// Seconds in one hour.
+const SECS_PER_HOUR: u64 = 3_600;
+/// Seconds in one day.
+const SECS_PER_DAY: u64 = 86_400;
+/// Shortest allowed periodic calibration interval (1 hour) to avoid redundant startup scans.
+pub const MIN_CALIBRATION_INTERVAL_SECS: u64 = SECS_PER_HOUR;
+
+/// How autocompact calibration is triggered.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CalibrationType {
+    /// Only calibrate when the user explicitly runs `[auto-calibrate]` or `toly telemetry calibrate --apply`.
+    #[default]
+    Manual,
+    /// Automatically calibrate when `last_calibrated_at` is older than `calibration_interval`.
+    Periodic,
+    /// Automatically calibrate on `dash` and `run` startup.
+    Auto,
+}
+
+impl CalibrationType {
+    /// All supported calibration schedules in display order.
+    #[must_use]
+    pub const fn all() -> [Self; 3] {
+        [Self::Manual, Self::Periodic, Self::Auto]
+    }
+
+    /// Canonical lowercase identifier.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::Periodic => "periodic",
+            Self::Auto => "auto",
+        }
+    }
+}
+
+impl fmt::Display for CalibrationType {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for CalibrationType {
+    type Err = String;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "manual" => Ok(Self::Manual),
+            "periodic" => Ok(Self::Periodic),
+            "auto" => Ok(Self::Auto),
+            _ => Err(format!(
+                "invalid calibration type '{raw}'; expected manual, periodic or auto"
+            )),
+        }
+    }
+}
+
+/// Minimum elapsed time between periodic autocompact calibrations, in seconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "u64", into = "u64")]
+pub struct CalibrationInterval(u64);
+
+/// Error returned when a calibration interval is shorter than [`MIN_CALIBRATION_INTERVAL_SECS`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "invalid calibration interval {seconds}: must be at least {MIN_CALIBRATION_INTERVAL_SECS} seconds"
+)]
+pub struct InvalidCalibrationInterval {
+    seconds: u64,
+}
+
+impl CalibrationInterval {
+    /// 24 hours.
+    pub const ONE_DAY: Self = Self(SECS_PER_DAY);
+    /// 3 days.
+    pub const THREE_DAYS: Self = Self(3 * SECS_PER_DAY);
+    /// 7 days (default).
+    pub const SEVEN_DAYS: Self = Self(7 * SECS_PER_DAY);
+    /// 30 days.
+    pub const THIRTY_DAYS: Self = Self(30 * SECS_PER_DAY);
+    /// Standard presets offered in the Settings UI.
+    pub const PRESETS: [Self; 4] = [
+        Self::ONE_DAY,
+        Self::THREE_DAYS,
+        Self::SEVEN_DAYS,
+        Self::THIRTY_DAYS,
+    ];
+
+    /// Constructs a [`CalibrationInterval`] from whole seconds if it meets the minimum.
+    #[must_use]
+    pub const fn from_secs(seconds: u64) -> Option<Self> {
+        if seconds >= MIN_CALIBRATION_INTERVAL_SECS {
+            Some(Self(seconds))
+        } else {
+            None
+        }
+    }
+
+    /// Interval length in seconds.
+    #[must_use]
+    pub const fn as_secs(self) -> u64 {
+        self.0
+    }
+
+    /// Interval as a [`chrono::TimeDelta`].
+    #[must_use]
+    pub fn time_delta(self) -> chrono::TimeDelta {
+        chrono::TimeDelta::seconds(self.0.cast_signed())
+    }
+
+    /// Human-readable compact duration label (e.g. `24h`, `7d`).
+    #[must_use]
+    pub fn label(self) -> String {
+        if self.0 > SECS_PER_DAY && self.0.is_multiple_of(SECS_PER_DAY) {
+            format!("{}d", self.0 / SECS_PER_DAY)
+        } else if self.0.is_multiple_of(SECS_PER_HOUR) {
+            format!("{}h", self.0 / SECS_PER_HOUR)
+        } else {
+            format!("{}s", self.0)
+        }
+    }
+}
+
+impl Default for CalibrationInterval {
+    fn default() -> Self {
+        Self::SEVEN_DAYS
+    }
+}
+
+impl TryFrom<u64> for CalibrationInterval {
+    type Error = InvalidCalibrationInterval;
+
+    fn try_from(seconds: u64) -> Result<Self, Self::Error> {
+        Self::from_secs(seconds).ok_or(InvalidCalibrationInterval { seconds })
+    }
+}
+
+impl From<CalibrationInterval> for u64 {
+    fn from(interval: CalibrationInterval) -> Self {
+        interval.0
+    }
+}
+
 /// Automatic compaction and passive telemetry observation policy.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -691,6 +836,12 @@ pub struct AutocompactSettings {
     /// User-facing compaction aggressiveness preset (`economic`, `balanced`, `focus`).
     #[serde(default)]
     pub preset: AutocompactPreset,
+    /// How autocompact calibration is triggered (`manual`, `periodic`, or `auto`).
+    #[serde(default)]
+    pub calibration_type: CalibrationType,
+    /// Minimum interval between automatic calibrations when `calibration_type = "periodic"`.
+    #[serde(default)]
+    pub calibration_interval: CalibrationInterval,
     /// Hide `Defer` diagnostics in `toly telemetry` and show only `Compact` advice.
     #[serde(default = "default_true")]
     pub hide_defer_advice: bool,
@@ -722,6 +873,8 @@ impl Default for AutocompactSettings {
         Self {
             mode: AutocompactMode::default(),
             preset: AutocompactPreset::default(),
+            calibration_type: CalibrationType::default(),
+            calibration_interval: CalibrationInterval::default(),
             hide_defer_advice: true,
             provider_ttl_secs: default_ttl_secs(),
             warm_min_savings_eq: default_warm_min_savings(),
@@ -735,14 +888,63 @@ impl Default for AutocompactSettings {
 }
 
 impl AutocompactSettings {
+    /// Resolves the optional per-model [`AutocompactMode`] override for `(provider, model)`,
+    /// checking `<provider>/<model>` first and falling back to `<provider>/*`.
+    #[must_use]
+    pub fn model_mode(
+        &self,
+        provider: ProviderKind,
+        model: Option<&str>,
+    ) -> Option<AutocompactMode> {
+        model
+            .and_then(|name| self.models.get(&model_profile_key(provider, name)))
+            .and_then(|ovr| ovr.mode)
+            .or_else(|| {
+                self.models
+                    .get(&format!("{provider}/*"))
+                    .and_then(|ovr| ovr.mode)
+            })
+    }
+
     /// Resolves the mode requested for `(provider, account)` inside this config layer.
     #[must_use]
     pub fn mode_for(&self, provider: ProviderKind, account: &AccountId) -> AutocompactMode {
+        self.mode_for_model(provider, account, None)
+    }
+
+    /// Resolves the mode requested for `(provider, account, model)` inside this config layer.
+    #[must_use]
+    pub fn mode_for_model(
+        &self,
+        provider: ProviderKind,
+        account: &AccountId,
+        model: Option<&str>,
+    ) -> AutocompactMode {
         self.accounts
             .get(account)
             .copied()
+            .or_else(|| self.model_mode(provider, model))
             .or_else(|| self.providers.get(&provider).copied())
             .unwrap_or(self.mode)
+    }
+
+    /// Returns `true` when scheduled calibration should run given `last_calibrated_at` and `now`.
+    #[must_use]
+    pub fn is_calibration_due(
+        &self,
+        last_calibrated_at: Option<DateTime<Utc>>,
+        now: DateTime<Utc>,
+    ) -> bool {
+        match self.calibration_type {
+            CalibrationType::Manual => false,
+            CalibrationType::Auto => true,
+            CalibrationType::Periodic => match last_calibrated_at {
+                None => true,
+                Some(last) => {
+                    now.signed_duration_since(last) >= self.calibration_interval.time_delta()
+                }
+            },
+        }
     }
 
     /// Builds a [`BrtConfig`] from these persisted thresholds.
@@ -840,8 +1042,24 @@ pub fn resolve_autocompact_mode(
     provider: ProviderKind,
     account: &AccountId,
 ) -> ResolvedAutocompact {
+    resolve_autocompact_mode_for_model(global, project, cli_override, provider, account, None)
+}
+
+/// Resolves autocompact mode across global, project, and CLI layers for an optional `model`
+/// while preventing a project `.toly.toml` from escalating above the user's permitted mode.
+#[must_use]
+pub fn resolve_autocompact_mode_for_model(
+    global: &AutocompactSettings,
+    project: Option<&AutocompactSettings>,
+    cli_override: Option<AutocompactMode>,
+    provider: ProviderKind,
+    account: &AccountId,
+    model: Option<&str>,
+) -> ResolvedAutocompact {
     let (user_mode, user_source) = if let Some(mode) = global.accounts.get(account).copied() {
         (mode, "global.account")
+    } else if let Some(mode) = global.model_mode(provider, model) {
+        (mode, "global.model")
     } else if let Some(mode) = global.providers.get(&provider).copied() {
         (mode, "global.provider")
     } else if global.mode != AutocompactMode::default() {
@@ -861,6 +1079,8 @@ pub fn resolve_autocompact_mode(
     if let Some(proj) = project {
         let (proj_mode, proj_source) = if let Some(mode) = proj.accounts.get(account).copied() {
             (mode, "project.account")
+        } else if let Some(mode) = proj.model_mode(provider, model) {
+            (mode, "project.model")
         } else if let Some(mode) = proj.providers.get(&provider).copied() {
             (mode, "project.provider")
         } else if proj.mode != AutocompactMode::default() {

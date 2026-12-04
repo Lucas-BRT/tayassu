@@ -11,10 +11,10 @@ use toly_core::{
     ModelTelemetryProfile, ProviderKind, SelectionPolicy, default_model_profile,
 };
 use toly_store::{
-    AnimationSetting, AppConfig, AutocompactSettings, MascotSetting, ObservedModelStats,
-    RefreshInterval, RefreshSettings, StatuslineColor, StatuslineDirection, StatuslineSettings,
-    StatuslineStyle, StatuslineTelemetryDetail, StatuslineTelemetryStyle, TelemetryMetric,
-    ThemeSetting,
+    AnimationSetting, AppConfig, AutocompactSettings, CalibrationInterval, CalibrationType,
+    MascotSetting, ObservedModelStats, RefreshInterval, RefreshSettings, StatuslineColor,
+    StatuslineDirection, StatuslineSettings, StatuslineStyle, StatuslineTelemetryDetail,
+    StatuslineTelemetryStyle, TelemetryMetric, ThemeSetting,
 };
 
 pub(super) use view::SettingsFrame;
@@ -127,6 +127,8 @@ pub(crate) enum PreferenceChange {
     DefaultPolicy(SelectionPolicy),
     Autocompact(AutocompactMode),
     AutocompactPreset(AutocompactPreset),
+    AutocompactCalibrationType(CalibrationType),
+    AutocompactCalibrationInterval(CalibrationInterval),
     AutocompactHideDefer(bool),
     AutocompactProvider(ProviderKind, Option<AutocompactMode>),
     AutocompactAccount(AccountId, Option<AutocompactMode>),
@@ -134,6 +136,7 @@ pub(crate) enum PreferenceChange {
     AutocompactWarmMargin(u64),
     AutocompactColdMargin(u64),
     AutocompactHorizon(u64),
+    ModelMode(String, Option<AutocompactMode>),
     ModelContextWindow(String, Option<u64>),
     ModelCliff(String, Option<u64>),
     ModelLongContextInputMult(String, Option<f64>),
@@ -172,11 +175,18 @@ pub(crate) enum PreferenceChange {
 }
 
 impl PreferenceChange {
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn apply(self, config: &mut AppConfig) {
         match self {
             Self::DefaultPolicy(policy) => config.default_policy = policy,
             Self::Autocompact(mode) => config.autocompact.mode = mode,
             Self::AutocompactPreset(preset) => config.autocompact.preset = preset,
+            Self::AutocompactCalibrationType(kind) => {
+                config.autocompact.calibration_type = kind;
+            }
+            Self::AutocompactCalibrationInterval(interval) => {
+                config.autocompact.calibration_interval = interval;
+            }
             Self::AutocompactHideDefer(enabled) => config.autocompact.hide_defer_advice = enabled,
             Self::AutocompactProvider(provider, mode) => match mode {
                 Some(value) => {
@@ -198,6 +208,9 @@ impl PreferenceChange {
             Self::AutocompactWarmMargin(units) => config.autocompact.warm_min_savings_eq = units,
             Self::AutocompactColdMargin(units) => config.autocompact.cold_min_savings_eq = units,
             Self::AutocompactHorizon(turns) => config.autocompact.payback_turns = turns,
+            Self::ModelMode(key, val) => update_model_override(config, &key, |o| {
+                o.mode = val;
+            }),
             Self::ModelContextWindow(key, val) => update_model_override(config, &key, |o| {
                 o.context_window = val;
             }),
@@ -281,6 +294,7 @@ fn update_model_override(
 ) {
     let entry = config.autocompact.models.entry(key.to_owned()).or_default();
     mutate(entry);
+    entry.auto_calibrated = false;
     if entry.is_empty() {
         config.autocompact.models.remove(key);
     }
@@ -375,6 +389,8 @@ impl Tab {
                 let mut rows = vec![
                     Setting::Autocompact,
                     Setting::AutocompactPreset,
+                    Setting::AutocompactCalibrationType,
+                    Setting::AutocompactCalibrationInterval,
                     Setting::AutocompactCalibrate,
                     Setting::ModelSelect,
                     Setting::AutocompactPreview,
@@ -395,6 +411,7 @@ impl Tab {
                             .map(Setting::AutocompactAccount),
                     );
                     rows.extend([
+                        Setting::ModelMode,
                         Setting::ModelContextWindow,
                         Setting::ModelCliff,
                         Setting::ModelLongContextInputMult,
@@ -426,6 +443,8 @@ pub(super) enum Setting {
     DefaultPolicy,
     Autocompact,
     AutocompactPreset,
+    AutocompactCalibrationType,
+    AutocompactCalibrationInterval,
     AutocompactCalibrate,
     AutocompactPreview,
     AutocompactAdvanced,
@@ -437,6 +456,7 @@ pub(super) enum Setting {
     AutocompactColdMargin,
     AutocompactHorizon,
     ModelSelect,
+    ModelMode,
     ModelContextWindow,
     ModelCliff,
     ModelLongContextInputMult,
@@ -521,6 +541,8 @@ impl Setting {
             Self::DefaultPolicy => "default policy".to_owned(),
             Self::Autocompact => "mode".to_owned(),
             Self::AutocompactPreset => "preset".to_owned(),
+            Self::AutocompactCalibrationType => "calibration".to_owned(),
+            Self::AutocompactCalibrationInterval => "calibration interval".to_owned(),
             Self::AutocompactCalibrate => "[auto-calibrate]".to_owned(),
             Self::AutocompactPreview => "[view preview]".to_owned(),
             Self::AutocompactAdvanced => "advanced".to_owned(),
@@ -538,6 +560,7 @@ impl Setting {
             Self::AutocompactColdMargin => "cold min savings".to_owned(),
             Self::AutocompactHorizon => "payback horizon".to_owned(),
             Self::ModelSelect => "model profile".to_owned(),
+            Self::ModelMode => "  mode".to_owned(),
             Self::ModelContextWindow => "  ctx window".to_owned(),
             Self::ModelCliff => "  long-ctx cliff".to_owned(),
             Self::ModelLongContextInputMult => "  long-ctx in mult".to_owned(),
@@ -584,6 +607,12 @@ impl Setting {
             Self::AutocompactPreset => {
                 "economic (1.00x EOQ), balanced (1.25x Pareto knee), or focus (1.55x fewer stops)."
             }
+            Self::AutocompactCalibrationType => {
+                "manual = explicit only; periodic = on interval; auto = every dash/run startup."
+            }
+            Self::AutocompactCalibrationInterval => {
+                "Minimum elapsed time between periodic calibrations."
+            }
             Self::AutocompactCalibrate => {
                 "Scan sessions & quota samples to calibrate L* triggers for all models and save."
             }
@@ -616,6 +645,9 @@ impl Setting {
             }
             Self::ModelSelect => {
                 "Choose which <provider>/<model> profile to inspect or override below."
+            }
+            Self::ModelMode => {
+                "Per-model autocompact mode override (inherit uses account, provider, or global mode)."
             }
             Self::ModelContextWindow => "Maximum context window size for the selected model.",
             Self::ModelCliff => "Token threshold where long-context pricing kicks in (if any).",
@@ -698,6 +730,8 @@ impl Setting {
             ),
             Self::Autocompact
             | Self::AutocompactPreset
+            | Self::AutocompactCalibrationType
+            | Self::AutocompactCalibrationInterval
             | Self::AutocompactHideDefer
             | Self::AutocompactProvider(_)
             | Self::AutocompactAccount(_)
@@ -710,6 +744,7 @@ impl Setting {
             | Self::AutocompactPreview
             | Self::AutocompactAdvanced
             | Self::ModelSelect
+            | Self::ModelMode
             | Self::ModelContextWindow
             | Self::ModelCliff
             | Self::ModelLongContextInputMult
@@ -915,6 +950,12 @@ fn autocompact_choices(setting: Setting, now: &Preferences) -> Vec<Choice> {
             now.autocompact.preset,
             PreferenceChange::AutocompactPreset,
         ),
+        Setting::AutocompactCalibrationType => choice_list(
+            &CalibrationType::all(),
+            now.autocompact.calibration_type,
+            PreferenceChange::AutocompactCalibrationType,
+        ),
+        Setting::AutocompactCalibrationInterval => calibration_interval_choices(now),
         Setting::AutocompactHideDefer => switch(
             now.autocompact.hide_defer_advice,
             PreferenceChange::AutocompactHideDefer,
@@ -987,6 +1028,25 @@ fn autocompact_choices(setting: Setting, now: &Preferences) -> Vec<Choice> {
         }
         _ => Vec::new(),
     }
+}
+
+fn calibration_interval_choices(now: &Preferences) -> Vec<Choice> {
+    let stored = now.autocompact.calibration_interval;
+    let mut intervals = CalibrationInterval::PRESETS.to_vec();
+    if !intervals.contains(&stored) {
+        intervals.push(stored);
+        intervals.sort_unstable();
+    }
+    intervals
+        .into_iter()
+        .map(|interval| {
+            (
+                interval.label(),
+                PreferenceChange::AutocompactCalibrationInterval(interval),
+                interval == stored,
+            )
+        })
+        .collect()
 }
 
 /// Choices for an optional per-provider or per-account [`AutocompactMode`] override.
@@ -1128,6 +1188,11 @@ fn model_choices(setting: Setting, now: &Preferences, model_key: &str) -> Vec<Ch
         _ => format!("{secs}s"),
     };
     match setting {
+        Setting::ModelMode => {
+            autocompact_mode_choices("inherit".to_owned(), ovr.and_then(|o| o.mode), |v| {
+                PreferenceChange::ModelMode(key.clone(), v)
+            })
+        }
         Setting::ModelContextWindow => u64_model_choices(
             format!("default ({}k)", eff.context_window / 1_000),
             &[100_000, 200_000, 272_000, 400_000, 1_000_000],
@@ -1347,6 +1412,7 @@ impl SettingsState {
         matches!(
             setting,
             Setting::ModelSelect
+                | Setting::ModelMode
                 | Setting::ModelContextWindow
                 | Setting::ModelCliff
                 | Setting::ModelLongContextInputMult
