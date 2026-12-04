@@ -381,7 +381,9 @@ pub(super) fn render_backdrop(frame: &mut Frame<'_>, theme: &Theme) -> bool {
         Line::styled("resize to continue", theme.muted()),
         Line::styled("q or ctrl+c quits", theme.muted()),
     ];
-    let rows = u16::try_from(lines.len()).unwrap_or(u16::MAX).min(area.height);
+    let rows = u16::try_from(lines.len())
+        .unwrap_or(u16::MAX)
+        .min(area.height);
     let top = area.y + area.height.saturating_sub(rows) / 2;
     let notice = Rect::new(area.x, top, area.width, rows);
     frame.render_widget(Paragraph::new(lines).centered(), notice);

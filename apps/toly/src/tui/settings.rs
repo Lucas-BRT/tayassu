@@ -672,7 +672,7 @@ impl Setting {
             Self::AutocompactCalibrationInterval => "calibration interval".to_owned(),
             Self::AutocompactCalibrate => "[auto-calibrate]".to_owned(),
             Self::AutocompactPreview => "[view preview]".to_owned(),
-            Self::AutocompactAdvanced => "advanced".to_owned(),
+            Self::AutocompactAdvanced | Self::StatuslineAdvanced => "advanced".to_owned(),
             Self::AutocompactHideDefer => "hide defer advice".to_owned(),
             Self::AutocompactProvider(provider)
             | Self::Interval(provider)
@@ -717,7 +717,6 @@ impl Setting {
             Self::StatuslineTelemetry => "show telemetry".to_owned(),
             Self::StatuslineTelemetryDetail => "telemetry detail".to_owned(),
             Self::StatuslineTelemetryStyle => "telemetry format".to_owned(),
-            Self::StatuslineAdvanced => "advanced".to_owned(),
             Self::StatuslineCompactDiagnostics => "compact diagnostics".to_owned(),
             Self::StatuslineCompactSavings => "compact savings".to_owned(),
             Self::StatuslineCompactBreakEven => "compact break-even".to_owned(),
@@ -872,6 +871,7 @@ impl Setting {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     fn choices(self, now: &Preferences) -> Vec<Choice> {
         match self {
             Self::DefaultPolicy => choice_list(
@@ -914,7 +914,8 @@ impl Setting {
             | Self::ModelWarmMargin
             | Self::ModelColdMargin
             | Self::ModelHorizon
-            | Self::ModelReset => Vec::new(),
+            | Self::ModelReset
+            | Self::StatuslineAdvanced => Vec::new(),
             Self::Animations => [
                 ("auto", AnimationSetting::Auto),
                 ("full", AnimationSetting::Full),
@@ -971,13 +972,13 @@ impl Setting {
             | Self::StatuslineMetricEnabled(_)
             | Self::StatuslineMetricStyle(_)
             | Self::StatuslineProvider(_) => statusline_choices(self, now),
-            Self::StatuslineAdvanced => Vec::new(),
             Self::UpdateCheck => switch(now.update_check, PreferenceChange::UpdateCheck),
         }
     }
 }
 
 /// Choices of a status line appearance setting.
+#[allow(clippy::too_many_lines)]
 fn statusline_choices(setting: Setting, now: &Preferences) -> Vec<Choice> {
     match setting {
         Setting::StatuslineBridge => {
@@ -1547,6 +1548,7 @@ const CALIBRATION_PREVIEW_PAGE: usize = 6;
 
 /// What the user has chosen on the settings screen.
 #[derive(Debug, Clone, Default)]
+#[allow(clippy::struct_excessive_bools)]
 pub(super) struct SettingsState {
     /// Absent until it is read, or when it cannot be.
     preferences: Option<Preferences>,

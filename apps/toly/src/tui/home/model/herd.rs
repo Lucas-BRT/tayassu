@@ -140,7 +140,9 @@ impl<'a> HomeData<'a> {
                 AlertLevel::Warn,
                 Some("Sign-in needed. Enter runs provider login.".to_owned()),
             ),
-            AccountHealth::ProbeError => (AlertLevel::Danger, Some("Last probe failed.".to_owned())),
+            AccountHealth::ProbeError => {
+                (AlertLevel::Danger, Some("Last probe failed.".to_owned()))
+            }
             AccountHealth::Cooling(left) => (
                 AlertLevel::Warn,
                 Some(left.map_or_else(
@@ -153,10 +155,9 @@ impl<'a> HomeData<'a> {
                     },
                 )),
             ),
-            AccountHealth::Exhausted => (
-                AlertLevel::Danger,
-                Some("Out of quota for now.".to_owned()),
-            ),
+            AccountHealth::Exhausted => {
+                (AlertLevel::Danger, Some("Out of quota for now.".to_owned()))
+            }
             AccountHealth::Disabled => (AlertLevel::Info, None),
             AccountHealth::Unknown | AccountHealth::Partial | AccountHealth::Ready => {
                 let low = reading.status.and_then(|status| {

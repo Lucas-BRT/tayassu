@@ -38,8 +38,6 @@ pub(in crate::tui::home) enum Action {
     Maintenance(MaintenanceStart),
     /// Put this text in the prompt.
     Search(String),
-    /// Not in the interface yet: show the command that does it.
-    Equivalent(String),
     /// Say why nothing can be done.
     Explain(String),
     Help,
@@ -59,7 +57,7 @@ impl Action {
             Self::Help => "help",
             Self::Quit => "quit",
             Self::Search(_) => "filter",
-            Self::Equivalent(_) | Self::Explain(_) => "details",
+            Self::Explain(_) => "details",
             Self::Sessions(_)
             | Self::Telemetry(_)
             | Self::Options(_)
@@ -67,7 +65,7 @@ impl Action {
             | Self::Routing
             | Self::Settings
             | Self::Doctor
-            | Self::Maintenance => "open",
+            | Self::Maintenance(_) => "open",
         }
     }
 }

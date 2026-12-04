@@ -209,11 +209,6 @@ impl HomeState {
                 self.type_text(query);
                 return HomeEffect::None;
             }
-            Action::Equivalent(command) => {
-                self.close_prompt();
-                self.notice = Some(format!("Not in the interface yet. Run: {command}"));
-                return HomeEffect::None;
-            }
             Action::Explain(reason) => {
                 self.notice = Some(reason);
                 return HomeEffect::None;

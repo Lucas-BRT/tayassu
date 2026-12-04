@@ -277,7 +277,12 @@ mod tests {
         assert_eq!(auto_dark.base(), Style::default());
         assert_eq!(auto_dark.ink(), Style::default());
         assert_eq!(auto_dark.palette.background, dark);
-        assert!(auto_dark.selected().add_modifier.contains(Modifier::REVERSED));
+        assert!(
+            auto_dark
+                .selected()
+                .add_modifier
+                .contains(Modifier::REVERSED)
+        );
 
         let auto_light = resolve(
             ThemeSetting::Auto,

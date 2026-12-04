@@ -66,6 +66,7 @@ pub(in crate::tui) struct AccountsFrame<'a> {
 }
 
 impl AccountsFrame<'_> {
+    #[allow(clippy::too_many_lines)]
     pub(in crate::tui) fn render(&self, frame: &mut Frame<'_>, area: Rect) {
         let detail = self
             .state
@@ -129,7 +130,9 @@ impl AccountsFrame<'_> {
             );
             let enter_verb = super::DetailAction::ALL
                 .get(self.state.action)
-                .map_or("select", |act| act.enter_label(account.enabled, needs_login));
+                .map_or("select", |act| {
+                    act.enter_label(account.enabled, needs_login)
+                });
             if self.state.show_models {
                 vec![
                     ("↑↓", "choose"),

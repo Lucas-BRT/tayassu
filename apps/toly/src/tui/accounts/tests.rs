@@ -750,7 +750,10 @@ fn the_form_shows_the_default_name_the_limit_and_a_leftover_profile() {
     assert!(screen.contains("< opencode >"), "{screen}");
     assert!(screen.contains("opencode-2"), "{screen}");
     assert!(screen.contains("limit: system keyring"), "{screen}");
-    assert!(screen.contains("keep existing (pick another name)"), "{screen}");
+    assert!(
+        screen.contains("keep existing (pick another name)"),
+        "{screen}"
+    );
 
     // Enter alone does not delete the login; only the choice about it does.
     assert_eq!(
@@ -912,10 +915,7 @@ fn the_import_list_marks_only_what_brings_a_login_and_replaces_none() {
         "{screen}"
     );
     assert!(!line("copilot ").contains('['), "{screen}");
-    assert!(
-        line("agy ").contains("[ ] agy no local login"),
-        "{screen}"
-    );
+    assert!(line("agy ").contains("[ ] agy no local login"), "{screen}");
     assert!(
         line("opencode ").contains("[x] opencode CLI exports credentials"),
         "{screen}"

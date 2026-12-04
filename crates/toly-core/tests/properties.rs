@@ -76,7 +76,8 @@ proptest! {
             let ctx = (floor + growth.saturating_mul(idx as u64)).min(window);
             let cache_read = ctx.saturating_mul(hit_pct) / 100;
             let uncached = ctx.saturating_sub(cache_read).max(500);
-            let ts = now - TimeDelta::seconds(idle_secs + ((turns - 1 - idx) as i64) * 20);
+            let delta = i64::try_from(turns - 1 - idx).unwrap_or(i64::MAX);
+            let ts = now - TimeDelta::seconds(idle_secs + delta * 20);
             session.record_turn(
                 Some(ts),
                 TokenUsage {
@@ -120,8 +121,10 @@ proptest! {
             prop_assert!(payback_turns >= ADVICE_MIN_PAYBACK_HORIZON_TURNS);
             prop_assert!(break_even_turns.is_finite() && break_even_turns > 0.0);
             prop_assert!(break_even_turns <= ADVICE_MAX_BREAK_EVEN_TURNS);
-            prop_assert!(break_even_turns <= (payback_turns as f64) * ADVICE_MAX_BREAK_EVEN_HORIZON_RATIO);
-            prop_assert!(break_even_turns <= session.turns as f64);
+            let payback_f64 = f64::from(u32::try_from(payback_turns).unwrap_or(u32::MAX));
+            let turns_f64 = f64::from(u32::try_from(session.turns).unwrap_or(u32::MAX));
+            prop_assert!(break_even_turns <= payback_f64 * ADVICE_MAX_BREAK_EVEN_HORIZON_RATIO);
+            prop_assert!(break_even_turns <= turns_f64);
             prop_assert!(expected_delta_units.is_finite() && expected_delta_units > 0.0);
             if !cache_cold {
                 prop_assert!(

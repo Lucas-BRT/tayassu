@@ -790,6 +790,7 @@ fn autocompact_view_preview_modal_opens_switches_views_and_closes() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn calibration_preview_modal_explains_consequences_and_preserves_manual_overrides() {
     use toly_core::{
         AutocompactMode, AutocompactPreset, CalibrationConfidence, CalibrationRecommendation,

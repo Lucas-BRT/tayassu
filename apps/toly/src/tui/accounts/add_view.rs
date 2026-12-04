@@ -32,10 +32,10 @@ impl AccountsFrame<'_> {
             });
         }
         lines.push(Line::raw(""));
-        lines.extend(
-            hint(form.selected_row())
-                .map(|hint| Line::styled(format!("  {hint}"), self.theme.muted())),
-        );
+        lines.push(Line::styled(
+            format!("  {}", hint(form.selected_row())),
+            self.theme.muted(),
+        ));
         if let Some(limit) = provider_limit(form.provider) {
             lines.push(Line::styled(format!("  limit: {limit}"), self.theme.warn()));
         }
@@ -118,17 +118,17 @@ fn tools_value(form: &AddForm) -> &'static str {
 }
 
 /// How to fill in the selected line.
-const fn hint(row: Row) -> Option<&'static str> {
+const fn hint(row: Row) -> &'static str {
     match row {
-        Row::Provider => Some("space or arrows choose provider"),
-        Row::Name => Some("leave blank for default id; each account gets its own profile"),
-        Row::LogIn => Some("space or arrows toggle; signing in opens the provider's login flow"),
-        Row::Tools => Some("provider login is always isolated; this controls other home tools"),
-        Row::Advanced => Some("space or arrows show or hide advanced fields"),
-        Row::SavedLogin => Some("choose another name, or switch to replace the old profile login"),
-        Row::Share => Some("extra home paths to symlink, comma-separated (never logins)"),
-        Row::Priority => Some("a lower priority is preferred first"),
-        Row::Binary => Some("optional custom CLI path or binary name"),
-        Row::Label => Some("optional human-friendly label"),
+        Row::Provider => "space or arrows choose provider",
+        Row::Name => "leave blank for default id; each account gets its own profile",
+        Row::LogIn => "space or arrows toggle; signing in opens the provider's login flow",
+        Row::Tools => "provider login is always isolated; this controls other home tools",
+        Row::Advanced => "space or arrows show or hide advanced fields",
+        Row::SavedLogin => "choose another name, or switch to replace the old profile login",
+        Row::Share => "extra home paths to symlink, comma-separated (never logins)",
+        Row::Priority => "a lower priority is preferred first",
+        Row::Binary => "optional custom CLI path or binary name",
+        Row::Label => "optional human-friendly label",
     }
 }

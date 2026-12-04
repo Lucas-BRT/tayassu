@@ -449,6 +449,7 @@ impl SettingsFrame<'_> {
         (model_name.to_owned(), profile, used_observed, observed, sim)
     }
 
+    #[allow(clippy::too_many_lines)]
     fn render_calibration_preview_modal(
         &self,
         frame: &mut Frame<'_>,

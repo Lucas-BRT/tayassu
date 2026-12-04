@@ -68,9 +68,7 @@ pub(super) const fn provider_limit(provider: ProviderKind) -> Option<&'static st
     match provider {
         ProviderKind::Copilot => Some("may inherit host gh login or system keyring"),
         ProviderKind::Agy => Some("uses system keyring unless file-store setting is honoured"),
-        ProviderKind::Opencode => {
-            Some("system keyring and some API key env vars are not isolated")
-        }
+        ProviderKind::Opencode => Some("system keyring and some API key env vars are not isolated"),
         ProviderKind::Claude | ProviderKind::Codex => None,
     }
 }

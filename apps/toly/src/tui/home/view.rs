@@ -124,10 +124,7 @@ impl HomeFrame<'_> {
         ])
         .areas(area);
         let selected = self.state.member(self.model);
-        if let Some((level, text)) = self
-            .model
-            .banner(selected, self.state.account.is_some())
-        {
+        if let Some((level, text)) = self.model.banner(selected, self.state.account.is_some()) {
             let (formatted, style) = match level {
                 AlertLevel::Danger => (
                     format!("! {text}"),
@@ -187,7 +184,10 @@ impl HomeFrame<'_> {
         }
         spans.push(Span::styled(member.id.to_string(), self.theme.heading()));
         spans.push(Span::styled(" | ", self.theme.muted()));
-        spans.push(Span::styled(member.provider.to_string(), self.theme.muted()));
+        spans.push(Span::styled(
+            member.provider.to_string(),
+            self.theme.muted(),
+        ));
         spans.push(Span::styled(" | ", self.theme.muted()));
         spans.push(Span::styled(
             member.state,
@@ -345,12 +345,7 @@ impl HomeFrame<'_> {
             if !self.model.herd.is_empty() {
                 keys.push(("o", "opts"));
             }
-            keys.extend([
-                ("a", "add"),
-                ("i", "import"),
-                ("/", "cmd"),
-                ("?", "help"),
-            ]);
+            keys.extend([("a", "add"), ("i", "import"), ("/", "cmd"), ("?", "help")]);
             if !several {
                 keys.push(("ctrl+c", "quit"));
             }
@@ -389,25 +384,16 @@ fn windowed_lines(
     if selected_row < edge_cap {
         out.extend(lines.into_iter().take(edge_cap));
         let below = total - edge_cap;
-        out.push(Line::styled(
-            format!("  ↓ {below} more"),
-            theme.muted(),
-        ));
+        out.push(Line::styled(format!("  ↓ {below} more"), theme.muted()));
     } else if selected_row >= total - edge_cap {
         let start = total - edge_cap;
-        out.push(Line::styled(
-            format!("  ↑ {start} above"),
-            theme.muted(),
-        ));
+        out.push(Line::styled(format!("  ↑ {start} above"), theme.muted()));
         out.extend(lines.into_iter().skip(start));
     } else {
         let content = rows - 2;
         let start = (selected_row + 1).saturating_sub(content);
         let end = start + content;
-        out.push(Line::styled(
-            format!("  ↑ {start} above"),
-            theme.muted(),
-        ));
+        out.push(Line::styled(format!("  ↑ {start} above"), theme.muted()));
         out.extend(lines.into_iter().skip(start).take(content));
         out.push(Line::styled(
             format!("  ↓ {} more", total - end),

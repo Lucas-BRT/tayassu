@@ -172,10 +172,7 @@ impl HomeData<'_> {
             return Some((AlertLevel::Warn, text));
         }
         if let Some(id) = with(AccountHealth::ProbeError).next() {
-            return Some((
-                AlertLevel::Danger,
-                format!("{id}: the last probe failed."),
-            ));
+            return Some((AlertLevel::Danger, format!("{id}: the last probe failed.")));
         }
         if !self.routes.is_empty() && self.routes.iter().all(|route| route.selection.is_err()) {
             return Some((

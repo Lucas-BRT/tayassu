@@ -196,6 +196,8 @@ fn cli_telemetry_group_by_auto_scans_missing_store_from_profile_logs() {
     assert!(telemetry_file.exists());
 }
 
+use std::fmt::Write as _;
+
 fn write_claude_transcript_turns(
     env: &TestEnv,
     account: &str,
@@ -213,12 +215,12 @@ fn write_claude_transcript_turns(
     let total = turns.len();
     let mut body = String::new();
     for (idx, &(cache_read, uncached_input)) in turns.iter().enumerate() {
-        let ts =
-            (Utc::now() - TimeDelta::seconds(30 + ((total - 1 - idx) as i64) * 30)).to_rfc3339();
-        body.push_str(&format!(
+        let delta = i64::try_from(total - 1 - idx).unwrap_or(i64::MAX);
+        let ts = (Utc::now() - TimeDelta::seconds(30 + delta * 30)).to_rfc3339();
+        let _ = writeln!(
+            body,
             r#"{{"timestamp":"{ts}","message":{{"model":"{model}","usage":{{"input_tokens":{uncached_input},"cache_creation_input_tokens":500,"cache_read_input_tokens":{cache_read},"output_tokens":300,"cache_creation":{{"ephemeral_1h_input_tokens":0,"ephemeral_5m_input_tokens":500}}}}}}}}"#
-        ));
-        body.push('\n');
+        );
     }
     fs::write(dir.join(format!("{session_name}.jsonl")), body).expect("write jsonl");
 }

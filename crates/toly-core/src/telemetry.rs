@@ -2216,7 +2216,8 @@ mod tests {
         };
         let total_turns = contexts.len();
         for (idx, &ctx) in contexts.iter().enumerate() {
-            let offset = idle_secs + ((total_turns - 1 - idx) as i64) * 30;
+            let delta = i64::try_from(total_turns - 1 - idx).unwrap_or(i64::MAX);
+            let offset = idle_secs + delta * 30;
             let cache_read = ctx.saturating_mul(cache_hit_pct) / 100;
             let uncached_input = ctx.saturating_sub(cache_read).max(1_000);
             summary.record_turn(
@@ -2237,6 +2238,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn compaction_advice_suppresses_insufficient_marginal_and_speculative_cases() {
         let now = Utc::now();
         let profile = ModelTelemetryProfile {

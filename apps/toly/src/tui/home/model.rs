@@ -105,6 +105,7 @@ struct Reading<'a> {
 }
 
 impl HomeModel {
+    #[allow(clippy::too_many_lines)]
     pub(in crate::tui) fn new(data: HomeData<'_>) -> Self {
         let readings = data.readings();
         let herd = data.herd(&readings);
@@ -197,7 +198,9 @@ impl HomeModel {
             .unwrap_or(0);
         let (alert_level, alert) = data
             .alert_with_level(&readings)
-            .map_or((AlertLevel::Info, None), |(level, text)| (level, Some(text)));
+            .map_or((AlertLevel::Info, None), |(level, text)| {
+                (level, Some(text))
+            });
         Self {
             summary,
             alert_level,
@@ -220,14 +223,13 @@ impl HomeModel {
         selected: usize,
         explicit_account: bool,
     ) -> Option<(AlertLevel, &str)> {
-        let member_banner = self
-            .herd
-            .get(selected)
-            .and_then(|member| member.balloon.as_deref().map(|text| (member.balloon_level, text)));
-        let global_banner = self
-            .alert
-            .as_deref()
-            .map(|text| (self.alert_level, text));
+        let member_banner = self.herd.get(selected).and_then(|member| {
+            member
+                .balloon
+                .as_deref()
+                .map(|text| (member.balloon_level, text))
+        });
+        let global_banner = self.alert.as_deref().map(|text| (self.alert_level, text));
 
         if explicit_account {
             match (member_banner, global_banner) {

@@ -72,11 +72,7 @@ impl WelcomeFrame<'_> {
                     "Press enter or s to continue; you can add accounts on Home.",
                 );
                 if list.has_nothing_to_import() {
-                    &[
-                        ("enter", "next"),
-                        ("s", "skip step"),
-                        ("esc", "skip setup"),
-                    ]
+                    &[("enter", "next"), ("s", "skip step"), ("esc", "skip setup")]
                 } else {
                     &[
                         ("space", "mark"),

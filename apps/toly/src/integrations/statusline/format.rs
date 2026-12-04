@@ -971,7 +971,8 @@ mod tests {
         let contexts = [20_000u64, 60_000, 100_000, 140_000, 180_000, 190_000];
         let total = contexts.len();
         for (idx, ctx) in contexts.into_iter().enumerate() {
-            let offset = idle_secs + ((total - 1 - idx) as i64) * 30;
+            let delta = i64::try_from(total - 1 - idx).unwrap_or(i64::MAX);
+            let offset = idle_secs + delta * 30;
             session.record_turn(
                 Some(now - TimeDelta::seconds(offset)),
                 TokenUsage {
@@ -1005,6 +1006,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn compact_advice_defaults_to_plain_actionable_and_suppresses_weak_evidence() {
         use toly_core::{ContextOccupancy, TokenUsage};
 
@@ -1334,8 +1336,9 @@ mod tests {
                         ..SessionTelemetrySummary::default()
                     };
                     for (idx, ctx) in [20_000u64, 100_000, 180_000].into_iter().enumerate() {
+                        let delta = i64::try_from(2usize.saturating_sub(idx)).unwrap_or(0);
                         ses.record_turn(
-                            Some(now - TimeDelta::seconds(30 + (2 - idx as i64) * 20)),
+                            Some(now - TimeDelta::seconds(30 + delta * 20)),
                             TokenUsage {
                                 uncached_input: 4_000,
                                 cache_read: ctx - 4_000,

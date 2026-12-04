@@ -574,12 +574,18 @@ fn vim_keys_choose_and_tab_focuses_search_without_shortcut_collisions() {
     assert_eq!(home.selected, 0);
 
     // Random letters in normal mode never start a partial search.
-    assert_eq!(press(&mut home, &model, KeyCode::Char('c')), HomeEffect::None);
+    assert_eq!(
+        press(&mut home, &model, KeyCode::Char('c')),
+        HomeEffect::None
+    );
     assert!(!home.typing);
     assert_eq!(home.query, "");
 
     // Shortcuts act directly in normal mode.
-    assert_eq!(press(&mut home, &model, KeyCode::Char('a')), HomeEffect::Add);
+    assert_eq!(
+        press(&mut home, &model, KeyCode::Char('a')),
+        HomeEffect::Add
+    );
     assert_eq!(
         press(&mut home, &model, KeyCode::Char('i')),
         HomeEffect::Import
@@ -685,12 +691,18 @@ fn home_preserves_selected_action_and_account_intent_across_refresh() {
     home.clamp(&refreshed, Duration::ZERO);
 
     // User's pinned account (claude-work) and chosen action (Add) stay intact.
-    assert_eq!(refreshed.herd[home.member(&refreshed)].id.as_str(), "claude-work");
+    assert_eq!(
+        refreshed.herd[home.member(&refreshed)].id.as_str(),
+        "claude-work"
+    );
     assert_eq!(home.lines(&refreshed)[home.selected].action, Action::Add);
 
     // Esc explicitly returns to the live recommendation.
     press(&mut home, &refreshed, KeyCode::Esc);
-    assert_eq!(refreshed.herd[home.member(&refreshed)].id.as_str(), "codex-main");
+    assert_eq!(
+        refreshed.herd[home.member(&refreshed)].id.as_str(),
+        "codex-main"
+    );
     assert_eq!(home.selected, 0);
 }
 
@@ -701,7 +713,10 @@ fn home_shows_add_import_and_scroll_indicators_even_with_existing_accounts() {
     let initial = screen(&home, &model);
     assert!(initial.contains("Add account"), "{initial}");
     assert!(initial.contains("Import installed CLIs"), "{initial}");
-    assert!(initial.contains("a add") && initial.contains("i import"), "{initial}");
+    assert!(
+        initial.contains("a add") && initial.contains("i import"),
+        "{initial}"
+    );
     assert!(initial.contains("↓ 4 more"), "{initial}");
 
     // Scrolling down keeps selection visible and shows the top indicator.
@@ -735,10 +750,8 @@ fn the_palette_completes_runs_and_names_the_command_for_what_is_missing() {
 
     type_text(&mut home, &model, "/login");
     assert_eq!(press(&mut home, &model, KeyCode::Enter), HomeEffect::None);
-    assert_eq!(
-        home.notice.as_deref(),
-        Some("Not in the interface yet. Run: toly login <id>")
-    );
+    assert_eq!(home.query, "log in ");
+    press(&mut home, &model, KeyCode::Esc);
 
     type_text(&mut home, &model, "/run");
     press(&mut home, &model, KeyCode::Enter);

@@ -21,11 +21,8 @@ enum MatchRank {
 impl HomeModel {
     /// Every command of the palette, with searchable aliases. Those the interface does not
     /// have yet show the command line that does the same.
-    pub(in crate::tui::home::model) fn palette(
-        logins: &[Entry],
-        has_accounts: bool,
-    ) -> Vec<Entry> {
-        let later = |command: &str| Action::Equivalent(command.to_owned());
+    #[allow(clippy::too_many_lines)]
+    pub(in crate::tui::home::model) fn palette(logins: &[Entry], has_accounts: bool) -> Vec<Entry> {
         let login = if !logins.is_empty() || has_accounts {
             Action::Search("log in ".to_owned())
         } else {
@@ -161,10 +158,7 @@ impl HomeModel {
     pub(in crate::tui::home) fn search(&self, query: &str) -> Vec<&Entry> {
         let raw = query.to_lowercase();
         let palette_only = raw.starts_with(PALETTE_PREFIX);
-        let needle = raw
-            .strip_prefix(PALETTE_PREFIX)
-            .unwrap_or(&raw)
-            .trim_end();
+        let needle = raw.strip_prefix(PALETTE_PREFIX).unwrap_or(&raw).trim_end();
         let pool: Vec<&Entry> = if palette_only {
             self.commands.iter().collect()
         } else {
