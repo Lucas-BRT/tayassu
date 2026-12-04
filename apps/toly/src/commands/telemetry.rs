@@ -1,14 +1,19 @@
 //! Show passive token, cache-hit, context-occupancy, and latency telemetry.
 
 use crate::app::{App, Execute};
+use crate::ops::autocompact::{
+    CALIBRATION_SCAN_SESSIONS, CalibrationApplyOutcome, CalibrationBatchReport, apply_calibration,
+    calibrate_all,
+};
 use crate::ops::telemetry::{collect_telemetry, default_max_sessions};
 use anyhow::Result;
 use chrono::Utc;
 use clap::Args;
 use std::io::Write;
 use toly_core::{
-    AccountId, AccountTelemetrySummary, CompactionDecision, DynamicContextAttribution,
-    HEAVY_OVERHEAD_THRESHOLD_TOKENS, StaticContextOverhead, default_model_profile,
+    AccountId, AccountTelemetrySummary, AutocompactPreset, CalibrationRecommendation,
+    CompactionDecision, DynamicContextAttribution, HEAVY_OVERHEAD_THRESHOLD_TOKENS,
+    ModelCalibrationReport, StaticContextOverhead, default_model_profile,
 };
 use toly_store::{AutocompactSettings, TelemetryGroupBy, TelemetryGroupStats, TelemetryStore};
 
@@ -40,6 +45,15 @@ pub struct Telemetry {
     /// Show fixed profile overhead (rules, MCP schemas, skills) and dynamic tool/MCP/skill attribution.
     #[arg(long)]
     overhead: bool,
+    /// Run quota-first EOQ auto-calibration across discovered models with counterfactual replay.
+    #[arg(long)]
+    calibrate: bool,
+    /// Compaction preset for `--calibrate` (`economic`, `balanced`, `focus`).
+    #[arg(long)]
+    preset: Option<AutocompactPreset>,
+    /// Persist `--calibrate` recommendations into `config.toml`.
+    #[arg(long, requires = "calibrate")]
+    apply: bool,
     /// Maximum newest session files scanned per account.
     #[arg(long, default_value_t = default_max_sessions())]
     limit: usize,
@@ -50,6 +64,9 @@ pub struct Telemetry {
 
 impl Execute for Telemetry {
     fn execute(self, app: &mut App, out: &mut dyn Write) -> Result<()> {
+        if self.calibrate {
+            return run_calibration(&self, app, out);
+        }
         if let Some(group_by) = self.group_by {
             let mut store = TelemetryStore::load(&app.paths.telemetry_file)?;
             if store.sessions.is_empty() {
@@ -652,6 +669,132 @@ fn render_grouped_report(
     }
     writeln!(out, "{}", "-".repeat(col_w + EXTRA_COLS_WIDTH))?;
     write_group_row(out, "TOTAL", col_w, &report.totals)?;
+    Ok(())
+}
+
+fn run_calibration(cmd: &Telemetry, app: &mut App, out: &mut dyn Write) -> Result<()> {
+    let preset = cmd.preset.unwrap_or(app.config.autocompact.preset);
+    let scan_limit = cmd.limit.max(CALIBRATION_SCAN_SESSIONS);
+    let report = calibrate_all(
+        &app.config,
+        &app.paths,
+        preset,
+        cmd.account.as_ref(),
+        scan_limit,
+    );
+    let applied = if cmd.apply {
+        let (updated, outcome) = apply_calibration(&app.paths, &report)?;
+        app.config = updated;
+        Some(outcome)
+    } else {
+        None
+    };
+    render_auto_calibration(&report, applied, cmd.json, out)
+}
+
+#[derive(serde::Serialize)]
+struct CalibrationJsonOutput<'a> {
+    report: &'a CalibrationBatchReport,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    applied: Option<CalibrationApplyOutcome>,
+}
+
+fn render_auto_calibration(
+    report: &CalibrationBatchReport,
+    applied: Option<CalibrationApplyOutcome>,
+    json: bool,
+    out: &mut dyn Write,
+) -> Result<()> {
+    if json {
+        let payload = CalibrationJsonOutput { report, applied };
+        writeln!(out, "{}", serde_json::to_string_pretty(&payload)?)?;
+        return Ok(());
+    }
+    if report.models.is_empty() {
+        writeln!(out, "No clean telemetry sessions found to calibrate.")?;
+        return Ok(());
+    }
+    writeln!(
+        out,
+        "Quota-first autocompact calibration (preset={}, accounts={}, sessions={}, quota_samples={})",
+        report.preset,
+        report.scanned_accounts,
+        report.scanned_sessions,
+        report.quota_samples_loaded
+    )?;
+    let col_w = report
+        .models
+        .iter()
+        .map(|m| m.model_key.chars().count())
+        .max()
+        .unwrap_or(18)
+        .clamp(18, 38);
+    writeln!(
+        out,
+        "{:<col_w$} {:<24} {:>8} {:>6} {:>11} {:>10}",
+        "MODEL", "RECOMMENDATION", "SAVED", "CONF", "FLOOR/G", "SAMPLES"
+    )?;
+    for item in &report.models {
+        write_calibration_row(out, col_w, item)?;
+    }
+    if let Some(outcome) = applied {
+        writeln!(
+            out,
+            "\nApplied preset '{}' to config.toml: {} adaptive, {} kept native ({} stale cleared).",
+            outcome.preset,
+            outcome.adaptive_models_applied,
+            outcome.native_models_kept,
+            outcome.stale_overrides_cleared
+        )?;
+    } else {
+        writeln!(
+            out,
+            "\nDry run. Re-run with `toly telemetry --calibrate --preset {} --apply` to save.",
+            report.preset
+        )?;
+    }
+    Ok(())
+}
+
+fn write_calibration_row(
+    out: &mut dyn Write,
+    col_w: usize,
+    item: &ModelCalibrationReport,
+) -> Result<()> {
+    let rec = match item.recommendation {
+        CalibrationRecommendation::Adaptive {
+            warm_trigger_tokens,
+            cold_trigger_tokens,
+        } => format!(
+            "{} warm / {} cold",
+            format_k_tokens(warm_trigger_tokens),
+            format_k_tokens(cold_trigger_tokens)
+        ),
+        CalibrationRecommendation::KeepNative { reason } => {
+            format!("native ({})", reason.short_label())
+        }
+    };
+    let saved = if item.replay.replayed_sessions > 0 {
+        format!("{:+.1}%", item.replay.savings_pct)
+    } else {
+        "-".to_owned()
+    };
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let growth_u64 = item.metrics.growth_per_turn_median.round() as u64;
+    let floor_g = format!(
+        "{}/{}",
+        format_k_tokens(item.metrics.effective_floor_tokens),
+        format_k_tokens(growth_u64)
+    );
+    let samples = format!(
+        "{}s/{}t",
+        item.metrics.clean_sessions, item.metrics.clean_turns
+    );
+    writeln!(
+        out,
+        "{:<col_w$} {:<24} {:>8} {:>6} {:>11} {:>10}",
+        item.model_key, rec, saved, item.confidence, floor_g, samples
+    )?;
     Ok(())
 }
 
