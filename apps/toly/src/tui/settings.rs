@@ -175,6 +175,7 @@ pub(crate) enum PreferenceChange {
 }
 
 impl PreferenceChange {
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn apply(self, config: &mut AppConfig) {
         match self {
             Self::DefaultPolicy(policy) => config.default_policy = policy,
@@ -954,24 +955,7 @@ fn autocompact_choices(setting: Setting, now: &Preferences) -> Vec<Choice> {
             now.autocompact.calibration_type,
             PreferenceChange::AutocompactCalibrationType,
         ),
-        Setting::AutocompactCalibrationInterval => {
-            let stored = now.autocompact.calibration_interval;
-            let mut intervals = CalibrationInterval::PRESETS.to_vec();
-            if !intervals.contains(&stored) {
-                intervals.push(stored);
-                intervals.sort_unstable();
-            }
-            intervals
-                .into_iter()
-                .map(|interval| {
-                    (
-                        interval.label(),
-                        PreferenceChange::AutocompactCalibrationInterval(interval),
-                        interval == stored,
-                    )
-                })
-                .collect()
-        }
+        Setting::AutocompactCalibrationInterval => calibration_interval_choices(now),
         Setting::AutocompactHideDefer => switch(
             now.autocompact.hide_defer_advice,
             PreferenceChange::AutocompactHideDefer,
@@ -1044,6 +1028,25 @@ fn autocompact_choices(setting: Setting, now: &Preferences) -> Vec<Choice> {
         }
         _ => Vec::new(),
     }
+}
+
+fn calibration_interval_choices(now: &Preferences) -> Vec<Choice> {
+    let stored = now.autocompact.calibration_interval;
+    let mut intervals = CalibrationInterval::PRESETS.to_vec();
+    if !intervals.contains(&stored) {
+        intervals.push(stored);
+        intervals.sort_unstable();
+    }
+    intervals
+        .into_iter()
+        .map(|interval| {
+            (
+                interval.label(),
+                PreferenceChange::AutocompactCalibrationInterval(interval),
+                interval == stored,
+            )
+        })
+        .collect()
 }
 
 /// Choices for an optional per-provider or per-account [`AutocompactMode`] override.
@@ -1185,11 +1188,11 @@ fn model_choices(setting: Setting, now: &Preferences, model_key: &str) -> Vec<Ch
         _ => format!("{secs}s"),
     };
     match setting {
-        Setting::ModelMode => autocompact_mode_choices(
-            "inherit".to_owned(),
-            ovr.and_then(|o| o.mode),
-            |v| PreferenceChange::ModelMode(key.clone(), v),
-        ),
+        Setting::ModelMode => {
+            autocompact_mode_choices("inherit".to_owned(), ovr.and_then(|o| o.mode), |v| {
+                PreferenceChange::ModelMode(key.clone(), v)
+            })
+        }
         Setting::ModelContextWindow => u64_model_choices(
             format!("default ({}k)", eff.context_window / 1_000),
             &[100_000, 200_000, 272_000, 400_000, 1_000_000],

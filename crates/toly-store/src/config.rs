@@ -748,7 +748,9 @@ pub struct CalibrationInterval(u64);
 
 /// Error returned when a calibration interval is shorter than [`MIN_CALIBRATION_INTERVAL_SECS`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("invalid calibration interval {seconds}: must be at least {MIN_CALIBRATION_INTERVAL_SECS} seconds")]
+#[error(
+    "invalid calibration interval {seconds}: must be at least {MIN_CALIBRATION_INTERVAL_SECS} seconds"
+)]
 pub struct InvalidCalibrationInterval {
     seconds: u64,
 }
@@ -889,11 +891,19 @@ impl AutocompactSettings {
     /// Resolves the optional per-model [`AutocompactMode`] override for `(provider, model)`,
     /// checking `<provider>/<model>` first and falling back to `<provider>/*`.
     #[must_use]
-    pub fn model_mode(&self, provider: ProviderKind, model: Option<&str>) -> Option<AutocompactMode> {
+    pub fn model_mode(
+        &self,
+        provider: ProviderKind,
+        model: Option<&str>,
+    ) -> Option<AutocompactMode> {
         model
             .and_then(|name| self.models.get(&model_profile_key(provider, name)))
             .and_then(|ovr| ovr.mode)
-            .or_else(|| self.models.get(&format!("{provider}/*")).and_then(|ovr| ovr.mode))
+            .or_else(|| {
+                self.models
+                    .get(&format!("{provider}/*"))
+                    .and_then(|ovr| ovr.mode)
+            })
     }
 
     /// Resolves the mode requested for `(provider, account)` inside this config layer.

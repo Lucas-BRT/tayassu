@@ -12,9 +12,7 @@ use toly_core::{
     ModelCalibrationReport, ProviderKind, QuotaBurnSample, SessionTelemetrySummary,
     calibrate_model, default_model_profile,
 };
-use toly_store::{
-    AppConfig, LedgerEntry, RuntimeState, TelemetryLedger, TelemetryStore, XdgPaths,
-};
+use toly_store::{AppConfig, LedgerEntry, RuntimeState, TelemetryLedger, TelemetryStore, XdgPaths};
 use tracing::debug;
 
 /// Default session scan limit used during auto-calibration (wider than summary view to maximize
@@ -307,9 +305,7 @@ mod tests {
             cold_trigger_tokens: Some(warm.saturating_add(10_000)),
             ..ModelProfileOverride::default()
         });
-        let model = model_key
-            .split_once('/')
-            .map_or(model_key, |(_, m)| m);
+        let model = model_key.split_once('/').map_or(model_key, |(_, m)| m);
         let mut report = calibrate_model(
             ProviderKind::Claude,
             model,
@@ -368,7 +364,12 @@ mod tests {
         assert_eq!(sonnet.mode, Some(AutocompactMode::Observe));
         assert!(sonnet.auto_calibrated);
 
-        assert!(!config.autocompact.models.contains_key("claude/claude-haiku-4-5"));
+        assert!(
+            !config
+                .autocompact
+                .models
+                .contains_key("claude/claude-haiku-4-5")
+        );
     }
 
     #[test]

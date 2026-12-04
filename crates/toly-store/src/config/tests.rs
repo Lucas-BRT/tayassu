@@ -446,8 +446,10 @@ fn resolve_autocompact_mode_for_model_respects_per_model_mode_and_project_cap() 
     assert_eq!(sonnet.effective, AutocompactMode::Observe);
     assert_eq!(sonnet.source, "global.model");
 
-    let mut project = AutocompactSettings::default();
-    project.mode = AutocompactMode::Observe;
+    let project = AutocompactSettings {
+        mode: AutocompactMode::Observe,
+        ..AutocompactSettings::default()
+    };
     let capped = resolve_autocompact_mode_for_model(
         &global,
         Some(&project),
