@@ -476,7 +476,7 @@ proptest::proptest! {
         let theme = Theme::default();
         let tab_marker = format!("[{}]", state.tab.name());
         let expected_marker = if state.preview_modal {
-            "BRT Forecast Preview"
+            "Compaction Forecast Preview"
         } else {
             tab_marker.as_str()
         };
@@ -487,7 +487,11 @@ proptest::proptest! {
             }
             .render(frame, frame.area());
         });
-        if !state.help && !state.preview_modal && state.chooser.is_none() {
+        if !state.help
+            && !state.preview_modal
+            && state.chooser.is_none()
+            && state.calibration_preview.is_none()
+        {
             let current = state.visible_settings()[state.line];
             let label = current.name(state.preferences.as_ref());
             proptest::prop_assert!(
