@@ -1,23 +1,22 @@
 //! Drawing the settings screen inside the 80x24 minimum.
 
-use super::{Chooser, Preferences, SettingsState, Tab};
+use super::{Chooser, Preferences, PreviewChartMode, SettingsState, Tab};
 use crate::tui::theme::Theme;
 use crate::tui::view::{choice_line, panel, render_footer, render_keys};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::symbols::Marker;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Axis, Chart, Dataset, GraphType, Paragraph, Wrap};
-use toly_core::{AutocompactMode, BrtSimulation, ModelTelemetryProfile, ProviderKind};
+use ratatui::widgets::{Axis, Chart, Clear, Dataset, GraphType, Paragraph, Wrap};
+use toly_core::{
+    AutocompactMode, BrtSimulation, CalibrationConfidence, CalibrationRecommendation,
+    ModelTelemetryProfile, ProviderKind,
+};
 
-/// Minimum padded body width needed to show the side-by-side BRT preview on `autocompact`.
-const MIN_PREVIEW_SPLIT_WIDTH: u16 = 68;
-/// Padded body width threshold above which the left settings column expands to avoid wrapping.
-const WIDE_PREVIEW_SPLIT_WIDTH: u16 = 96;
-/// Width of the left settings column on compact terminals (`80x24`).
-const SETTINGS_COLUMN_WIDTH: u16 = 36;
-/// Width of the left settings column on wider terminals.
-const SETTINGS_COLUMN_WIDE_WIDTH: u16 = 44;
+/// Minimum width of the left column to include the `flr/g` column in the calibration table.
+const WIDE_CAL_TABLE_WIDTH: u16 = 46;
+/// Minimum body height needed to render the calibration table below the primary rows.
+const MIN_CAL_TABLE_HEIGHT: u16 = 11;
 /// Number of turns simulated in the synchronized Figura 5 charts.
 const SIM_TURNS: usize = 40;
 
@@ -74,23 +73,12 @@ impl SettingsFrame<'_> {
         frame.render_widget(Paragraph::new(self.tab_line()), padded(tabs));
         if let Some(preferences) = &self.state.preferences {
             let body_area = padded(body);
-            let split_preview =
-                self.state.tab == Tab::Autocompact && body_area.width >= MIN_PREVIEW_SPLIT_WIDTH;
-            let list_width = if split_preview {
-                if body_area.width >= WIDE_PREVIEW_SPLIT_WIDTH {
-                    SETTINGS_COLUMN_WIDE_WIDTH
-                } else {
-                    SETTINGS_COLUMN_WIDTH
-                }
-            } else {
-                body_area.width
-            };
             let lines = self.state.chooser.as_ref().map_or_else(
                 || {
                     self.setting_lines(
                         preferences,
                         usize::from(body.height),
-                        usize::from(list_width),
+                        usize::from(body_area.width),
                     )
                 },
                 |chooser| {
@@ -98,16 +86,23 @@ impl SettingsFrame<'_> {
                         chooser,
                         preferences,
                         usize::from(body.height),
-                        usize::from(list_width),
+                        usize::from(body_area.width),
                     )
                 },
             );
-            if split_preview {
-                let [left, right] =
-                    Layout::horizontal([Constraint::Length(list_width), Constraint::Min(30)])
+            let show_cal_table = self.state.tab == Tab::Autocompact
+                && !self.state.autocompact_advanced
+                && self.state.chooser.is_none()
+                && body_area.height >= MIN_CAL_TABLE_HEIGHT;
+            if show_cal_table {
+                let list_rows = u16::try_from(lines.len())
+                    .unwrap_or(body_area.height)
+                    .min(body_area.height.saturating_sub(3));
+                let [list_area, table_area] =
+                    Layout::vertical([Constraint::Length(list_rows), Constraint::Min(3)])
                         .areas(body_area);
-                frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), left);
-                self.render_autocompact_preview(frame, right, preferences);
+                frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), list_area);
+                self.render_calibration_table(frame, table_area, preferences);
             } else {
                 frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), body_area);
             }
@@ -141,6 +136,10 @@ impl SettingsFrame<'_> {
         render_footer(frame, bottom, keys, self.theme);
         if self.state.help {
             render_keys(frame, area, KEYS, self.theme);
+        } else if self.state.preview_modal
+            && let Some(preferences) = &self.state.preferences
+        {
+            self.render_preview_modal(frame, area, preferences);
         }
     }
 
@@ -165,7 +164,7 @@ impl SettingsFrame<'_> {
         body_height: usize,
         list_width: usize,
     ) -> Vec<Line<'static>> {
-        let settings = self.state.tab.lines(Some(preferences));
+        let settings = self.state.visible_settings();
         let hint_line = settings
             .get(self.state.line)
             .map(|setting| Line::styled(setting.hint(), self.theme.muted()));
@@ -239,15 +238,99 @@ impl SettingsFrame<'_> {
         lines
     }
 
-    fn render_autocompact_preview(&self, frame: &mut Frame<'_>, area: Rect, now: &Preferences) {
-        let block =
-            panel(" BRT Preview ".to_owned(), false, self.theme).border_style(self.theme.line());
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
-        if inner.height < 6 || inner.width < 24 {
+    fn render_calibration_table(&self, frame: &mut Frame<'_>, area: Rect, now: &Preferences) {
+        if area.height < 2 || area.width < 20 {
             return;
         }
+        let show_flr_g = area.width >= WIDE_CAL_TABLE_WIDTH;
+        let fixed_cols = if show_flr_g { 32 } else { 21 };
+        let model_col_w = usize::from(area.width)
+            .saturating_sub(fixed_cols)
+            .clamp(13, 28);
+        let selected_key = self.state.selected_model_key(now);
+        let mut lines = Vec::new();
+        let hdr = if show_flr_g {
+            format!(
+                "{:<model_col_w$} {:<9} {:>5} {:>4} {:>9}",
+                "model", "L* w/c", "save", "conf", "flr/g"
+            )
+        } else {
+            format!(
+                "{:<model_col_w$} {:<9} {:>5} {:>4}",
+                "model", "L* w/c", "save", "conf"
+            )
+        };
+        lines.push(Line::styled(hdr, self.theme.muted()));
+        if now.calibration_reports.is_empty() {
+            lines.push(Line::styled(
+                "no telemetry yet; press enter on [auto-calibrate]",
+                self.theme.muted(),
+            ));
+            frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), area);
+            return;
+        }
+        let max_rows = usize::from(area.height.saturating_sub(1));
+        for report in now.calibration_reports.iter().take(max_rows) {
+            let is_selected = report.model_key == selected_key;
+            let model_col = compact_model_label(&report.model_key, model_col_w);
+            let l_star_col = match report.recommendation {
+                CalibrationRecommendation::Adaptive {
+                    warm_trigger_tokens,
+                    cold_trigger_tokens,
+                } => format!(
+                    "{}k/{}k",
+                    warm_trigger_tokens / 1_000,
+                    cold_trigger_tokens / 1_000
+                ),
+                CalibrationRecommendation::KeepNative { reason } => reason.short_label().to_owned(),
+            };
+            let save_col = format!("{:+.0}%", -report.replay.savings_pct);
+            let (conf_badge, conf_style) = match report.confidence {
+                CalibrationConfidence::High => ("HI", self.theme.leaf()),
+                CalibrationConfidence::Medium => ("MD", self.theme.warn()),
+                CalibrationConfidence::Low => ("LO", self.theme.muted()),
+            };
+            let base_style = if is_selected {
+                self.theme.heading()
+            } else {
+                self.theme.ink()
+            };
+            let mut spans = vec![
+                Span::styled(format!("{model_col:<model_col_w$} "), base_style),
+                Span::styled(format!("{l_star_col:<9} "), base_style),
+                Span::styled(
+                    format!("{save_col:>5} "),
+                    if report.replay.savings_pct > 0.0 {
+                        self.theme.leaf()
+                    } else {
+                        self.theme.muted()
+                    },
+                ),
+                Span::styled(format!("{conf_badge:>4}"), conf_style),
+            ];
+            if show_flr_g {
+                let flr_g = format!(
+                    " {:>4}k/{:.1}k",
+                    report.metrics.effective_floor_tokens / 1_000,
+                    report.metrics.growth_per_turn_median / 1_000.0
+                );
+                spans.push(Span::styled(flr_g, self.theme.muted()));
+            }
+            lines.push(Line::from(spans));
+        }
+        frame.render_widget(Paragraph::new(lines), area);
+    }
 
+    fn resolve_autocompact_sim(
+        &self,
+        now: &Preferences,
+    ) -> (
+        String,
+        ModelTelemetryProfile,
+        bool,
+        Option<(u64, u64)>,
+        BrtSimulation,
+    ) {
         let (model_key, autocompact) = self.state.preview_autocompact(now);
         let (provider, model_name) = match model_key.split_once('/') {
             Some((prov, model)) => (
@@ -266,66 +349,212 @@ impl SettingsFrame<'_> {
             .get(&provider)
             .copied()
             .unwrap_or(autocompact.mode);
-        let sim = profile.simulate_brt(SIM_TURNS, eff_mode);
+        let observed = observed_sim_params(now, &model_key);
+        let sim = match observed {
+            Some((floor, growth)) => profile.simulate_brt_with(SIM_TURNS, eff_mode, floor, growth),
+            None => profile.simulate_brt(SIM_TURNS, eff_mode),
+        };
+        (model_name.to_owned(), profile, used_observed, observed, sim)
+    }
 
+    fn render_preview_modal(&self, frame: &mut Frame<'_>, area: Rect, now: &Preferences) {
+        let modal_w = (area.width.saturating_mul(9) / 10)
+            .max(area.width.min(72))
+            .min(area.width);
+        let modal_h = (area.height.saturating_mul(9) / 10)
+            .max(area.height.min(20))
+            .min(area.height);
+        let modal = Rect::new(
+            area.x + area.width.saturating_sub(modal_w) / 2,
+            area.y + area.height.saturating_sub(modal_h) / 2,
+            modal_w,
+            modal_h,
+        );
+        frame.render_widget(Clear, modal);
+        let block = panel(" BRT Forecast Preview ".to_owned(), true, self.theme)
+            .border_style(self.theme.line());
+        let inner = block.inner(modal);
+        frame.render_widget(block, modal);
+        if inner.height < 8 || inner.width < 30 {
+            return;
+        }
         let pad = Rect::new(
             inner.x + 1,
             inner.y,
             inner.width.saturating_sub(2),
             inner.height,
         );
+        let (model_name, profile, used_observed, observed_sim_params, sim) =
+            self.resolve_autocompact_sim(now);
         let header_lines = preview_header_lines(
-            model_name,
+            &model_name,
             &profile,
             used_observed,
+            observed_sim_params,
             &sim,
-            autocompact.hide_defer_advice,
+            now.autocompact.hide_defer_advice,
             now.statusline.show_compact_warning,
             self.theme,
         );
-        if pad.height >= 16 {
-            let [hdr, ctx_title, ctx_chart, cost_title, cost_chart] = Layout::vertical([
-                Constraint::Length(3),
-                Constraint::Length(1),
-                Constraint::Fill(1),
-                Constraint::Length(1),
-                Constraint::Fill(1),
-            ])
-            .areas(pad);
-            frame.render_widget(Paragraph::new(header_lines).wrap(Wrap { trim: true }), hdr);
-            frame.render_widget(
-                Paragraph::new(Line::styled(
-                    "Panel A: Live context L(t) vs No compact",
-                    self.theme.muted(),
-                )),
-                ctx_title,
-            );
-            self.render_context_sim_chart(frame, ctx_chart, &sim);
-            frame.render_widget(
-                Paragraph::new(Line::styled(
-                    "Panel B: Cumulative cost (Compact vs No compact)",
-                    self.theme.muted(),
-                )),
-                cost_title,
-            );
-            self.render_cost_sim_chart(frame, cost_chart, &sim);
-        } else {
-            let [hdr, cost_title, cost_chart] = Layout::vertical([
-                Constraint::Length(3),
-                Constraint::Length(1),
-                Constraint::Fill(1),
-            ])
-            .areas(pad);
-            frame.render_widget(Paragraph::new(header_lines).wrap(Wrap { trim: true }), hdr);
-            frame.render_widget(
-                Paragraph::new(Line::styled(
-                    "Cumulative cost (Compact vs No compact)",
-                    self.theme.muted(),
-                )),
-                cost_title,
-            );
-            self.render_cost_sim_chart(frame, cost_chart, &sim);
+        let mode_spans: Vec<Span<'static>> = PreviewChartMode::ALL
+            .into_iter()
+            .flat_map(|mode| {
+                let span = if mode == self.state.preview_chart_mode {
+                    Span::styled(format!("[{}]", mode.label()), self.theme.heading())
+                } else {
+                    Span::styled(format!(" {} ", mode.label()), self.theme.muted())
+                };
+                [span, Span::raw("  ")]
+            })
+            .collect();
+        let legend = Line::from(vec![
+            Span::styled("── no compact  ", self.theme.muted()),
+            Span::styled("── compact (ctx)  ", self.theme.accent()),
+            Span::styled("── compact (cost)  ", self.theme.leaf()),
+            Span::styled("── cliff", self.theme.warn()),
+        ]);
+        let [tabs_area, hdr_area, legend_area, body_area, footer_area] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Length(3),
+            Constraint::Length(1),
+            Constraint::Min(6),
+            Constraint::Length(2),
+        ])
+        .areas(pad);
+        frame.render_widget(Paragraph::new(Line::from(mode_spans)), tabs_area);
+        frame.render_widget(
+            Paragraph::new(header_lines).wrap(Wrap { trim: true }),
+            hdr_area,
+        );
+        frame.render_widget(Paragraph::new(legend), legend_area);
+        match self.state.preview_chart_mode {
+            PreviewChartMode::Both => {
+                if body_area.width >= 90 {
+                    let [left, right] =
+                        Layout::horizontal([Constraint::Fill(1), Constraint::Fill(1)])
+                            .areas(body_area);
+                    self.render_titled_context_chart(frame, left, &sim);
+                    self.render_titled_cost_chart(frame, right, &sim);
+                } else {
+                    let [top, bottom] =
+                        Layout::vertical([Constraint::Fill(1), Constraint::Fill(1)])
+                            .areas(body_area);
+                    self.render_titled_context_chart(frame, top, &sim);
+                    self.render_titled_cost_chart(frame, bottom, &sim);
+                }
+            }
+            PreviewChartMode::Context => {
+                self.render_titled_context_chart(frame, body_area, &sim);
+            }
+            PreviewChartMode::PerTurnCost => {
+                self.render_titled_per_turn_chart(frame, body_area, &sim);
+            }
         }
+        render_footer(
+            frame,
+            footer_area,
+            &[("1-3 / ←→", "switch view"), ("esc / enter", "close")],
+            self.theme,
+        );
+    }
+
+    fn render_titled_context_chart(&self, frame: &mut Frame<'_>, area: Rect, sim: &BrtSimulation) {
+        let [title, chart] =
+            Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
+        frame.render_widget(
+            Paragraph::new(Line::styled(
+                "Live context L(t): Compact vs No compact",
+                self.theme.muted(),
+            )),
+            title,
+        );
+        self.render_context_sim_chart(frame, chart, sim);
+    }
+
+    fn render_titled_cost_chart(&self, frame: &mut Frame<'_>, area: Rect, sim: &BrtSimulation) {
+        let [title, chart] =
+            Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
+        frame.render_widget(
+            Paragraph::new(Line::styled(
+                "Cumulative cost (k eq): Compact vs No compact",
+                self.theme.muted(),
+            )),
+            title,
+        );
+        self.render_cost_sim_chart(frame, chart, sim);
+    }
+
+    fn render_titled_per_turn_chart(&self, frame: &mut Frame<'_>, area: Rect, sim: &BrtSimulation) {
+        let [title, chart] =
+            Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
+        frame.render_widget(
+            Paragraph::new(Line::styled(
+                "Per-turn cost (k eq/turn): Compact vs No compact",
+                self.theme.muted(),
+            )),
+            title,
+        );
+        self.render_per_turn_cost_chart(frame, chart, sim);
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    fn render_per_turn_cost_chart(&self, frame: &mut Frame<'_>, area: Rect, sim: &BrtSimulation) {
+        let mut base_pts = Vec::with_capacity(sim.turns.len());
+        let mut compact_pts = Vec::with_capacity(sim.turns.len());
+        for pair in sim.turns.windows(2) {
+            let prev = &pair[0];
+            let cur = &pair[1];
+            base_pts.push((
+                cur.turn as f64,
+                (cur.base_cum_k_eq - prev.base_cum_k_eq).max(0.0),
+            ));
+            compact_pts.push((
+                cur.turn as f64,
+                (cur.compact_cum_k_eq - prev.compact_cum_k_eq).max(0.0),
+            ));
+        }
+        let max_y = base_pts
+            .iter()
+            .chain(compact_pts.iter())
+            .map(|(_, y)| *y)
+            .fold(10.0_f64, f64::max);
+        let top_y = (max_y * 1.1).ceil();
+        let mid_y = top_y / 2.0;
+        let datasets = vec![
+            Dataset::default()
+                .marker(Marker::Braille)
+                .graph_type(GraphType::Line)
+                .style(self.theme.muted())
+                .data(&base_pts),
+            Dataset::default()
+                .marker(Marker::Braille)
+                .graph_type(GraphType::Line)
+                .style(if sim.savings_pct_at_end >= 0.0 {
+                    self.theme.leaf()
+                } else {
+                    self.theme.danger()
+                })
+                .data(&compact_pts),
+        ];
+        let chart = Chart::new(datasets)
+            .legend_position(None)
+            .x_axis(
+                Axis::default()
+                    .style(self.theme.line())
+                    .bounds([1.0, SIM_TURNS as f64])
+                    .labels([Span::raw("t=1"), Span::raw("t=20"), Span::raw("t=40")]),
+            )
+            .y_axis(
+                Axis::default()
+                    .style(self.theme.line())
+                    .bounds([0.0, top_y])
+                    .labels([
+                        Span::raw("0"),
+                        Span::raw(format!("{mid_y:.0}k")),
+                        Span::raw(format!("{top_y:.0}k")),
+                    ]),
+            );
+        frame.render_widget(chart, area);
     }
 
     #[allow(clippy::cast_precision_loss)]
@@ -478,10 +707,40 @@ impl SettingsFrame<'_> {
     }
 }
 
+fn compact_model_label(key: &str, max_chars: usize) -> String {
+    let short = key.replace("claude-", "").replace("gemini-", "gem-");
+    let count = short.chars().count();
+    if count <= max_chars {
+        return short;
+    }
+    let keep = max_chars.saturating_sub(2);
+    let prefix: String = short.chars().take(keep).collect();
+    format!("{prefix}..")
+}
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn observed_sim_params(now: &Preferences, model_key: &str) -> Option<(u64, u64)> {
+    let report = now
+        .calibration_reports
+        .iter()
+        .find(|report| report.model_key == model_key)?;
+    let growth = report.metrics.growth_per_turn_median.round();
+    if growth < 1.0 {
+        return None;
+    }
+    let floor = report
+        .metrics
+        .l_post_median_tokens
+        .unwrap_or(report.metrics.effective_floor_tokens);
+    Some((floor, growth as u64))
+}
+
+#[allow(clippy::too_many_arguments, clippy::cast_precision_loss)]
 fn preview_header_lines(
     model_name: &str,
     profile: &ModelTelemetryProfile,
     used_observed: bool,
+    observed_sim_params: Option<(u64, u64)>,
     sim: &BrtSimulation,
     hide_defer_advice: bool,
     show_compact_warning: bool,
@@ -496,13 +755,17 @@ fn preview_header_lines(
     let cliff_suffix = profile
         .long_context_cliff
         .map_or_else(String::new, |c| format!("  cliff {}k", c / 1_000));
-    let virada = match (sim.crossover_turn, sim.crossover_base_ctx_k) {
+    let crossover = match (sim.crossover_turn, sim.crossover_base_ctx_k) {
         (Some(t), Some(ctx_k)) => format!("t={t:.1} ({ctx_k:.0}k)"),
         _ => "none/40t".to_owned(),
     };
-    let usd = sim
-        .savings_usd_at_end
-        .map_or_else(String::new, |u| format!(" (+${u:.2})"));
+    let usd = sim.savings_usd_at_end.map_or_else(String::new, |u| {
+        if u >= 0.0 {
+            format!(" (-${u:.2})")
+        } else {
+            format!(" (+${:.2})", u.abs())
+        }
+    });
     let freq = match sim.mode {
         AutocompactMode::Observe => format!(
             "{} warns / {}x cap",
@@ -528,6 +791,18 @@ fn preview_header_lines(
         "on"
     };
 
+    let rate_label = match observed_sim_params {
+        Some((floor, growth)) => format!(
+            "L_post {}k g {:.1}k/t",
+            floor / 1_000,
+            growth as f64 / 1_000.0
+        ),
+        None => format!(
+            "${:.2}/M {}t w:{warn_label}",
+            profile.input_usd_per_mtok, profile.payback_turns
+        ),
+    };
+
     vec![
         Line::from(vec![
             Span::styled(model_name.to_owned(), theme.heading()),
@@ -541,9 +816,9 @@ fn preview_header_lines(
             ),
         ]),
         Line::from(vec![
-            Span::styled("virada ", theme.muted()),
-            Span::styled(virada, theme.ink()),
-            Span::styled("  saldo ", theme.muted()),
+            Span::styled("crossover ", theme.muted()),
+            Span::styled(crossover, theme.ink()),
+            Span::styled("  net ", theme.muted()),
             Span::styled(
                 format!("{:+.0}%{usd}", -sim.savings_pct_at_end),
                 if sim.savings_pct_at_end > 0.0 {
@@ -554,15 +829,9 @@ fn preview_header_lines(
             ),
         ]),
         Line::from(vec![
-            Span::styled("freq ", theme.muted()),
+            Span::styled("compacts ", theme.muted()),
             Span::styled(freq, theme.ink()),
-            Span::styled(
-                format!(
-                    "  ${:.2}/M  {}t  w:{warn_label}",
-                    profile.input_usd_per_mtok, profile.payback_turns
-                ),
-                theme.muted(),
-            ),
+            Span::styled(format!("  {rate_label}"), theme.muted()),
         ]),
     ]
 }

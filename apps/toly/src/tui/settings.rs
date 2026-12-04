@@ -7,8 +7,8 @@ mod view;
 use crossterm::event::{KeyCode, KeyModifiers};
 use std::collections::BTreeMap;
 use toly_core::{
-    AccountId, AutocompactMode, ModelProfileOverride, ModelTelemetryProfile, ProviderKind,
-    SelectionPolicy, default_model_profile,
+    AccountId, AutocompactMode, AutocompactPreset, ModelCalibrationReport, ModelProfileOverride,
+    ModelTelemetryProfile, ProviderKind, SelectionPolicy, default_model_profile,
 };
 use toly_store::{
     AnimationSetting, AppConfig, AutocompactSettings, MascotSetting, ObservedModelStats,
@@ -62,6 +62,8 @@ pub(crate) struct Preferences {
     pub(crate) update_check: bool,
     /// Real-world per-`<provider>/<model>` observations loaded from `telemetry.json`.
     pub(crate) observed_models: BTreeMap<String, ObservedModelStats>,
+    /// Empirical per-`<provider>/<model>` calibration reports for the active preset.
+    pub(crate) calibration_reports: Vec<ModelCalibrationReport>,
     /// Accounts shown for per-account autocompact overrides.
     pub(crate) autocompact_accounts: Vec<AccountId>,
     /// Accounts that still share as before the present default.
@@ -92,6 +94,7 @@ impl Preferences {
             statusline: config.effective_statusline(),
             update_check: config.update_check,
             observed_models: BTreeMap::new(),
+            calibration_reports: Vec::new(),
             autocompact_accounts,
             older_accounts: config
                 .accounts
@@ -108,6 +111,14 @@ impl Preferences {
         self.observed_models = observed_models;
         self
     }
+
+    pub(crate) fn with_calibration_reports(
+        mut self,
+        calibration_reports: Vec<ModelCalibrationReport>,
+    ) -> Self {
+        self.calibration_reports = calibration_reports;
+        self
+    }
 }
 
 /// One setting to save.
@@ -115,6 +126,7 @@ impl Preferences {
 pub(crate) enum PreferenceChange {
     DefaultPolicy(SelectionPolicy),
     Autocompact(AutocompactMode),
+    AutocompactPreset(AutocompactPreset),
     AutocompactHideDefer(bool),
     AutocompactProvider(ProviderKind, Option<AutocompactMode>),
     AutocompactAccount(AccountId, Option<AutocompactMode>),
@@ -164,6 +176,7 @@ impl PreferenceChange {
         match self {
             Self::DefaultPolicy(policy) => config.default_policy = policy,
             Self::Autocompact(mode) => config.autocompact.mode = mode,
+            Self::AutocompactPreset(preset) => config.autocompact.preset = preset,
             Self::AutocompactHideDefer(enabled) => config.autocompact.hide_defer_advice = enabled,
             Self::AutocompactProvider(provider, mode) => match mode {
                 Some(value) => {
@@ -319,7 +332,16 @@ impl Tab {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn lines(self, now: Option<&Preferences>) -> Vec<Setting> {
+        self.lines_for(now, false)
+    }
+
+    pub(super) fn lines_for(
+        self,
+        now: Option<&Preferences>,
+        autocompact_advanced: bool,
+    ) -> Vec<Setting> {
         match self {
             Self::Interface => vec![
                 Setting::Animations,
@@ -349,40 +371,49 @@ impl Tab {
             }))
             .chain(STATUSLINE_PROVIDERS.map(Setting::StatuslineProvider))
             .collect(),
-            Self::Autocompact => [
-                Setting::Autocompact,
-                Setting::AutocompactHideDefer,
-                Setting::TelemetryPanel,
-                Setting::AutocompactTtl,
-                Setting::AutocompactWarmMargin,
-                Setting::AutocompactColdMargin,
-                Setting::AutocompactHorizon,
-            ]
-            .into_iter()
-            .chain(REFRESHED.map(Setting::AutocompactProvider))
-            .chain(
-                (0..now.map_or(0, |prefs| prefs.autocompact_accounts.len()))
-                    .map(Setting::AutocompactAccount),
-            )
-            .chain([
-                Setting::ModelSelect,
-                Setting::ModelContextWindow,
-                Setting::ModelCliff,
-                Setting::ModelLongContextInputMult,
-                Setting::ModelLongContextOutputMult,
-                Setting::ModelTtl,
-                Setting::ModelMinCache,
-                Setting::ModelReadWeight,
-                Setting::ModelWriteWeight,
-                Setting::ModelOutputWeight,
-                Setting::ModelInputUsd,
-                Setting::ModelOutputUsd,
-                Setting::ModelWarmMargin,
-                Setting::ModelColdMargin,
-                Setting::ModelHorizon,
-                Setting::ModelReset,
-            ])
-            .collect(),
+            Self::Autocompact => {
+                let mut rows = vec![
+                    Setting::Autocompact,
+                    Setting::AutocompactPreset,
+                    Setting::AutocompactCalibrate,
+                    Setting::ModelSelect,
+                    Setting::AutocompactPreview,
+                    Setting::AutocompactAdvanced,
+                ];
+                if autocompact_advanced {
+                    rows.extend([
+                        Setting::AutocompactHideDefer,
+                        Setting::TelemetryPanel,
+                        Setting::AutocompactTtl,
+                        Setting::AutocompactWarmMargin,
+                        Setting::AutocompactColdMargin,
+                        Setting::AutocompactHorizon,
+                    ]);
+                    rows.extend(REFRESHED.map(Setting::AutocompactProvider));
+                    rows.extend(
+                        (0..now.map_or(0, |prefs| prefs.autocompact_accounts.len()))
+                            .map(Setting::AutocompactAccount),
+                    );
+                    rows.extend([
+                        Setting::ModelContextWindow,
+                        Setting::ModelCliff,
+                        Setting::ModelLongContextInputMult,
+                        Setting::ModelLongContextOutputMult,
+                        Setting::ModelTtl,
+                        Setting::ModelMinCache,
+                        Setting::ModelReadWeight,
+                        Setting::ModelWriteWeight,
+                        Setting::ModelOutputWeight,
+                        Setting::ModelInputUsd,
+                        Setting::ModelOutputUsd,
+                        Setting::ModelWarmMargin,
+                        Setting::ModelColdMargin,
+                        Setting::ModelHorizon,
+                        Setting::ModelReset,
+                    ]);
+                }
+                rows
+            }
             Self::Updates => vec![Setting::UpdateCheck],
             Self::Routing => vec![Setting::DefaultPolicy],
         }
@@ -394,6 +425,10 @@ impl Tab {
 pub(super) enum Setting {
     DefaultPolicy,
     Autocompact,
+    AutocompactPreset,
+    AutocompactCalibrate,
+    AutocompactPreview,
+    AutocompactAdvanced,
     AutocompactHideDefer,
     AutocompactProvider(ProviderKind),
     AutocompactAccount(usize),
@@ -485,6 +520,10 @@ impl Setting {
         match self {
             Self::DefaultPolicy => "default policy".to_owned(),
             Self::Autocompact => "mode".to_owned(),
+            Self::AutocompactPreset => "preset".to_owned(),
+            Self::AutocompactCalibrate => "[auto-calibrate]".to_owned(),
+            Self::AutocompactPreview => "[view preview]".to_owned(),
+            Self::AutocompactAdvanced => "advanced".to_owned(),
             Self::AutocompactHideDefer => "hide defer advice".to_owned(),
             Self::AutocompactProvider(provider)
             | Self::Interval(provider)
@@ -535,11 +574,24 @@ impl Setting {
     }
 
     /// What the line says about itself under the list.
+    #[allow(clippy::too_many_lines)]
     const fn hint(self) -> &'static str {
         match self {
             Self::DefaultPolicy => "How an account is chosen where no project says otherwise.",
             Self::Autocompact => {
                 "native = CLI default; observe = passive BRT; adaptive = calibrated window or statusline ! cmp."
+            }
+            Self::AutocompactPreset => {
+                "economic (1.00x EOQ), balanced (1.25x Pareto knee), or focus (1.55x fewer stops)."
+            }
+            Self::AutocompactCalibrate => {
+                "Scan sessions & quota samples to calibrate L* triggers for all models and save."
+            }
+            Self::AutocompactPreview => {
+                "Open a full-screen modal with switchable context, cumulative cost, and per-turn cost charts."
+            }
+            Self::AutocompactAdvanced => {
+                "Show or hide manual TTL, margin, provider, account, and model parameter overrides."
             }
             Self::AutocompactHideDefer => {
                 "Hide Defer explanations in toly telemetry; show only Compact advice."
@@ -645,6 +697,7 @@ impl Setting {
                 PreferenceChange::DefaultPolicy,
             ),
             Self::Autocompact
+            | Self::AutocompactPreset
             | Self::AutocompactHideDefer
             | Self::AutocompactProvider(_)
             | Self::AutocompactAccount(_)
@@ -653,7 +706,10 @@ impl Setting {
             | Self::AutocompactColdMargin
             | Self::AutocompactHorizon
             | Self::TelemetryPanel => autocompact_choices(self, now),
-            Self::ModelSelect
+            Self::AutocompactCalibrate
+            | Self::AutocompactPreview
+            | Self::AutocompactAdvanced
+            | Self::ModelSelect
             | Self::ModelContextWindow
             | Self::ModelCliff
             | Self::ModelLongContextInputMult
@@ -854,6 +910,11 @@ fn autocompact_choices(setting: Setting, now: &Preferences) -> Vec<Choice> {
             now.autocompact.mode,
             PreferenceChange::Autocompact,
         ),
+        Setting::AutocompactPreset => choice_list(
+            &AutocompactPreset::all(),
+            now.autocompact.preset,
+            PreferenceChange::AutocompactPreset,
+        ),
         Setting::AutocompactHideDefer => switch(
             now.autocompact.hide_defer_advice,
             PreferenceChange::AutocompactHideDefer,
@@ -954,6 +1015,9 @@ fn known_models(now: &Preferences) -> Vec<String> {
     };
     for key in now.observed_models.keys() {
         push_unique(&mut keys, key);
+    }
+    for report in &now.calibration_reports {
+        push_unique(&mut keys, &report.model_key);
     }
     for provider in REFRESHED {
         push_unique(&mut keys, &format!("{provider}/*"));
@@ -1202,6 +1266,33 @@ pub(super) enum SettingsEffect {
     Back,
     Quit,
     Save(PreferenceChange),
+    CalibrateAutocompact(AutocompactPreset),
+}
+
+/// Chart layout shown inside the full-size BRT forecast modal.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum PreviewChartMode {
+    #[default]
+    Both,
+    Context,
+    PerTurnCost,
+}
+
+impl PreviewChartMode {
+    pub(super) const ALL: [Self; 3] = [Self::Both, Self::Context, Self::PerTurnCost];
+
+    pub(super) const fn label(self) -> &'static str {
+        match self {
+            Self::Both => "1: Context & Cumulative",
+            Self::Context => "2: Context L(t)",
+            Self::PerTurnCost => "3: Per-turn cost",
+        }
+    }
+
+    fn step(self, forward: bool) -> Self {
+        let idx = Self::ALL.iter().position(|m| *m == self).unwrap_or(0);
+        Self::ALL[stepped(idx, Self::ALL.len(), forward)]
+    }
 }
 
 /// What the user has chosen on the settings screen.
@@ -1212,6 +1303,9 @@ pub(super) struct SettingsState {
     tab: Tab,
     line: usize,
     model_cursor: usize,
+    autocompact_advanced: bool,
+    preview_modal: bool,
+    preview_chart_mode: PreviewChartMode,
     chooser: Option<Chooser>,
     help: bool,
     notice: Option<String>,
@@ -1232,9 +1326,17 @@ impl SettingsState {
     }
 
     pub(super) fn show(&mut self, preferences: Preferences) {
-        let len = self.tab.lines(Some(&preferences)).len();
+        let len = self
+            .tab
+            .lines_for(Some(&preferences), self.autocompact_advanced)
+            .len();
         self.line = self.line.min(len.saturating_sub(1));
         self.preferences = Some(preferences);
+    }
+
+    pub(super) fn visible_settings(&self) -> Vec<Setting> {
+        self.tab
+            .lines_for(self.preferences.as_ref(), self.autocompact_advanced)
     }
 
     const fn is_model_setting(setting: Setting) -> bool {
@@ -1296,16 +1398,36 @@ impl SettingsState {
     }
 
     fn setting_value(&self, setting: Setting, now: &Preferences) -> String {
-        let choices = if Self::is_model_setting(setting) {
-            let key = self.selected_model_key(now);
-            model_choices(setting, now, &key)
-        } else {
-            setting.choices(now)
-        };
-        choices
-            .into_iter()
-            .find_map(|(label, _, in_force)| in_force.then_some(label))
-            .unwrap_or_default()
+        match setting {
+            Setting::AutocompactCalibrate => {
+                let count = now.calibration_reports.len();
+                if count > 0 {
+                    format!("{count} models")
+                } else {
+                    "run".to_owned()
+                }
+            }
+            Setting::AutocompactPreview => "open modal".to_owned(),
+            Setting::AutocompactAdvanced => {
+                if self.autocompact_advanced {
+                    "▾ hide".to_owned()
+                } else {
+                    "▸ show".to_owned()
+                }
+            }
+            _ => {
+                let choices = if Self::is_model_setting(setting) {
+                    let key = self.selected_model_key(now);
+                    model_choices(setting, now, &key)
+                } else {
+                    setting.choices(now)
+                };
+                choices
+                    .into_iter()
+                    .find_map(|(label, _, in_force)| in_force.then_some(label))
+                    .unwrap_or_default()
+            }
+        }
     }
 
     fn handle_chooser_key(&mut self, code: KeyCode) -> SettingsEffect {
@@ -1358,6 +1480,22 @@ impl SettingsState {
             self.help = !(closes || code == KeyCode::Char('?'));
             return SettingsEffect::None;
         }
+        if self.preview_modal {
+            match code {
+                KeyCode::Esc | KeyCode::Char('q') | KeyCode::Enter => self.preview_modal = false,
+                KeyCode::Right | KeyCode::Tab => {
+                    self.preview_chart_mode = self.preview_chart_mode.step(true);
+                }
+                KeyCode::Left | KeyCode::BackTab => {
+                    self.preview_chart_mode = self.preview_chart_mode.step(false);
+                }
+                KeyCode::Char('1') => self.preview_chart_mode = PreviewChartMode::Both,
+                KeyCode::Char('2') => self.preview_chart_mode = PreviewChartMode::Context,
+                KeyCode::Char('3') => self.preview_chart_mode = PreviewChartMode::PerTurnCost,
+                _ => {}
+            }
+            return SettingsEffect::None;
+        }
         if self.chooser.is_some() {
             return self.handle_chooser_key(code);
         }
@@ -1369,14 +1507,14 @@ impl SettingsState {
             KeyCode::Tab | KeyCode::Right => self.switch_tab(true),
             KeyCode::BackTab | KeyCode::Left => self.switch_tab(false),
             KeyCode::Down | KeyCode::Char('j') => {
-                let count = self.tab.lines(self.preferences.as_ref()).len();
+                let count = self.visible_settings().len();
                 self.line = stepped(self.line, count, true);
             }
             KeyCode::Up | KeyCode::Char('k') => {
-                let count = self.tab.lines(self.preferences.as_ref()).len();
+                let count = self.visible_settings().len();
                 self.line = stepped(self.line, count, false);
             }
-            KeyCode::Enter => self.open_chooser(),
+            KeyCode::Enter => return self.activate_selected(),
             _ => {}
         }
         SettingsEffect::None
@@ -1389,13 +1527,32 @@ impl SettingsState {
         self.notice = None;
     }
 
-    fn open_chooser(&mut self) {
+    fn activate_selected(&mut self) -> SettingsEffect {
         let Some(preferences) = &self.preferences else {
-            return;
+            return SettingsEffect::None;
         };
-        let Some(setting) = self.tab.lines(Some(preferences)).get(self.line).copied() else {
-            return;
+        let Some(setting) = self.visible_settings().get(self.line).copied() else {
+            return SettingsEffect::None;
         };
+        match setting {
+            Setting::AutocompactCalibrate => {
+                self.notice = None;
+                return SettingsEffect::CalibrateAutocompact(preferences.autocompact.preset);
+            }
+            Setting::AutocompactPreview => {
+                self.preview_modal = true;
+                self.notice = None;
+                return SettingsEffect::None;
+            }
+            Setting::AutocompactAdvanced => {
+                self.autocompact_advanced = !self.autocompact_advanced;
+                let count = self.visible_settings().len();
+                self.line = self.line.min(count.saturating_sub(1));
+                self.notice = None;
+                return SettingsEffect::None;
+            }
+            _ => {}
+        }
         let choices = if Self::is_model_setting(setting) {
             let key = self.selected_model_key(preferences);
             model_choices(setting, preferences, &key)
@@ -1412,5 +1569,6 @@ impl SettingsState {
             choices,
             cursor,
         });
+        SettingsEffect::None
     }
 }

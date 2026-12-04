@@ -2,6 +2,7 @@
 
 use crate::doctor::CheckItem;
 use crate::ops::account::NewAccount;
+use crate::ops::autocompact::CalibrationApplyOutcome;
 use crate::ops::import::{ImportCandidate, Imported};
 use crate::ops::release::ReleaseCheck;
 use crate::ops::sessions::{SessionFilter, SessionScanReport};
@@ -20,8 +21,8 @@ use crate::tui::settings::{PreferenceChange, Preferences};
 use anyhow::Result;
 use std::path::Path;
 use toly_core::{
-    AccountConfig, AccountId, AccountLabel, AccountTelemetrySummary, ChainName, Priority,
-    ProviderKind,
+    AccountConfig, AccountId, AccountLabel, AccountTelemetrySummary, AutocompactPreset, ChainName,
+    Priority, ProviderKind,
 };
 use toly_store::RuntimeState;
 
@@ -113,6 +114,16 @@ pub(crate) trait Host {
     ///
     /// Returns an error if the configuration cannot be saved.
     fn set_preference(&mut self, change: PreferenceChange) -> Result<UiOptions>;
+
+    /// Scans telemetry and calibrates autocompact thresholds for `preset`, persisting `config.toml`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the calibrated configuration cannot be saved.
+    fn calibrate_autocompact(
+        &mut self,
+        preset: AutocompactPreset,
+    ) -> Result<CalibrationApplyOutcome>;
 
     /// Checks binaries, profiles and credential permissions, changing nothing.
     ///

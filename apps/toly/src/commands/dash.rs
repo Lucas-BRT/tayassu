@@ -56,7 +56,12 @@ fn run_tui(app: &mut App, initial_sessions: Option<tui::InitialSessions>) -> Res
             .flatten()
             .map(|version| version.to_string()),
     };
-    let mut host = DashHost { app, project, cwd };
+    let mut host = DashHost {
+        app,
+        project,
+        cwd,
+        calibration_cache: None,
+    };
 
     tui::run_with_sessions(
         &mut host,
