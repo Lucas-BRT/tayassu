@@ -12,6 +12,7 @@ pub mod router;
 pub mod session;
 pub mod task;
 pub mod telemetry;
+pub mod telemetry_overhead;
 pub mod telemetry_provenance;
 pub mod usage;
 
@@ -47,6 +48,12 @@ pub use telemetry::{
     CostBasis, DEFAULT_BRT_PAYBACK_TURNS, DeferReason, ModelProfileOverride, ModelTelemetryProfile,
     SessionTelemetrySummary, SessionTurnPoint, TokenUsage, TurnRecord, TurnTiming,
     default_model_profile, evaluate_compaction, model_profile_key,
+};
+pub use telemetry_overhead::{
+    BYTES_PER_ESTIMATED_TOKEN, DEFAULT_MCP_SERVER_SCHEMA_TOKENS, DEFAULT_MCP_TOOL_SCHEMA_TOKENS,
+    DynamicContextAttribution, HEAVY_OVERHEAD_THRESHOLD_TOKENS, McpServerOverhead,
+    SkillCatalogOverhead, StaticContextOverhead, ToolCategory, ToolUsageAttribution,
+    estimate_tokens_from_bytes, extract_skill_name_from_path,
 };
 pub use telemetry_provenance::{
     CONTEXT_BAND_100K, CONTEXT_BAND_200K, CONTEXT_BAND_272K, CONTEXT_BAND_500K,

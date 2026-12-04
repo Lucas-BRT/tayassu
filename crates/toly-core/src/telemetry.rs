@@ -369,6 +369,12 @@ pub struct SessionTelemetrySummary {
     pub turn_history: Vec<SessionTurnPoint>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub native_compactions: Vec<NativeCompactionObservation>,
+    /// Numeric tool, MCP server, and skill token attribution observed in this session.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::telemetry_overhead::DynamicContextAttribution::is_empty"
+    )]
+    pub attribution: crate::telemetry_overhead::DynamicContextAttribution,
 }
 
 impl SessionTelemetrySummary {
@@ -1494,6 +1500,12 @@ pub struct AccountTelemetrySummary {
     pub reported_cost_usd: Option<f64>,
     pub last_activity: Option<DateTime<Utc>>,
     pub recent_sessions: Vec<SessionTelemetrySummary>,
+    /// Static prompt floor breakdown (rules, MCP schemas, skill catalog) measured from the profile.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::telemetry_overhead::StaticContextOverhead::is_empty"
+    )]
+    pub static_overhead: crate::telemetry_overhead::StaticContextOverhead,
 }
 
 impl AccountTelemetrySummary {
@@ -1519,6 +1531,15 @@ impl AccountTelemetrySummary {
             reported_cost_usd: None,
             last_activity: None,
             recent_sessions: Vec::new(),
+            static_overhead: crate::telemetry_overhead::StaticContextOverhead {
+                rules_tokens_by_file: std::collections::BTreeMap::new(),
+                mcp_servers: std::collections::BTreeMap::new(),
+                skills: crate::telemetry_overhead::SkillCatalogOverhead {
+                    installed_count: 0,
+                    catalog_tokens_est: 0,
+                    total_body_tokens_est: 0,
+                },
+            },
         }
     }
 }

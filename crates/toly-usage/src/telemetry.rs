@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 use toly_core::{
     AccountConfig, AccountTelemetrySummary, CURRENT_PARSER_REVISION, ContextOccupancy,
-    ProviderKind, SessionTelemetrySummary, TokenUsage, default_model_profile,
+    DynamicContextAttribution, ProviderKind, SessionTelemetrySummary, TokenUsage, ToolCategory,
+    default_model_profile, estimate_tokens_from_bytes, extract_skill_name_from_path,
 };
 use toly_providers::ProfileEnvironment;
 
@@ -36,6 +37,7 @@ pub fn collect_account_telemetry(
     }
 
     let state_root = profile.state_root();
+    summary.static_overhead = crate::overhead::scan_static_overhead(account.provider, &state_root);
     let mut sessions = if account.provider == ProviderKind::Opencode {
         collect_sessions_from_db(&state_root, max_sessions)
     } else {
@@ -193,6 +195,8 @@ struct ClaudeTranscriptAccumulator {
     entries: Vec<ClaudeTurnEntry>,
     index_by_id: HashMap<String, usize>,
     last_model: Option<String>,
+    attribution: DynamicContextAttribution,
+    seen_tool_uses: HashMap<String, (ToolCategory, Option<String>, Option<String>)>,
 }
 
 impl ClaudeTranscriptAccumulator {
@@ -212,6 +216,9 @@ impl ClaudeTranscriptAccumulator {
         let Some(msg) = obj.get("message").and_then(Value::as_object) else {
             return;
         };
+        if let Some(content) = msg.get("content").and_then(Value::as_array) {
+            self.record_claude_content_blocks(content);
+        }
         let Some(usage) = msg.get("usage").and_then(Value::as_object) else {
             return;
         };
@@ -287,6 +294,46 @@ impl ClaudeTranscriptAccumulator {
         });
     }
 
+    fn record_claude_content_blocks(&mut self, content: &[Value]) {
+        for block in content {
+            let Some(block_type) = block.get("type").and_then(Value::as_str) else {
+                continue;
+            };
+            if block_type == "tool_use" {
+                let Some(name) = block.get("name").and_then(Value::as_str) else {
+                    continue;
+                };
+                let (cat, server) = ToolCategory::classify(name);
+                let input_val = block.get("input");
+                let input_est = input_val.map_or(0, json_value_tokens_est);
+                let skill_name = claude_skill_from_tool(name, input_val);
+                let tool_id = block.get("id").and_then(Value::as_str);
+                if let Some(id) = tool_id
+                    && self.seen_tool_uses.contains_key(id)
+                {
+                    continue;
+                }
+                self.attribution
+                    .record_call(cat, server.as_deref(), input_est);
+                if let Some(id) = tool_id {
+                    self.seen_tool_uses
+                        .insert(id.to_owned(), (cat, server, skill_name));
+                }
+            } else if block_type == "tool_result" {
+                let result_est = block.get("content").map_or(0, json_value_tokens_est);
+                if let Some(id) = block.get("tool_use_id").and_then(Value::as_str)
+                    && let Some((cat, server, skill)) = self.seen_tool_uses.get(id).cloned()
+                {
+                    self.attribution
+                        .record_result(cat, server.as_deref(), result_est);
+                    if let Some(skill_name) = skill {
+                        self.attribution.record_skill_load(&skill_name, result_est);
+                    }
+                }
+            }
+        }
+    }
+
     fn finish(self, session_id: &str) -> Option<SessionTelemetrySummary> {
         let mut summary = SessionTelemetrySummary {
             session_id: session_id.to_owned(),
@@ -312,10 +359,34 @@ impl ClaudeTranscriptAccumulator {
             }
         }
         summary.harness_version = self.cli_version;
+        summary.attribution = self.attribution;
         summary.sanitize_compactions();
         summary.reported_cost_usd = self.has_cost.then_some(self.cost_sum);
         (summary.turns > 0).then_some(summary)
     }
+}
+
+fn json_value_tokens_est(val: &Value) -> u64 {
+    let bytes = match val {
+        Value::String(text) => text.len() as u64,
+        _ => serde_json::to_string(val).map_or(0, |s| s.len() as u64),
+    };
+    estimate_tokens_from_bytes(bytes)
+}
+
+fn claude_skill_from_tool(name: &str, input: Option<&Value>) -> Option<String> {
+    let obj = input?.as_object()?;
+    if name.eq_ignore_ascii_case("skill") {
+        return obj
+            .get("skill")
+            .or_else(|| obj.get("name"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+    }
+    obj.get("file_path")
+        .or_else(|| obj.get("path"))
+        .and_then(Value::as_str)
+        .and_then(extract_skill_name_from_path)
 }
 
 fn parse_claude_usage(usage: &serde_json::Map<String, Value>) -> TokenUsage {
@@ -397,6 +468,8 @@ pub fn parse_codex_rollout_bytes(
     let mut last_total_seen: Option<u64> = None;
     let mut cli_version = None;
     let mut native = NativeCompactions::default();
+    let mut codex_calls: HashMap<String, (ToolCategory, Option<String>, Option<String>)> =
+        HashMap::new();
 
     for line in text.lines() {
         let Ok(obj) = serde_json::from_str::<Value>(line) else {
@@ -408,6 +481,9 @@ pub fn parse_codex_rollout_bytes(
         }
         if kind == Some("compacted") {
             native.pending = true;
+        }
+        if let Some(payload) = obj.get("payload").and_then(Value::as_object) {
+            record_codex_tool_event(payload, &mut codex_calls, &mut summary.attribution);
         }
         if let Some(model) = obj
             .get("payload")
@@ -441,38 +517,7 @@ pub fn parse_codex_rollout_bytes(
         let Some(last) = info.get("last_token_usage").and_then(Value::as_object) else {
             continue;
         };
-        let input_total = last
-            .get("input_tokens")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        let cached_read = last
-            .get("cached_input_tokens")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        let cache_write_unknown = last
-            .get("cache_write_input_tokens")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        let uncached_input =
-            input_total.saturating_sub(cached_read.saturating_add(cache_write_unknown));
-        let output = last
-            .get("output_tokens")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        let reasoning_output = last
-            .get("reasoning_output_tokens")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-
-        let turn_usage = TokenUsage {
-            uncached_input,
-            cache_read: cached_read,
-            cache_write_5m: 0,
-            cache_write_1h: 0,
-            cache_write_unknown,
-            output,
-            reasoning_output,
-        };
+        let (input_total, turn_usage) = parse_codex_token_usage(last);
         let window = info.get("model_context_window").and_then(Value::as_u64);
         let ts = obj.get("timestamp").and_then(parse_timestamp);
         let context = ContextOccupancy {
@@ -492,6 +537,43 @@ pub fn parse_codex_rollout_bytes(
     summary.harness_version = cli_version;
     summary.sanitize_compactions();
     (summary.turns > 0).then_some(summary)
+}
+
+fn parse_codex_token_usage(last: &serde_json::Map<String, Value>) -> (u64, TokenUsage) {
+    let input_total = last
+        .get("input_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let cached_read = last
+        .get("cached_input_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let cache_write_unknown = last
+        .get("cache_write_input_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let uncached_input =
+        input_total.saturating_sub(cached_read.saturating_add(cache_write_unknown));
+    let output = last
+        .get("output_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let reasoning_output = last
+        .get("reasoning_output_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    (
+        input_total,
+        TokenUsage {
+            uncached_input,
+            cache_read: cached_read,
+            cache_write_5m: 0,
+            cache_write_1h: 0,
+            cache_write_unknown,
+            output,
+            reasoning_output,
+        },
+    )
 }
 
 /// Parses `agy` `transcript.jsonl` bytes into a session telemetry summary.
@@ -518,6 +600,9 @@ pub fn parse_agy_transcript_bytes(
             .and_then(Value::as_str)
         {
             cli_version = Some(version.to_owned());
+        }
+        if let Some(calls) = obj.get("tool_calls").and_then(Value::as_array) {
+            record_agy_tool_calls(calls, &mut summary.attribution);
         }
         let input = obj.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
         let cache_read = obj
@@ -652,6 +737,75 @@ pub fn parse_copilot_events_bytes(
         .ok()
         .filter(|_| ttft_count > 0);
     Some(summary)
+}
+
+fn record_codex_tool_event(
+    payload: &serde_json::Map<String, Value>,
+    calls: &mut HashMap<String, (ToolCategory, Option<String>, Option<String>)>,
+    attribution: &mut DynamicContextAttribution,
+) {
+    let ptype = payload.get("type").and_then(Value::as_str);
+    if matches!(ptype, Some("function_call" | "custom_tool_call")) {
+        let Some(name) = payload.get("name").and_then(Value::as_str) else {
+            return;
+        };
+        let (cat, server) = ToolCategory::classify(name);
+        let args = payload.get("arguments").or_else(|| payload.get("input"));
+        let input_est = args.map_or(0, json_value_tokens_est);
+        let skill = args
+            .and_then(Value::as_str)
+            .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+            .as_ref()
+            .and_then(|v| claude_skill_from_tool(name, Some(v)));
+        attribution.record_call(cat, server.as_deref(), input_est);
+        if let Some(call_id) = payload.get("call_id").and_then(Value::as_str) {
+            calls.insert(call_id.to_owned(), (cat, server, skill));
+        }
+    } else if matches!(
+        ptype,
+        Some("function_call_output" | "custom_tool_call_output")
+    ) {
+        let result_est = payload.get("output").map_or(0, json_value_tokens_est);
+        if let Some(call_id) = payload.get("call_id").and_then(Value::as_str)
+            && let Some((cat, server, skill)) = calls.get(call_id).cloned()
+        {
+            attribution.record_result(cat, server.as_deref(), result_est);
+            if let Some(skill_name) = skill {
+                attribution.record_skill_load(&skill_name, result_est);
+            }
+        }
+    }
+}
+
+fn record_agy_tool_calls(calls: &[Value], attribution: &mut DynamicContextAttribution) {
+    for call in calls {
+        let Some(name) = call.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        let (cat, mut server) = ToolCategory::classify(name);
+        let args = call.get("args").and_then(Value::as_object);
+        if server.is_none()
+            && let Some(raw_server) = args
+                .and_then(|a| a.get("ServerName").or_else(|| a.get("server_name")))
+                .and_then(Value::as_str)
+        {
+            let cleaned = raw_server.trim_matches('"').trim();
+            if !cleaned.is_empty() {
+                server = Some(cleaned.to_owned());
+            }
+        }
+        let input_est = call.get("args").map_or(0, json_value_tokens_est);
+        attribution.record_call(cat, server.as_deref(), input_est);
+        if let Some(path) = args
+            .and_then(|a| a.get("Path").or_else(|| a.get("path")))
+            .and_then(Value::as_str)
+        {
+            let cleaned = path.trim_matches('"');
+            if let Some(skill) = extract_skill_name_from_path(cleaned) {
+                attribution.record_skill_load(&skill, input_est.max(1));
+            }
+        }
+    }
 }
 
 fn parse_copilot_turn_usage(data: &serde_json::Map<String, Value>) -> Option<TokenUsage> {
@@ -1013,5 +1167,24 @@ mod tests {
         let parsed_rebound =
             parse_agy_transcript_bytes("agy-reb", agy_rebound.as_bytes()).expect("rebound");
         assert_eq!(parsed_rebound.compaction_count(), 0);
+    }
+
+    #[test]
+    fn extracts_dynamic_mcp_tool_and_skill_attribution_across_claude_codex_and_agy() {
+        let claude = concat!(
+            r#"{"message":{"id":"m1","model":"claude-sonnet-5-5","content":[{"type":"tool_use","id":"tu1","name":"mcp__ai-memory__memory_query","input":{"query":"autocompact"}},{"type":"tool_use","id":"tu2","name":"Read","input":{"file_path":"/home/u/.claude/skills/chisle/SKILL.md"}}],"usage":{"input_tokens":100,"cache_read_input_tokens":4000,"output_tokens":50}}}"#,
+            "\n",
+            r#"{"message":{"content":[{"type":"tool_result","tool_use_id":"tu1","content":"result payload 1234567890"},{"type":"tool_result","tool_use_id":"tu2","content":"skill body content 12345678901234567890"}]}}"#,
+            "\n"
+        );
+        let parsed_cl = parse_claude_transcript_bytes("cl-attr", claude.as_bytes()).expect("cl");
+        assert_eq!(parsed_cl.attribution.by_mcp_server["ai-memory"].calls, 1);
+        assert!(parsed_cl.attribution.by_mcp_server["ai-memory"].result_tokens_est > 0);
+        assert!(parsed_cl.attribution.by_skill["chisle"] > 0);
+
+        let agy = r#"{"type":"PLANNER_RESPONSE","model":"gemini-4-hydrogen-medium","input_tokens":1000,"cache_read_tokens":5000,"output_tokens":100,"tool_calls":[{"name":"call_mcp_tool","args":{"ServerName":"gortex","ToolName":"search"}},{"name":"read_file","args":{"Path":"\"/home/u/.gemini/skills/rupicola/SKILL.md\""}}]}"#;
+        let parsed_agy = parse_agy_transcript_bytes("agy-attr", agy.as_bytes()).expect("agy");
+        assert_eq!(parsed_agy.attribution.by_mcp_server["gortex"].calls, 1);
+        assert!(parsed_agy.attribution.by_skill["rupicola"] > 0);
     }
 }
