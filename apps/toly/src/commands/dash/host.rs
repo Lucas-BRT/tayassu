@@ -106,7 +106,8 @@ impl tui::Host for DashHost<'_> {
     }
 
     fn release_check_job(&self) -> tui::ReleaseCheckJob {
-        Box::new(|| release::check_latest(&GitHubReleases::new()))
+        let channel = self.app.config.update_channel;
+        Box::new(move || release::check_latest_for(&GitHubReleases::new(), channel))
     }
 
     fn update(&mut self, tag: &str) -> tui::UpdateOutcome {

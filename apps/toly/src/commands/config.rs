@@ -24,6 +24,8 @@ enum Setting {
     Autocompact,
     /// Background release check and terminal update notice (`on`/`off`).
     UpdateCheck,
+    /// Release channel tracked by `toly update` (`stable`/`preview`).
+    UpdateChannel,
     /// Show account and quota in launched sessions (`on`/`off`).
     StatuslineEnabled,
     /// Status line quota direction (`remaining`/`used`).
@@ -79,10 +81,11 @@ enum Setting {
 }
 
 impl Setting {
-    const ALL: [Self; 29] = [
+    const ALL: [Self; 30] = [
         Self::DefaultPolicy,
         Self::Autocompact,
         Self::UpdateCheck,
+        Self::UpdateChannel,
         Self::StatuslineEnabled,
         Self::StatuslineDirection,
         Self::StatuslineStyle,
@@ -159,6 +162,7 @@ impl ConfigSetting for Setting {
             Self::DefaultPolicy => "default-policy",
             Self::Autocompact => "autocompact",
             Self::UpdateCheck => "update-check",
+            Self::UpdateChannel => "update-channel",
             Self::StatuslineEnabled => "statusline-enabled",
             Self::StatuslineDirection => "statusline-direction",
             Self::StatuslineStyle => "statusline-style",
@@ -208,6 +212,7 @@ impl ConfigSetting for Setting {
             Self::DefaultPolicy => config.default_policy.to_string(),
             Self::Autocompact => config.autocompact.mode.to_string(),
             Self::UpdateCheck => on_or_off(config.update_check).to_owned(),
+            Self::UpdateChannel => config.update_channel.to_string(),
             Self::StatuslineEnabled => on_or_off(sl.enabled).to_owned(),
             Self::StatuslineDirection => sl.direction.to_string(),
             Self::StatuslineStyle => sl.style.to_string(),
@@ -240,6 +245,9 @@ impl ConfigSetting for Setting {
                 config.autocompact.mode = raw.parse().map_err(|err: String| anyhow!(err))?;
             }
             Self::UpdateCheck => config.update_check = parse_switch(raw)?,
+            Self::UpdateChannel => {
+                config.update_channel = raw.parse().map_err(|err: String| anyhow!(err))?;
+            }
             Self::StatuslineEnabled => config.set_statusline_enabled(parse_switch(raw)?),
             Self::StatuslineDirection => {
                 config.statusline.direction = raw.parse().map_err(|err: String| anyhow!(err))?;

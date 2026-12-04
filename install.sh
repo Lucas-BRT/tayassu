@@ -38,6 +38,10 @@ resolve_tag() {
     printf '%s' "$requested"
     return
   fi
+  if [ "${TOLY_CHANNEL:-stable}" = "preview" ] || [ "${TOLY_CHANNEL:-stable}" = "dev" ]; then
+    printf 'preview'
+    return
+  fi
   local latest
   latest="$(latest_tag)"
   if [ -n "$latest" ]; then
@@ -99,7 +103,7 @@ desired_tag="$(resolve_tag)"
 # Check if already installed on the desired tag.
 installed_version="$(get_installed_version)"
 
-if [ -n "$installed_version" ] && [ "$installed_version" = "${desired_tag#v}" ]; then
+if [ "$desired_tag" != "preview" ] && [ -n "$installed_version" ] && [ "$installed_version" = "${desired_tag#v}" ]; then
   # Already installed the desired version.
   log "toly ${desired_tag} is already installed."
   exit 0

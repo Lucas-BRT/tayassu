@@ -14,12 +14,20 @@ install:
     #!/usr/bin/env bash
     set -euo pipefail
     cargo install --locked --force --path apps/toly
+    # If an existing install.sh / `toly update` binary lives in ~/.local/bin/toly and the caller
+    # did not target an isolated CARGO_INSTALL_ROOT, keep ~/.local/bin/toly in sync so branch
+    # builds tested via `just install` take effect without breaking `toly update`.
+    local_bin="$HOME/.local/bin/toly"
+    if [ -z "${CARGO_INSTALL_ROOT:-}" ] && [ -x "$local_bin" ] && [ ! -L "$local_bin" ] && [ "$local_bin" != "{{ toly }}" ]; then
+      install -Dm755 "{{ toly }}" "$local_bin"
+      echo "Synced branch build to $local_bin (kept compatible with 'toly update')."
+    fi
     case ":$PATH:" in
       *":{{ install_root }}/bin:"*) ;;
       *) echo "Add {{ install_root }}/bin to PATH to run toly directly." ;;
     esac
     resolved="$(command -v toly || true)"
-    if [ -n "$resolved" ] && [ "$resolved" != "{{ toly }}" ]; then
+    if [ -n "$resolved" ] && [ "$resolved" != "{{ toly }}" ] && [ "$resolved" != "$local_bin" ]; then
       echo "Warning: 'toly' in PATH resolves to $resolved instead of {{ toly }}." >&2
     fi
     # Until data of tayassu, the former name, is moved, toly only runs `migrate`.

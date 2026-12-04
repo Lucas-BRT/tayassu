@@ -1,7 +1,9 @@
 //! Asynchronous background release check and once-per-day terminal notice.
 
 use crate::commands::Command;
-use crate::release::registry::{ReleaseSource, current_version};
+use crate::release::registry::{
+    ReleaseSource, commits_match, current_build_commit, current_channel, current_version,
+};
 use anyhow::{Context, Result};
 use chrono::{DateTime, TimeDelta, Utc};
 use semver::Version;
@@ -10,7 +12,7 @@ use std::env;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command as ProcessCommand, Stdio};
-use toly_store::{AppConfig, Persistable, StorageFormat};
+use toly_store::{AppConfig, Persistable, StorageFormat, UpdateChannel};
 
 /// Cache filename inside `$XDG_STATE_HOME/toly/`.
 const CACHE_FILE_NAME: &str = "update-check.json";
@@ -34,9 +36,13 @@ struct UpdateCheckCache {
     #[serde(default)]
     spawned_at: Option<DateTime<Utc>>,
     #[serde(default)]
+    channel: UpdateChannel,
+    #[serde(default)]
     latest_tag: String,
     #[serde(default)]
     latest_version: String,
+    #[serde(default)]
+    latest_commit: Option<String>,
     #[serde(default)]
     last_notified_at: Option<DateTime<Utc>>,
     #[serde(default)]
@@ -134,14 +140,31 @@ impl UpdateNotifier {
             return;
         };
         let _ = UpdateCheckCache::update_file_locked(&cache_path, |cache| {
-            let Ok(latest) = Version::parse(&cache.latest_version) else {
-                return;
+            let notice_key = match cache.channel {
+                UpdateChannel::Preview => {
+                    let Some(remote_commit) = cache.latest_commit.as_deref() else {
+                        return;
+                    };
+                    let same = current_channel() == UpdateChannel::Preview
+                        && current_build_commit()
+                            .is_some_and(|cur| commits_match(cur, remote_commit));
+                    if same {
+                        return;
+                    }
+                    cache.latest_tag.clone()
+                }
+                UpdateChannel::Stable => {
+                    let Ok(latest) = Version::parse(&cache.latest_version) else {
+                        return;
+                    };
+                    if current_channel() == UpdateChannel::Stable && latest <= current {
+                        return;
+                    }
+                    cache.latest_version.clone()
+                }
             };
-            if latest <= current {
-                return;
-            }
             let recently_notified = cache.last_notified_version.as_deref()
-                == Some(cache.latest_version.as_str())
+                == Some(notice_key.as_str())
                 && cache.last_notified_at.is_some_and(|at| {
                     now.signed_duration_since(at) < TimeDelta::hours(CHECK_INTERVAL_HOURS)
                 });
@@ -150,18 +173,54 @@ impl UpdateNotifier {
             }
             let _ = writeln!(
                 stderr,
-                "toly {latest} available (you have {current}). Run: toly update"
+                "toly {notice_key} available (you have {}). Run: toly update",
+                env!("TOLY_DISPLAY_VERSION")
             );
             cache.last_notified_at = Some(now);
-            cache.last_notified_version = Some(cache.latest_version.clone());
+            cache.last_notified_version = Some(notice_key);
         });
     }
 
     /// The newer stable version found by the last background check, if any.
     pub fn cached_newer_version(state_file: &Path) -> Option<Version> {
         let cache = UpdateCheckCache::load_file(&cache_path_from_state(state_file)?).ok()?;
+        if cache.channel != UpdateChannel::Stable {
+            return None;
+        }
         let latest = Version::parse(&cache.latest_version).ok()?;
         (latest > current_version().ok()?).then_some(latest)
+    }
+
+    /// Queries `source` for the latest release on `channel` and updates the cache file under lock.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the source fails or the cache cannot be written.
+    pub fn refresh_cache_for(
+        source: &dyn ReleaseSource,
+        state_file: &Path,
+        channel: UpdateChannel,
+        now: DateTime<Utc>,
+    ) -> Result<()> {
+        let cache_path = cache_path_from_state(state_file)
+            .context("cannot resolve state directory for update cache")?;
+        let release = match channel {
+            UpdateChannel::Preview => source.latest_preview()?,
+            UpdateChannel::Stable => source.latest(false)?,
+        };
+        UpdateCheckCache::update_file_locked(&cache_path, |cache| {
+            cache.checked_at = Some(now);
+            cache.spawned_at = None;
+            cache.channel = channel;
+            cache.latest_tag = release.display_label();
+            cache.latest_version = release
+                .tag
+                .version()
+                .map_or_else(|| release.display_label(), ToString::to_string);
+            cache.latest_commit = release.commit_sha();
+        })
+        .with_context(|| format!("failed to save {}", cache_path.display()))?;
+        Ok(())
     }
 
     /// Queries `source` for the latest stable release and updates the cache file under lock.
@@ -169,22 +228,13 @@ impl UpdateNotifier {
     /// # Errors
     ///
     /// Returns an error if the source fails or the cache cannot be written.
+    #[cfg(test)]
     pub fn refresh_cache(
         source: &dyn ReleaseSource,
         state_file: &Path,
         now: DateTime<Utc>,
     ) -> Result<()> {
-        let cache_path = cache_path_from_state(state_file)
-            .context("cannot resolve state directory for update cache")?;
-        let release = source.latest(false)?;
-        UpdateCheckCache::update_file_locked(&cache_path, |cache| {
-            cache.checked_at = Some(now);
-            cache.spawned_at = None;
-            cache.latest_tag = release.tag.to_string();
-            cache.latest_version = release.tag.version().to_string();
-        })
-        .with_context(|| format!("failed to save {}", cache_path.display()))?;
-        Ok(())
+        Self::refresh_cache_for(source, state_file, UpdateChannel::Stable, now)
     }
 }
 
@@ -218,6 +268,8 @@ mod tests {
         let newer = Release {
             tag: "v99.0.0".parse().expect("tag"),
             prerelease: false,
+            target_commitish: None,
+            body: None,
             assets: Vec::new(),
         };
 

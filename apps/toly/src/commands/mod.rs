@@ -146,9 +146,10 @@ impl Execute for Command {
             Self::Statusline(c) => c.run(out).map(drop),
             Self::StatuslineCodex(c) => c.run(),
             Self::StatuslineJson(c) => c.run(out),
-            Self::CheckUpdate => crate::release::notifier::UpdateNotifier::refresh_cache(
+            Self::CheckUpdate => crate::release::notifier::UpdateNotifier::refresh_cache_for(
                 &crate::release::registry::GitHubReleases::new(),
                 &app.paths.state_file,
+                app.config.update_channel,
                 chrono::Utc::now(),
             ),
             Self::HasAccount { provider } => {

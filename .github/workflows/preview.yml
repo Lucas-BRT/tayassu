@@ -1,0 +1,116 @@
+name: Preview Release
+
+on:
+  push:
+    branches: [develop]
+  workflow_dispatch:
+
+concurrency:
+  group: preview-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  packages:
+    name: Package Preview (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      CARGO_NET_RETRY: "10"
+      TOLY_RELEASE_CHANNEL: preview
+      TOLY_BUILD_COMMIT: ${{ github.sha }}
+      TARGET: ${{ matrix.target }}
+    steps:
+      # v4.2.2
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Activate pinned Rust toolchain
+        run: cargo --version
+      # v2.7.8
+      - uses: Swatinem/rust-cache@9d47c6ad4b02e050fd481d890b2ea34778fd09d6
+        with:
+          shared-key: toly
+      - name: Build, package, and smoke-test preview binary
+        run: |
+          cargo build --locked --release --package toly --target "$TARGET"
+          target_dir="$(cargo metadata --locked --no-deps --format-version 1 | jq -r .target_directory)"
+          bash tools/package-release.sh "$target_dir/$TARGET/release/toly" "$TARGET" dist
+          short_sha="${GITHUB_SHA:0:7}"
+          version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
+          (
+            cd dist
+            sha256sum --check "toly-$TARGET.tar.gz.sha256"
+            tar -xzf "toly-$TARGET.tar.gz"
+            [[ "$(./toly --version)" == "toly ${version}-preview.${short_sha}" ]]
+            ./toly --help > /dev/null
+          )
+      # v4.6.2
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: toly-preview-${{ matrix.target }}
+          path: dist/*.tar.gz*
+          if-no-files-found: error
+
+  publish:
+    name: Publish rolling preview pre-release
+    needs: [packages]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      # v4.2.2
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 1
+      # v4.3.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Update rolling preview tag and pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
+          short_sha="${GITHUB_SHA:0:7}"
+          subject="$(git log -1 --pretty=%s)"
+          notes="$(printf 'Rolling preview build from `develop`.\n\ncommit: %s\nversion: %s-preview.%s\nlatest: %s\n\nInstall or update with:\n```bash\ntoly config set update-channel preview\ntoly update\n```\n' "$GITHUB_SHA" "$version" "$short_sha" "$subject")"
+
+          cd dist
+          for target in x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
+            sha256sum --check "toly-$target.tar.gz.sha256"
+          done
+
+          git tag -f preview "$GITHUB_SHA"
+          git push origin refs/tags/preview --force
+
+          if gh release view preview --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload preview ./*.tar.gz ./*.tar.gz.sha256 \
+              --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit preview \
+              --repo "$GITHUB_REPOSITORY" \
+              --prerelease \
+              --title "Toly Preview (${version}-preview.${short_sha})" \
+              --notes "$notes"
+          else
+            gh release create preview ./*.tar.gz ./*.tar.gz.sha256 \
+              --repo "$GITHUB_REPOSITORY" \
+              --prerelease \
+              --target "$GITHUB_SHA" \
+              --title "Toly Preview (${version}-preview.${short_sha})" \
+              --notes "$notes"
+          fi

@@ -18,7 +18,7 @@ pub use config::{
     RefreshSettings, ResolvedAutocompact, ResolvedMetric, ResolvedTelemetryMetrics, SetupProgress,
     StatuslineColor, StatuslineDirection, StatuslineProviders, StatuslineSettings, StatuslineStyle,
     StatuslineTelemetryDetail, StatuslineTelemetryMetrics, StatuslineTelemetryStyle,
-    TelemetryMetric, ThemeSetting, resolve_autocompact_mode,
+    TelemetryMetric, ThemeSetting, UpdateChannel, resolve_autocompact_mode,
 };
 pub use error::StoreError;
 pub use ledger::{LedgerEntry, TELEMETRY_LEDGER_DIR_NAME, TelemetryLedger};
