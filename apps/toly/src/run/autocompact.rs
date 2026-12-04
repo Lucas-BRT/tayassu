@@ -325,15 +325,20 @@ fn record_autocompact_event(
         provenance,
         event: event.clone(),
     };
+    let ledger = TelemetryLedger::for_telemetry_file(path);
     if let Err(err) = TelemetryStore::update_locked(path, |store| {
         store.record_session_snapshot(&account.id, account.provider, session, now);
         store.record_compaction_event(event);
+        if let Err(ledger_err) = store.record_and_flush_ledger(&ledger, vec![ledger_entry]) {
+            tracing::warn!(
+                err = %ledger_err,
+                dir = %ledger.dir().display(),
+                pending = store.pending_ledger_entries.len(),
+                "failed to append compaction event to ledger; queued for retry"
+            );
+        }
     }) {
         debug!(%err, path = %path.display(), "failed to persist autocompact event");
-    }
-    let ledger = TelemetryLedger::for_telemetry_file(path);
-    if let Err(err) = ledger.append_entries(&[ledger_entry]) {
-        debug!(%err, dir = %ledger.dir().display(), "failed to append compaction event to ledger");
     }
 }
 
