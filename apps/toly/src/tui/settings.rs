@@ -4,11 +4,16 @@
 mod tests;
 mod view;
 
+use crate::ops::autocompact::{
+    CalibrationApplyOutcome, CalibrationBatchReport, apply_calibration_to_config,
+};
 use crossterm::event::{KeyCode, KeyModifiers};
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use toly_core::{
-    AccountId, AutocompactMode, AutocompactPreset, ModelCalibrationReport, ModelProfileOverride,
-    ModelTelemetryProfile, ProviderKind, SelectionPolicy, default_model_profile,
+    AccountId, AutocompactMode, AutocompactPreset, CalibrationConfidence, ModelCalibrationReport,
+    ModelProfileOverride, ModelTelemetryProfile, ProviderKind, SelectionPolicy,
+    default_model_profile,
 };
 use toly_store::{
     AnimationSetting, AppConfig, AutocompactSettings, CalibrationInterval, CalibrationType,
@@ -119,6 +124,104 @@ impl Preferences {
         self.calibration_reports = calibration_reports;
         self
     }
+
+    /// Simulates applying calibration to a copy of the current autocompact config, without saving.
+    pub(super) fn preview_calibration(&self) -> CalibrationConsequences {
+        let batch = CalibrationBatchReport {
+            preset: self.autocompact.preset,
+            scanned_accounts: self.autocompact_accounts.len(),
+            scanned_sessions: self
+                .calibration_reports
+                .iter()
+                .map(|r| r.metrics.clean_sessions)
+                .sum(),
+            quota_samples_loaded: self
+                .calibration_reports
+                .iter()
+                .map(|r| r.metrics.quota_burn_samples)
+                .sum(),
+            models: self.calibration_reports.clone(),
+        };
+        let mut simulated = AppConfig {
+            autocompact: self.autocompact.clone(),
+            ..AppConfig::default()
+        };
+        let outcome = apply_calibration_to_config(&mut simulated, &batch);
+        let rows = self
+            .calibration_reports
+            .iter()
+            .map(|report| {
+                let before = self.autocompact.models.get(&report.model_key);
+                let after = simulated.autocompact.models.get(&report.model_key);
+                let preserved_manual = before.is_some_and(|m| !m.auto_calibrated);
+                let summary = if preserved_manual {
+                    "manual override preserved (unchanged)".to_owned()
+                } else if let Some(after_ovr) = after
+                    && (after_ovr.warm_trigger_tokens.is_some()
+                        || after_ovr.cold_trigger_tokens.is_some())
+                {
+                    let before_mode = before
+                        .and_then(|m| m.mode)
+                        .map_or_else(|| "inherit".to_owned(), |m| m.to_string());
+                    let after_mode = after_ovr
+                        .mode
+                        .map_or_else(|| "inherit".to_owned(), |m| m.to_string());
+                    let warm = after_ovr
+                        .warm_trigger_tokens
+                        .map_or_else(|| "-".to_owned(), |t| format!("{}k", t / 1_000));
+                    let cold = after_ovr
+                        .cold_trigger_tokens
+                        .map_or_else(|| "-".to_owned(), |t| format!("{}k", t / 1_000));
+                    format!("{before_mode} -> {after_mode} (warm {warm} / cold {cold})")
+                } else if before.is_some_and(|m| {
+                    m.warm_trigger_tokens.is_some()
+                        || m.cold_trigger_tokens.is_some()
+                        || m.mode.is_some()
+                }) {
+                    "clear stale auto-triggers -> inherit".to_owned()
+                } else {
+                    "keep native (no override added)".to_owned()
+                };
+                let conf = match report.confidence {
+                    CalibrationConfidence::High => "high",
+                    CalibrationConfidence::Medium => "medium",
+                    CalibrationConfidence::Low => "low",
+                };
+                let est_save = if report.replay.replayed_sessions > 0 {
+                    format!("est. {:+.0}%", report.replay.savings_pct)
+                } else {
+                    "no replay".to_owned()
+                };
+                let impact = format!(
+                    "{conf} conf · {} turns · {est_save}",
+                    report.metrics.clean_turns
+                );
+                CalibrationChangeRow {
+                    model_key: report.model_key.clone(),
+                    summary,
+                    impact,
+                    preserved_manual,
+                }
+            })
+            .collect();
+        CalibrationConsequences { outcome, rows }
+    }
+}
+
+/// Unsaved consequences of running auto-calibration with the active preset.
+#[derive(Debug, Clone)]
+pub(super) struct CalibrationConsequences {
+    pub(super) outcome: CalibrationApplyOutcome,
+    pub(super) rows: Vec<CalibrationChangeRow>,
+}
+
+/// One model's before/after summary in the calibration preview modal.
+#[derive(Debug, Clone)]
+pub(super) struct CalibrationChangeRow {
+    pub(super) model_key: String,
+    pub(super) summary: String,
+    pub(super) impact: String,
+    pub(super) preserved_manual: bool,
 }
 
 /// One setting to save.
@@ -605,7 +708,7 @@ impl Setting {
             Self::Theme => "theme".to_owned(),
             Self::Mouse => "mouse".to_owned(),
             Self::Mascot => "armadillo".to_owned(),
-            Self::AutoRefresh => "auto refresh".to_owned(),
+            Self::AutoRefresh => "dashboard refresh".to_owned(),
             Self::StatuslineBridge => "enabled".to_owned(),
             Self::StatuslineDirection => "direction".to_owned(),
             Self::StatuslineStyle => "quota format".to_owned(),
@@ -630,28 +733,28 @@ impl Setting {
         match self {
             Self::DefaultPolicy => "How an account is chosen where no project says otherwise.",
             Self::Autocompact => {
-                "native = CLI default; observe = passive advice; adaptive = calibrated window or status bar advice."
+                "native = CLI default; observe = track & advise only; adaptive = auto-tune compaction threshold."
             }
             Self::AutocompactPreset => {
-                "economic (1.00x EOQ), balanced (1.25x Pareto knee), or focus (1.55x fewer stops)."
+                "economic = compact earlier to cut cost; balanced = cost/interruption sweet spot; focus = fewer pauses."
             }
             Self::AutocompactCalibrationType => {
-                "manual = explicit only; periodic = on interval; auto = every dash/run startup."
+                "When to recalibrate compaction thresholds from logs: manual, periodic (on interval), or auto (on start)."
             }
             Self::AutocompactCalibrationInterval => {
-                "Minimum elapsed time between periodic calibrations."
+                "Minimum elapsed time between periodic automatic calibrations."
             }
             Self::AutocompactCalibrate => {
-                "Scan sessions & quota samples to calibrate L* triggers for all models and save."
+                "Preview exact per-model trigger and mode changes from local logs before saving."
             }
             Self::AutocompactPreview => {
-                "Open a full-screen modal with switchable context, cumulative cost, and per-turn cost charts."
+                "Open simulated 40-turn context and estimated cost charts comparing compaction vs no compaction."
             }
             Self::AutocompactAdvanced => {
-                "Show or hide manual TTL, margin, provider, account, and model parameter overrides."
+                "Show or hide manual cache TTL, savings margins, payback turns, and per-model overrides."
             }
             Self::AutocompactHideDefer => {
-                "Hide Defer explanations in toly telemetry; show only Compact advice."
+                "Hide 'keep going' (defer) tips in telemetry; show advice only when compacting saves estimated cost."
             }
             Self::AutocompactProvider(_) => {
                 "Per-provider autocompact override (inherit uses the default mode)."
@@ -660,16 +763,16 @@ impl Setting {
                 "Per-account autocompact override (inherit uses the provider or default mode)."
             }
             Self::AutocompactTtl => {
-                "Prompt-cache TTL used by BRT to tell warm cache from expired-TTL cold cache."
+                "Prompt-cache lifetime (TTL) used to distinguish warm cache hits from expired cold cache."
             }
             Self::AutocompactWarmMargin => {
-                "Minimum net equivalent-token saving before compacting a warm cache."
+                "Minimum estimated weighted-token savings before recommending compaction while cache is warm."
             }
             Self::AutocompactColdMargin => {
-                "Minimum net equivalent-token saving after cache TTL has expired."
+                "Minimum estimated weighted-token savings before recommending compaction after cache expires."
             }
             Self::AutocompactHorizon => {
-                "Post-compaction payback horizon (in turns) for BRT cost amortization."
+                "Turns ahead to amortize compaction overhead when estimating whether compacting pays off."
             }
             Self::ModelSelect => {
                 "Choose which <provider>/<model> profile to inspect or override below."
@@ -708,8 +811,12 @@ impl Setting {
             }
             Self::Mouse => "With the mouse on, the terminal no longer selects text itself.",
             Self::Mascot => "Use text only where the drawing does not render well.",
-            Self::AutoRefresh => "Whether the dashboard reads quotas again by itself.",
-            Self::Interval(_) => "Asking more often may make a provider refuse for a while.",
+            Self::AutoRefresh => {
+                "Auto-probe while toly dash is open (dashboard only). For background probes when closed, use /setup."
+            }
+            Self::Interval(_) => {
+                "Dashboard-only cadence while toly dash is open (not the systemd timer). Too frequent may rate-limit."
+            }
             Self::StatuslineBridge => {
                 "Shows account and quota in launched sessions; records quota without extra polling."
             }
@@ -1417,8 +1524,8 @@ impl PreviewChartMode {
     pub(super) const fn label(self) -> &'static str {
         match self {
             Self::Both => "1: Context & Cumulative",
-            Self::Context => "2: Context L(t)",
-            Self::PerTurnCost => "3: Per-turn cost",
+            Self::Context => "2: Context size",
+            Self::PerTurnCost => "3: Per-turn est. cost",
         }
     }
 
@@ -1427,6 +1534,16 @@ impl PreviewChartMode {
         Self::ALL[stepped(idx, Self::ALL.len(), forward)]
     }
 }
+
+/// Unsaved calibration consequences modal state.
+#[derive(Debug, Clone, Default)]
+pub(super) struct CalibrationPreviewState {
+    pub(super) scroll: usize,
+    pub(super) confirm: bool,
+}
+
+/// Page step when scrolling the calibration preview modal.
+const CALIBRATION_PREVIEW_PAGE: usize = 6;
 
 /// What the user has chosen on the settings screen.
 #[derive(Debug, Clone, Default)]
@@ -1440,6 +1557,8 @@ pub(super) struct SettingsState {
     autocompact_advanced: bool,
     preview_modal: bool,
     preview_chart_mode: PreviewChartMode,
+    calibration_preview: Option<CalibrationPreviewState>,
+    calibration_max_scroll: Cell<Option<usize>>,
     chooser: Option<Chooser>,
     help: bool,
     notice: Option<String>,
@@ -1579,6 +1698,52 @@ impl SettingsState {
         }
     }
 
+    fn handle_calibration_preview_key(&mut self, code: KeyCode) -> SettingsEffect {
+        let max_scroll = self.calibration_max_scroll.get();
+        let Some(modal) = &mut self.calibration_preview else {
+            return SettingsEffect::None;
+        };
+        match code {
+            KeyCode::Esc | KeyCode::Char('q') => {
+                self.calibration_preview = None;
+            }
+            KeyCode::Left | KeyCode::Right | KeyCode::Tab | KeyCode::BackTab => {
+                modal.confirm = !modal.confirm;
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                let next = modal.scroll.saturating_add(1);
+                modal.scroll = max_scroll.map_or(next, |max| next.min(max));
+            }
+            KeyCode::PageDown => {
+                let next = modal.scroll.saturating_add(CALIBRATION_PREVIEW_PAGE);
+                modal.scroll = max_scroll.map_or(next, |max| next.min(max));
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                let cur = max_scroll.map_or(modal.scroll, |max| modal.scroll.min(max));
+                modal.scroll = cur.saturating_sub(1);
+            }
+            KeyCode::PageUp => {
+                let cur = max_scroll.map_or(modal.scroll, |max| modal.scroll.min(max));
+                modal.scroll = cur.saturating_sub(CALIBRATION_PREVIEW_PAGE);
+            }
+            KeyCode::Home => modal.scroll = 0,
+            KeyCode::End => {
+                if let Some(max) = max_scroll {
+                    modal.scroll = max;
+                }
+            }
+            KeyCode::Enter => {
+                let confirm = modal.confirm;
+                self.calibration_preview = None;
+                if confirm && let Some(preferences) = &self.preferences {
+                    return SettingsEffect::CalibrateAutocompact(preferences.autocompact.preset);
+                }
+            }
+            _ => {}
+        }
+        SettingsEffect::None
+    }
+
     fn handle_chooser_key(&mut self, code: KeyCode) -> SettingsEffect {
         let Some(chooser) = &mut self.chooser else {
             return SettingsEffect::None;
@@ -1645,6 +1810,9 @@ impl SettingsState {
             }
             return SettingsEffect::None;
         }
+        if self.calibration_preview.is_some() {
+            return self.handle_calibration_preview_key(code);
+        }
         if self.chooser.is_some() {
             return self.handle_chooser_key(code);
         }
@@ -1686,7 +1854,12 @@ impl SettingsState {
         match setting {
             Setting::AutocompactCalibrate => {
                 self.notice = None;
-                return SettingsEffect::CalibrateAutocompact(preferences.autocompact.preset);
+                self.calibration_max_scroll.set(None);
+                self.calibration_preview = Some(CalibrationPreviewState {
+                    scroll: 0,
+                    confirm: false,
+                });
+                return SettingsEffect::None;
             }
             Setting::AutocompactPreview => {
                 self.preview_modal = true;

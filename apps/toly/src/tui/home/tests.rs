@@ -722,10 +722,22 @@ fn the_palette_completes_runs_and_names_the_command_for_what_is_missing() {
     type_text(&mut home, &model, "setu");
     press(&mut home, &model, KeyCode::Tab);
     assert_eq!(home.query, "/setup");
+    assert_eq!(
+        press(&mut home, &model, KeyCode::Enter),
+        HomeEffect::Maintenance(crate::tui::maintenance::MaintenanceStart::Setup)
+    );
+
+    type_text(&mut home, &model, "/uninstall");
+    assert_eq!(
+        press(&mut home, &model, KeyCode::Enter),
+        HomeEffect::Maintenance(crate::tui::maintenance::MaintenanceStart::UninstallPreview)
+    );
+
+    type_text(&mut home, &model, "/login");
     assert_eq!(press(&mut home, &model, KeyCode::Enter), HomeEffect::None);
     assert_eq!(
         home.notice.as_deref(),
-        Some("Not in the interface yet. Run: toly setup --help")
+        Some("Not in the interface yet. Run: toly login <id>")
     );
 
     type_text(&mut home, &model, "/run");

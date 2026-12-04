@@ -14,8 +14,8 @@
 │   /routing                      Project pins, chains and selection policy    │
 │   /doctor                       Check binaries, profiles and permissions     │
 │   /settings                     Preferences, theme, mascot and autocompact   │
-│   /setup                        Background probe and shell integration       │
-│   /update                       Update toly or provider CLIs                 │
+│   /setup                        Background probe timer and shell setup       │
+│   /update                       Update toly and installed provider CLIs      │
 │   /help                         Keys of this screen                          │
 │   ↓ 3 more                                                                   │
 │ ~/Projects/demo, main, policy most-quota (project)                           │

@@ -1,6 +1,7 @@
 //! A line of the home that can be chosen, and what choosing it does.
 
 use crate::run::agents::AgentTarget;
+use crate::tui::maintenance::MaintenanceStart;
 use toly_core::AccountId;
 
 /// What choosing a line of the home does.
@@ -33,8 +34,8 @@ pub(in crate::tui::home) enum Action {
     Settings,
     /// Open the checks of binaries, profiles and permissions.
     Doctor,
-    /// Open the update and uninstall screen.
-    Maintenance,
+    /// Open the maintenance screen (updates, setup, or read-only uninstall preview).
+    Maintenance(MaintenanceStart),
     /// Put this text in the prompt.
     Search(String),
     /// Not in the interface yet: show the command that does it.

@@ -5,7 +5,7 @@ use crate::run::spawn::AgentExit;
 use crate::tui::accounts::AccountsData;
 use crate::tui::home::{HomeData, HomeModel};
 use crate::tui::launch::{SessionEnd, SessionRecord, SummaryState};
-use crate::tui::maintenance::MaintenanceState;
+use crate::tui::maintenance::{MaintenanceStart, MaintenanceState};
 use crate::tui::routing::{ChainSummary, RoutingChange, RoutingView};
 use crate::tui::run::screen::Preview;
 use crate::tui::run::{Surroundings, UiOptions};
@@ -165,7 +165,21 @@ fn each_command_of_the_home_opens_its_screen_and_asks_for_what_it_shows() {
             Step::Manage(Manage::ReadPreferences),
             Screen::Settings,
         ),
-        ("/update", Step::Stay, Screen::Maintenance),
+        (
+            "/setup",
+            Step::Manage(Manage::LoadMaintenance(MaintenanceStart::Setup)),
+            Screen::Maintenance,
+        ),
+        (
+            "/update",
+            Step::Manage(Manage::LoadMaintenance(MaintenanceStart::Menu)),
+            Screen::Maintenance,
+        ),
+        (
+            "/uninstall",
+            Step::Manage(Manage::LoadMaintenance(MaintenanceStart::UninstallPreview)),
+            Screen::Maintenance,
+        ),
     ];
 
     for (command, step, screen) in cases {
@@ -287,6 +301,9 @@ fn maintenance_asks_for_the_search_the_uninstall_list_and_the_update() {
         world.press(&mut interface, KeyCode::Enter),
         Step::Update("v9.0.0".to_owned())
     );
+    // Items with newer release: Check (0), Update (1), Providers (2), Setup (3), Uninstall (4).
+    world.press(&mut interface, KeyCode::Down);
+    world.press(&mut interface, KeyCode::Down);
     world.press(&mut interface, KeyCode::Down);
     assert_eq!(
         world.press(&mut interface, KeyCode::Enter),

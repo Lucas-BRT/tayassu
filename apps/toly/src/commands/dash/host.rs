@@ -13,8 +13,10 @@ use crate::ops::autocompact::{
 };
 use crate::ops::import::{ImportCandidate, Imported};
 use crate::ops::login::sign_in;
+use crate::ops::providers::{ProviderUpdateSummary, ProviderUpdateTarget};
+use crate::ops::setup::{SetupOperation, SetupOutcome, SetupStatus};
 use crate::ops::uninstall::UninstallPlan;
-use crate::ops::{account, import, release, uninstall};
+use crate::ops::{account, import, providers, release, setup, uninstall};
 use crate::probing::probe_accounts;
 use crate::release::registry::GitHubReleases;
 use crate::run::agents::AgentRoute;
@@ -127,6 +129,33 @@ impl tui::Host for DashHost<'_> {
             replaced: program.as_ref().and_then(identity) != before,
             result,
         }
+    }
+
+    fn provider_update_targets(&self) -> Vec<ProviderUpdateTarget> {
+        providers::discover_update_targets(self.app, None)
+    }
+
+    fn update_providers(
+        &mut self,
+        provider: Option<ProviderKind>,
+    ) -> Result<ProviderUpdateSummary> {
+        providers::update_providers(self.app, provider, false, &mut io::stdout())
+    }
+
+    fn setup_status(&self) -> Result<SetupStatus> {
+        let mut status = SetupStatus::inspect(self.app)?;
+        for item in status
+            .shell_installed
+            .iter_mut()
+            .chain(&mut status.completion_installed)
+        {
+            *item = shorten_home(item, &self.app.paths.home_dir);
+        }
+        Ok(status)
+    }
+
+    fn apply_setup(&mut self, operation: SetupOperation) -> Result<SetupOutcome> {
+        setup::apply_setup(self.app, operation)
     }
 
     fn uninstall_plan(&self) -> Result<UninstallPlan> {

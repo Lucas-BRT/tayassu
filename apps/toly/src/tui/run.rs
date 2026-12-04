@@ -356,6 +356,9 @@ pub(crate) fn run_with_sessions(
                     break;
                 }
             }
+            Step::UpdateProviders(provider) => {
+                interface.update_providers(&mut guard, host, provider)?;
+            }
             Step::Launch(launch) => {
                 let (asked, request) = *launch;
                 let handoff = Handoff::planned(host, runtime_state, asked, request);

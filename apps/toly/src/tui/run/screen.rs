@@ -1,12 +1,14 @@
 //! The screens and what a key asks the event loop to do.
 
 use crate::ops::import::Imported;
+use crate::ops::setup::SetupOperation;
 use crate::run::agents::{AgentRoute, AgentTarget};
 use crate::run::decision::RunPlan;
 use crate::run::routing::RunRequest;
 use crate::tui::accounts::{AccountChange, AccountsData, Addition, Removal};
 use crate::tui::home::HomeModel;
 use crate::tui::launch::{SessionEnd, SummaryState};
+use crate::tui::maintenance::MaintenanceStart;
 use crate::tui::options::{OptionsData, OptionsState};
 use crate::tui::routing::RoutingChange;
 use crate::tui::run::host::{Host, Surroundings};
@@ -65,6 +67,8 @@ pub(in crate::tui::run) enum Step {
     Add(Box<Addition>),
     /// Install the release with this tag, which takes the terminal.
     Update(String),
+    /// Run native self-updaters for provider CLIs, which takes the terminal.
+    UpdateProviders(Option<ProviderKind>),
     Quit,
     /// Run an agent: what it is called and what is asked.
     Launch(Box<(String, RunRequest)>),
@@ -109,6 +113,8 @@ pub(in crate::tui::run) enum Manage {
     Prefer(PreferenceChange),
     CalibrateAutocompact(AutocompactPreset),
     Check,
+    LoadMaintenance(MaintenanceStart),
+    ApplySetup(SetupOperation),
     SearchRelease,
     ReadUninstallPlan,
     Welcome(WelcomeEffect),

@@ -510,6 +510,48 @@ pub(super) fn render_footer(
     frame.render_widget(Paragraph::new(Line::from(spans)), footer);
 }
 
+/// Counts how many terminal rows `lines` occupy when word-wrapped at `width` (`Wrap { trim: false }`),
+/// accounting for embedded newline characters inside spans.
+pub(super) fn wrapped_line_count(lines: &[Line<'_>], width: u16) -> usize {
+    let wrap_w = usize::from(width.max(1));
+    lines
+        .iter()
+        .map(|line| {
+            let text: String = line
+                .spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect();
+            if text.is_empty() {
+                return 1;
+            }
+            text.split('\n')
+                .map(|segment| {
+                    if segment.is_empty() {
+                        return 1;
+                    }
+                    let mut rows = 1usize;
+                    let mut col = 0usize;
+                    for chunk in segment.split_inclusive(char::is_whitespace) {
+                        let len = chunk.chars().count();
+                        if col > 0 && col + len > wrap_w {
+                            rows += 1;
+                            col = len;
+                        } else {
+                            col += len;
+                        }
+                        while col > wrap_w {
+                            rows += 1;
+                            col -= wrap_w;
+                        }
+                    }
+                    rows
+                })
+                .sum::<usize>()
+        })
+        .sum()
+}
+
 /// Whether armadillos are drawn. As text only, the screens say each state themselves,
 /// next to where the drawing would be: the mascot's own word names its posture, which
 /// several states share.

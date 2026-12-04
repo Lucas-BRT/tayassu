@@ -1,8 +1,8 @@
 //! Drawing the settings screen inside the 80x24 minimum.
 
-use super::{Chooser, Preferences, PreviewChartMode, SettingsState, Tab};
+use super::{CalibrationPreviewState, Chooser, Preferences, PreviewChartMode, SettingsState, Tab};
 use crate::tui::theme::Theme;
-use crate::tui::view::{choice_line, panel, render_footer, render_keys};
+use crate::tui::view::{choice_line, panel, render_footer, render_keys, wrapped_line_count};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::symbols::Marker;
@@ -84,7 +84,7 @@ impl CalibrationCols {
                 "{:<model_w$} {:<trigger_w$} {:>save_w$} {:>conf_w$} {:>flr_w$}",
                 "model",
                 "trigger (warm/cold)",
-                "savings",
+                "est save",
                 "confidence",
                 "floor / growth",
                 model_w = self.model_w,
@@ -97,10 +97,10 @@ impl CalibrationCols {
             format!(
                 "{:<model_w$} {:<trigger_w$} {:>save_w$} {:>conf_w$} {:>9}",
                 "model",
-                "L* w/c",
+                "trig w/c",
                 "save",
                 "conf",
-                "flr/g",
+                "flr/grow",
                 model_w = self.model_w,
                 trigger_w = self.trigger_w,
                 save_w = self.save_w,
@@ -110,7 +110,7 @@ impl CalibrationCols {
             format!(
                 "{:<model_w$} {:<trigger_w$} {:>save_w$} {:>conf_w$}",
                 "model",
-                "L* w/c",
+                "trig w/c",
                 "save",
                 "conf",
                 model_w = self.model_w,
@@ -217,6 +217,10 @@ impl SettingsFrame<'_> {
         render_footer(frame, bottom, keys, self.theme);
         if self.state.help {
             render_keys(frame, area, KEYS, self.theme);
+        } else if let Some(modal) = &self.state.calibration_preview
+            && let Some(preferences) = &self.state.preferences
+        {
+            self.render_calibration_preview_modal(frame, area, preferences, modal);
         } else if self.state.preview_modal
             && let Some(preferences) = &self.state.preferences
         {
@@ -328,7 +332,7 @@ impl SettingsFrame<'_> {
         let mut lines = vec![Line::styled(cols.header(), self.theme.muted())];
         if now.calibration_reports.is_empty() {
             lines.push(Line::styled(
-                "no telemetry yet; press enter on [auto-calibrate]",
+                "No session logs calibrated yet; select [auto-calibrate] to preview before saving.",
                 self.theme.muted(),
             ));
             frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), area);
@@ -445,6 +449,146 @@ impl SettingsFrame<'_> {
         (model_name.to_owned(), profile, used_observed, observed, sim)
     }
 
+    fn render_calibration_preview_modal(
+        &self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        now: &Preferences,
+        modal_state: &CalibrationPreviewState,
+    ) {
+        let modal_w = (area.width.saturating_mul(9) / 10)
+            .max(area.width.min(72))
+            .min(area.width);
+        let modal_h = (area.height.saturating_mul(9) / 10)
+            .max(area.height.min(20))
+            .min(area.height);
+        let modal = Rect::new(
+            area.x + area.width.saturating_sub(modal_w) / 2,
+            area.y + area.height.saturating_sub(modal_h) / 2,
+            modal_w,
+            modal_h,
+        );
+        frame.render_widget(Clear, modal);
+        let block = panel(
+            " Calibration Preview (unsaved) ".to_owned(),
+            true,
+            self.theme,
+        )
+        .border_style(self.theme.line());
+        let inner = block.inner(modal);
+        frame.render_widget(block, modal);
+        if inner.height < 8 || inner.width < 30 {
+            return;
+        }
+        let pad = Rect::new(
+            inner.x + 1,
+            inner.y,
+            inner.width.saturating_sub(2),
+            inner.height,
+        );
+        let consequences = now.preview_calibration();
+        let outcome = consequences.outcome;
+        let header_lines = vec![
+            Line::from(vec![
+                Span::styled(
+                    format!("Preset: {}  ", outcome.preset),
+                    self.theme.heading(),
+                ),
+                Span::raw(format!(
+                    "{} calibrated, {} native, {} stale cleared, {} manual kept",
+                    outcome.adaptive_models_applied,
+                    outcome.native_models_kept,
+                    outcome.stale_overrides_cleared,
+                    outcome.manual_overrides_preserved,
+                )),
+            ]),
+            Line::styled(
+                "High confidence -> adaptive; medium/low -> observe. Manual overrides stay unchanged. Savings are estimated from local log replay.",
+                self.theme.muted(),
+            ),
+        ];
+
+        let mut body_lines = Vec::new();
+        if consequences.rows.is_empty() {
+            body_lines.push(Line::styled(
+                "No local session logs found to calibrate yet.",
+                self.theme.ink(),
+            ));
+            body_lines.push(Line::styled(
+                "Saving now will only record the preset and calibration timestamp; run a few turns first for per-model triggers.",
+                self.theme.muted(),
+            ));
+        } else {
+            for row in &consequences.rows {
+                let style = if row.preserved_manual {
+                    self.theme.muted()
+                } else {
+                    self.theme.ink()
+                };
+                body_lines.push(Line::from(vec![
+                    Span::styled(row.model_key.clone(), self.theme.heading()),
+                    Span::styled(format!("  [{}]", row.impact), self.theme.muted()),
+                ]));
+                body_lines.push(Line::styled(format!("  {}", row.summary), style));
+            }
+        }
+
+        let [hdr_area, _, list_area, action_area, footer_area] = Layout::vertical([
+            Constraint::Length(3),
+            Constraint::Length(1),
+            Constraint::Min(3),
+            Constraint::Length(2),
+            Constraint::Length(2),
+        ])
+        .areas(pad);
+
+        frame.render_widget(
+            Paragraph::new(header_lines).wrap(Wrap { trim: true }),
+            hdr_area,
+        );
+        let total_rows = wrapped_line_count(&body_lines, list_area.width);
+        let list_paragraph = Paragraph::new(body_lines).wrap(Wrap { trim: false });
+        let max_scroll = total_rows.saturating_sub(usize::from(list_area.height));
+        self.state.calibration_max_scroll.set(Some(max_scroll));
+        let scroll = u16::try_from(modal_state.scroll.min(max_scroll)).unwrap_or(u16::MAX);
+        frame.render_widget(list_paragraph.scroll((scroll, 0)), list_area);
+
+        let cancel_span = if modal_state.confirm {
+            Span::styled("  Cancel  ", self.theme.muted())
+        } else {
+            Span::styled(" > Cancel ", self.theme.selected())
+        };
+        let apply_span = if modal_state.confirm {
+            Span::styled(" > Save calibration ", self.theme.selected())
+        } else {
+            Span::styled("  Save calibration  ", self.theme.muted())
+        };
+        let scroll_note = if max_scroll > 0 {
+            format!("  (rows {}/{})", scroll + 1, max_scroll + 1)
+        } else {
+            String::new()
+        };
+        let actions = vec![
+            Line::styled(
+                format!("Nothing has been written to config.toml yet.{scroll_note}"),
+                self.theme.muted(),
+            ),
+            Line::from(vec![cancel_span, Span::raw("   "), apply_span]),
+        ];
+        frame.render_widget(Paragraph::new(actions), action_area);
+        render_footer(
+            frame,
+            footer_area,
+            &[
+                ("j/k", "scroll"),
+                ("tab/←→", "choose"),
+                ("enter", "confirm"),
+                ("esc", "cancel"),
+            ],
+            self.theme,
+        );
+    }
+
     fn render_preview_modal(&self, frame: &mut Frame<'_>, area: Rect, now: &Preferences) {
         let modal_w = (area.width.saturating_mul(9) / 10)
             .max(area.width.min(72))
@@ -459,7 +603,7 @@ impl SettingsFrame<'_> {
             modal_h,
         );
         frame.render_widget(Clear, modal);
-        let block = panel(" BRT Forecast Preview ".to_owned(), true, self.theme)
+        let block = panel(" Compaction Forecast Preview ".to_owned(), true, self.theme)
             .border_style(self.theme.line());
         let inner = block.inner(modal);
         frame.render_widget(block, modal);
@@ -498,8 +642,8 @@ impl SettingsFrame<'_> {
         let legend = Line::from(vec![
             Span::styled("── no compact  ", self.theme.muted()),
             Span::styled("── compact (ctx)  ", self.theme.accent()),
-            Span::styled("── compact (cost)  ", self.theme.leaf()),
-            Span::styled("── cliff", self.theme.warn()),
+            Span::styled("── compact (est. cost)  ", self.theme.leaf()),
+            Span::styled("── long-ctx cliff", self.theme.warn()),
         ]);
         let [tabs_area, hdr_area, legend_area, body_area, footer_area] = Layout::vertical([
             Constraint::Length(1),
@@ -551,7 +695,7 @@ impl SettingsFrame<'_> {
             Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
         frame.render_widget(
             Paragraph::new(Line::styled(
-                "Live context L(t): Compact vs No compact",
+                "Context size: Compact vs No compact",
                 self.theme.muted(),
             )),
             title,
@@ -564,7 +708,7 @@ impl SettingsFrame<'_> {
             Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
         frame.render_widget(
             Paragraph::new(Line::styled(
-                "Cumulative cost (k eq): Compact vs No compact",
+                "Cum. est. cost (k wt): Compact vs No compact",
                 self.theme.muted(),
             )),
             title,
@@ -577,7 +721,7 @@ impl SettingsFrame<'_> {
             Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
         frame.render_widget(
             Paragraph::new(Line::styled(
-                "Per-turn cost (k eq/turn): Compact vs No compact",
+                "Per-turn est. cost (k wt): Compact vs No compact",
                 self.theme.muted(),
             )),
             title,
@@ -881,12 +1025,12 @@ fn preview_header_lines(
 
     let rate_label = match observed_sim_params {
         Some((floor, growth)) => format!(
-            "L_post {}k (floor)  g {:.1}k/t",
+            "floor {}k  growth {:.1}k/turn (from logs)",
             floor / 1_000,
             growth as f64 / 1_000.0
         ),
         None => format!(
-            "${:.2}/MTok  {}t payback  warn:{warn_label}",
+            "${:.2}/MTok  {}t payback  warn:{warn_label} (simulated)",
             profile.input_usd_per_mtok, profile.payback_turns
         ),
     };
@@ -904,9 +1048,9 @@ fn preview_header_lines(
             ),
         ]),
         Line::from(vec![
-            Span::styled("crossover ", theme.muted()),
+            Span::styled("break-even ", theme.muted()),
             Span::styled(crossover, theme.ink()),
-            Span::styled("  save ", theme.muted()),
+            Span::styled("  est. save ", theme.muted()),
             Span::styled(
                 format!("{:+.0}%{usd}", sim.savings_pct_at_end),
                 if sim.savings_pct_at_end > 0.0 {

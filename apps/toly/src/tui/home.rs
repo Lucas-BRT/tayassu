@@ -7,6 +7,7 @@ mod tests;
 mod view;
 
 use crate::run::agents::AgentTarget;
+use crate::tui::maintenance::MaintenanceStart;
 use crossterm::event::{KeyCode, KeyModifiers};
 use herd::Scroll;
 use model::{Action, Entry, Member, PALETTE_PREFIX};
@@ -33,8 +34,8 @@ pub(super) enum HomeEffect {
     Settings,
     /// Open the checks of binaries, profiles and permissions.
     Doctor,
-    /// Open the update and uninstall screen.
-    Maintenance,
+    /// Open the maintenance screen (updates, setup, or read-only uninstall preview).
+    Maintenance(MaintenanceStart),
     /// Open the run options.
     Options(OptionsStart),
     /// Run an agent, which takes the terminal.
@@ -229,7 +230,7 @@ impl HomeState {
             Action::Routing => HomeEffect::Routing,
             Action::Settings => HomeEffect::Settings,
             Action::Doctor => HomeEffect::Doctor,
-            Action::Maintenance => HomeEffect::Maintenance,
+            Action::Maintenance(start) => HomeEffect::Maintenance(start),
             Action::Run(target) => HomeEffect::Run(target),
             Action::RunOn(id) => HomeEffect::RunOn(id),
             Action::Sessions(id) => HomeEffect::Sessions(id),

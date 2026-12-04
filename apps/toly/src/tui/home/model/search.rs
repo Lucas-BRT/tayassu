@@ -2,6 +2,7 @@
 
 use crate::tui::home::PALETTE_PREFIX;
 use crate::tui::home::model::{Action, Entry, HomeModel};
+use crate::tui::maintenance::MaintenanceStart;
 
 /// Minimum query length for substring matches against entry descriptions.
 const MIN_DETAIL_QUERY_LEN: usize = 2;
@@ -107,15 +108,15 @@ impl HomeModel {
             ),
             (
                 "/setup",
-                "Background probe and shell integration",
+                "Background probe timer and shell setup",
                 &["shell", "completion", "daemon", "background", "systemd"],
-                later("toly setup --help"),
+                Action::Maintenance(MaintenanceStart::Setup),
             ),
             (
                 "/update",
-                "Update toly or provider CLIs",
+                "Update toly and installed provider CLIs",
                 &["upgrade", "release", "version"],
-                Action::Maintenance,
+                Action::Maintenance(MaintenanceStart::Menu),
             ),
             (
                 "/help",
@@ -131,15 +132,15 @@ impl HomeModel {
             ),
             (
                 "/telemetry",
-                "Cache hits, tokens, context and latency",
+                "Usage, cache hits, reported vs estimated cost",
                 &["metrics", "tokens", "cache", "latency", "cost", "stats"],
                 Action::Telemetry(None),
             ),
             (
                 "/uninstall",
-                "Remove toly",
+                "Preview what toly uninstall removes",
                 &["remove", "purge", "delete"],
-                Action::Maintenance,
+                Action::Maintenance(MaintenanceStart::UninstallPreview),
             ),
         ];
         specs

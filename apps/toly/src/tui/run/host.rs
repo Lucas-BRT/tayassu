@@ -4,8 +4,10 @@ use crate::doctor::CheckItem;
 use crate::ops::account::NewAccount;
 use crate::ops::autocompact::CalibrationApplyOutcome;
 use crate::ops::import::{ImportCandidate, Imported};
+use crate::ops::providers::{ProviderUpdateSummary, ProviderUpdateTarget};
 use crate::ops::release::ReleaseCheck;
 use crate::ops::sessions::{SessionFilter, SessionScanReport};
+use crate::ops::setup::{SetupOperation, SetupOutcome, SetupStatus};
 use crate::ops::uninstall::UninstallPlan;
 use crate::run::agents::AgentRoute;
 use crate::run::decision::RunPlan;
@@ -137,6 +139,46 @@ pub(crate) trait Host {
 
     /// Updates toly to the release `tag`, writing to the terminal as it is.
     fn update(&mut self, tag: &str) -> UpdateOutcome;
+
+    /// Discovered installed provider CLIs and whether each has a built-in self-updater.
+    fn provider_update_targets(&self) -> Vec<ProviderUpdateTarget> {
+        Vec::new()
+    }
+
+    /// Runs native self-updaters for installed provider CLIs, writing to the terminal as it is.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if spawning a provider updater fails.
+    fn update_providers(
+        &mut self,
+        provider: Option<ProviderKind>,
+    ) -> Result<ProviderUpdateSummary> {
+        let _ = provider;
+        Ok(ProviderUpdateSummary::default())
+    }
+
+    /// Inspects current background probe timer and shell integration status.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if configuration or unit directories cannot be inspected.
+    fn setup_status(&self) -> Result<SetupStatus> {
+        Ok(SetupStatus::default())
+    }
+
+    /// Applies one background probe timer or shell integration setup step.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if writing unit files or shell startup files fails.
+    fn apply_setup(&mut self, operation: SetupOperation) -> Result<SetupOutcome> {
+        let _ = operation;
+        Ok(SetupOutcome {
+            lines: Vec::new(),
+            summary: String::new(),
+        })
+    }
 
     /// What uninstalling would remove, changing nothing.
     ///
