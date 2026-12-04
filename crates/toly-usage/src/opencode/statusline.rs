@@ -340,6 +340,7 @@ function SegmentRow(props: { ctx: any; items: Segment[] }) {
 export default Plugin.define({
   id: "toly.statusline",
   setup(ctx) {
+    const STARTED_AT = new Date().toISOString();
     const [payload, setPayload] = createSignal<Payload>(EMPTY);
     const [promptWidth, setPromptWidth] = createSignal(0);
     let lastStamp = "";
@@ -350,7 +351,17 @@ export default Plugin.define({
       lastStamp = stamp;
       try {
         const proc = Bun.spawn(
-          [TOLY_BIN, "__statusline-json", ACCOUNT_ID, "--config", CONFIG_PATH, "--state", STATE_PATH],
+          [
+            TOLY_BIN,
+            "__statusline-json",
+            ACCOUNT_ID,
+            "--config",
+            CONFIG_PATH,
+            "--state",
+            STATE_PATH,
+            "--started-at",
+            STARTED_AT,
+          ],
           { stdout: "pipe", stderr: "ignore" },
         );
         const text = await new Response(proc.stdout).text();

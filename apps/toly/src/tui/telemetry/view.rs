@@ -592,7 +592,7 @@ impl TelemetryFrame<'_> {
             CompactionDecision::Defer {
                 break_even_turns, ..
             } => {
-                if self.state.autocompact.intuitive_warning {
+                if self.state.autocompact.hide_defer_advice {
                     return None;
                 }
                 let be = break_even_turns.map_or_else(|| "-".to_owned(), |n| format!("{n:.1}"));

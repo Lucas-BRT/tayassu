@@ -27,8 +27,10 @@ const NOTICE_ROWS: u16 = 2;
 const WARNING_ROWS: u16 = 1;
 /// Rows of the rule above the footer and the footer.
 const BOTTOM_ROWS: u16 = 2;
-/// Columns of the name of a setting.
+/// Minimum columns of the name of a setting.
 const NAME_WIDTH: usize = 20;
+/// Minimum gap in columns between a setting name and its value.
+const NAME_VALUE_GAP: usize = 1;
 
 /// Every key of the screen.
 const KEYS: &[(&str, &str)] = &[
@@ -171,13 +173,26 @@ impl SettingsFrame<'_> {
             .as_ref()
             .map_or(0, |line| 1 + wrapped_rows(line, list_width));
         let visible_rows = body_height.saturating_sub(hint_rows).max(1);
-        let rendered: Vec<(Line<'static>, usize)> = settings
+        let pairs: Vec<(String, String)> = settings
             .iter()
+            .map(|setting| {
+                (
+                    setting.name(Some(preferences)),
+                    self.state.setting_value(*setting, preferences),
+                )
+            })
+            .collect();
+        let name_width = pairs
+            .iter()
+            .map(|(name, _)| name.chars().count().saturating_add(NAME_VALUE_GAP))
+            .max()
+            .unwrap_or(NAME_WIDTH)
+            .max(NAME_WIDTH);
+        let rendered: Vec<(Line<'static>, usize)> = pairs
+            .into_iter()
             .enumerate()
-            .map(|(at, setting)| {
-                let name = setting.name(Some(preferences));
-                let value = self.state.setting_value(*setting, preferences);
-                let text = format!("{name:<NAME_WIDTH$}{value}");
+            .map(|(at, (name, value))| {
+                let text = format!("{name:<name_width$}{value}");
                 let line = choice_line(self.theme, at == self.state.line, &text);
                 let rows = wrapped_rows(&line, list_width);
                 (line, rows)
@@ -264,7 +279,7 @@ impl SettingsFrame<'_> {
             &profile,
             used_observed,
             &sim,
-            autocompact.intuitive_warning,
+            autocompact.hide_defer_advice,
             now.statusline.show_compact_warning,
             self.theme,
         );
@@ -468,7 +483,7 @@ fn preview_header_lines(
     profile: &ModelTelemetryProfile,
     used_observed: bool,
     sim: &BrtSimulation,
-    intuitive_warning: bool,
+    hide_defer_advice: bool,
     show_compact_warning: bool,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
@@ -507,8 +522,8 @@ fn preview_header_lines(
     };
     let warn_label = if !show_compact_warning {
         "off"
-    } else if intuitive_warning {
-        "intuit"
+    } else if hide_defer_advice {
+        "quiet"
     } else {
         "on"
     };
@@ -544,7 +559,7 @@ fn preview_header_lines(
             Span::styled(
                 format!(
                     "  ${:.2}/M  {}t  w:{warn_label}",
-                    profile.input_usd_per_mtok, profile.remaining_turns
+                    profile.input_usd_per_mtok, profile.payback_turns
                 ),
                 theme.muted(),
             ),
@@ -609,4 +624,37 @@ fn visible_window(
         })
         .map(|(line, _)| line)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tui::settings::{Preferences, SettingsState, Tab};
+
+    #[test]
+    fn statusline_settings_keep_gap_between_long_names_and_values() {
+        let state = SettingsState {
+            tab: Tab::Statusline,
+            ..SettingsState::default()
+        };
+        let theme = Theme::default();
+        let frame = SettingsFrame {
+            state: &state,
+            theme: &theme,
+        };
+        let prefs = Preferences::of(&toly_store::AppConfig::default());
+        let lines = frame.setting_lines(&prefs, 40, 80);
+        let rendered: Vec<String> = lines
+            .iter()
+            .map(|line| line.spans.iter().map(|s| s.content.as_ref()).collect())
+            .collect();
+        let metric_line = rendered
+            .iter()
+            .find(|line| line.contains("metric compact-warning"))
+            .expect("metric compact-warning line");
+        assert!(
+            metric_line.contains("metric compact-warning "),
+            "expected gap after long setting name, got `{metric_line}`"
+        );
+    }
 }

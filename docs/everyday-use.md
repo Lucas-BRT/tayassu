@@ -317,7 +317,7 @@ toly can take that reading from the sessions it launches, which costs no extra
 query. It is off by default:
 
 ```bash
-toly config set statusline-bridge on
+toly config set statusline-enabled on
 ```
 
 With it on, `toly run` passes `--settings` to `claude` with a status line that

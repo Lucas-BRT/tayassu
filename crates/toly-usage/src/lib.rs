@@ -17,7 +17,6 @@ mod tests;
 mod text;
 mod wait;
 
-pub use agy::AGY_PROBE_TIMEOUT_SECS;
 pub use agy::report::parse_agy_statusline;
 pub use agy::statusline::AgyStatusLine;
 pub use claude::statusline::parse_claude_statusline;

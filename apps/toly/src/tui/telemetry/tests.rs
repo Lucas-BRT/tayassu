@@ -48,6 +48,7 @@ fn sample_summaries() -> Vec<AccountTelemetrySummary> {
             }),
             avg_ttft_ms: Some(1_150),
             reported_cost_usd: Some(0.042),
+            native_compactions: Vec::new(),
             turn_history: vec![
                 SessionTurnPoint {
                     turn: 1,
@@ -124,7 +125,7 @@ fn telemetry_observer_renders_totals_and_recent_sessions() {
     // Switch focus to Sessions pane and verify session-scoped header + legend.
     state.set_autocompact(toly_store::AutocompactSettings {
         mode: AutocompactMode::Observe,
-        intuitive_warning: false,
+        hide_defer_advice: false,
         ..toly_store::AutocompactSettings::default()
     });
     state.handle_key(KeyCode::Tab, KeyModifiers::NONE);

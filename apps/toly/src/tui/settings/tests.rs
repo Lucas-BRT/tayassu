@@ -65,11 +65,11 @@ fn each_tab_shows_its_settings_and_their_values() {
         &[
             "> enabled off",
             "direction remaining",
-            "style percent",
+            "quota format percent",
             "color mascot",
             "show reset off",
             "show telemetry off",
-            "compact warning off",
+            "telemetry metrics compact",
         ],
     );
     press(&mut state, KeyCode::Tab);
@@ -78,13 +78,12 @@ fn each_tab_shows_its_settings_and_their_values() {
         &[
             "[autocompact]",
             "> mode native",
-            "intuitive warning on",
+            "hide defer advice on",
             "telemetry panel off",
-            "compact warning off",
             "cache ttl 5 min",
-            "warm margin 10k eq",
-            "cold margin 2k eq",
-            "turn horizon 8 turns",
+            "warm min savings 10k eq",
+            "cold min savings 2k eq",
+            "payback horizon 8 turns",
         ],
     );
     press(&mut state, KeyCode::Tab);

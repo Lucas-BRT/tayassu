@@ -200,13 +200,13 @@ fn cli_telemetry_group_by_auto_scans_missing_store_from_profile_logs() {
 fn cli_statusline_json_surfaces_compact_warning_and_metric_toggles() {
     let env = TestEnv::new();
     env.run_ok(&["add", "claude", "claude-sl", "--no-login"]);
-    env.run_ok(&["config", "set", "statusline-bridge", "on"]);
+    env.run_ok(&["config", "set", "statusline-enabled", "on"]);
     env.run_ok(&["config", "set", "statusline-telemetry", "on"]);
-    env.run_ok(&["config", "set", "statusline-compact-warning", "on"]);
+    env.run_ok(&["config", "set", "statusline-metric-compact-warning", "on"]);
 
     let mut cfg = load_config(&env);
     cfg.autocompact.mode = AutocompactMode::Observe;
-    cfg.autocompact.intuitive_warning = true;
+    cfg.autocompact.hide_defer_advice = true;
     write_config(&env, &cfg);
 
     // 1. Live context 250k on claude-sonnet-5-5 triggers warm BRT Compact warning.
@@ -245,7 +245,7 @@ fn cli_statusline_json_surfaces_compact_warning_and_metric_toggles() {
     assert!(!joined_no_hit.contains("hit "), "{joined_no_hit}");
     assert!(joined_no_hit.contains("compact"), "{joined_no_hit}");
 
-    // 3. Low context 30k causes BRT Defer -> hidden cleanly under intuitive_warning = true.
+    // 3. Low context 30k causes BRT Defer -> hidden cleanly under hide_defer_advice = true.
     write_claude_transcript(
         &env,
         "claude-sl",
@@ -270,7 +270,10 @@ fn cli_statusline_json_surfaces_compact_warning_and_metric_toggles() {
 #[test]
 fn cli_run_adaptive_injects_observed_autocompact_window() {
     let env = TestEnv::new();
-    let mock = env.write_mock_script("mock-claude.sh", "#!/bin/sh\nprintf 'ARGS: %s\\n' \"$*\"\n");
+    let mock = env.write_mock_script(
+        "mock-claude.sh",
+        "#!/bin/sh\nif [ \"$1\" = '--version' ]; then echo '2.1.335 (Claude Code)'; exit; fi\nprintf 'ARGS: %s\\n' \"$*\"\n",
+    );
     env.run_ok(&[
         "add",
         "claude",
@@ -282,6 +285,7 @@ fn cli_run_adaptive_injects_observed_autocompact_window() {
 
     let mut cfg = load_config(&env);
     cfg.autocompact.mode = AutocompactMode::Adaptive;
+    cfg.autocompact.payback_turns = 40;
     write_config(&env, &cfg);
 
     // Observed 200k window on claude/claude-opus-5-5 caps `--autocompact` below 184k (92% of 200k).
@@ -290,6 +294,18 @@ fn cli_run_adaptive_injects_observed_autocompact_window() {
     let mut ses = SessionTelemetrySummary {
         session_id: "ses-obs".to_owned(),
         model: Some("claude-opus-5-5".to_owned()),
+        native_compactions: [70_000, 80_000]
+            .into_iter()
+            .map(
+                |residual_tokens| toly_core::telemetry::NativeCompactionObservation {
+                    model: "claude-opus-5-5".to_owned(),
+                    cli_version: "2.1.335".to_owned(),
+                    context_window: 200_000,
+                    residual_tokens,
+                    turn_growth_tokens: 10_000,
+                },
+            )
+            .collect(),
         ..SessionTelemetrySummary::default()
     };
     ses.record_turn(
@@ -323,7 +339,7 @@ fn cli_run_adaptive_injects_observed_autocompact_window() {
         .and_then(|val| val.parse().ok())
         .expect("autocompact threshold arg");
     assert!(
-        (100_000..=184_000).contains(&tokens),
+        (110_000..=184_000).contains(&tokens),
         "expected calibrated 200k window threshold, got {tokens} in `{out}`"
     );
 }
@@ -357,20 +373,14 @@ fn write_codex_rollout(
 
 #[cfg(unix)]
 #[test]
-fn cli_run_codex_adaptive_vs_observe_resume_rpc_and_records_telemetry() {
+fn cli_run_codex_adaptive_and_observe_resume_without_rpc() {
     let env = TestEnv::new();
     let mock = env.write_mock_script(
         "mock-codex.sh",
         "#!/bin/sh\n\
 if [ \"$1\" = \"app-server\" ]; then\n\
-  while IFS= read -r line; do\n\
-    case \"$line\" in\n\
-      *'\"method\":\"initialize\"'*) printf '{\"id\":1,\"result\":{}}\\n' ;;\n\
-      *'\"method\":\"thread/resume\"'*) printf '{\"id\":2,\"result\":{}}\\n' ;;\n\
-      *'\"method\":\"thread/compact/start\"'*) printf '{\"id\":3,\"result\":{}}\\n{\"method\":\"thread/compacted\",\"params\":{\"threadId\":\"ses-codex-1\",\"turnId\":\"turn-1\"}}\\n'; exit 0 ;;\n\
-    esac\n\
-  done\n\
-  exit 0\n\
+  touch \"$0.rpc\"\n\
+  exit 1\n\
 fi\n\
 printf 'CODEX_RESUMED:%s\\n' \"$*\"\n",
     );
@@ -391,7 +401,7 @@ printf 'CODEX_RESUMED:%s\\n' \"$*\"\n",
     assert_eq!(store_obs.compaction_events[0].decision, "compact");
     assert!(!store_obs.compaction_events[0].external_triggered);
 
-    // 2. Adaptive mode runs thread/compact/start RPC over stdio and records `triggered`.
+    // Adaptive mode also leaves execution to the provider's native compaction.
     cfg.autocompact.mode = AutocompactMode::Adaptive;
     write_config(&env, &cfg);
 
@@ -401,8 +411,13 @@ printf 'CODEX_RESUMED:%s\\n' \"$*\"\n",
     let store_adapt = TelemetryStore::load(&telemetry_path).expect("load telemetry store");
     assert_eq!(store_adapt.compaction_events.len(), 2);
     let last_ev = store_adapt.compaction_events.last().expect("event");
-    assert_eq!(last_ev.decision, "triggered");
-    assert!(last_ev.external_triggered);
+    assert_eq!(last_ev.decision, "compact");
+    assert!(!last_ev.external_triggered);
+    assert!(!std::path::Path::new(&format!("{mock}.rpc")).exists());
+    assert!(
+        !adapt_out.contains("model_auto_compact_token_limit"),
+        "{adapt_out}"
+    );
     assert!(last_ev.estimated_savings_usd.is_some_and(|u| u > 0.0));
 }
 

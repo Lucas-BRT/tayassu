@@ -9,7 +9,7 @@ use std::path::Path;
 use std::str::FromStr;
 use std::time::Duration;
 use toly_core::{
-    AccountConfig, AccountId, AutocompactMode, BrtConfig, ChainName, DEFAULT_BRT_REMAINING_TURNS,
+    AccountConfig, AccountId, AutocompactMode, BrtConfig, ChainName, DEFAULT_BRT_PAYBACK_TURNS,
     FallbackTarget, ModelName, ModelProfileOverride, ModelTelemetryProfile, ProviderKind,
     SelectionPolicy, Shade, default_model_profile, model_profile_key,
 };
@@ -669,16 +669,16 @@ const fn default_ttl_secs() -> u64 {
     300
 }
 
-const fn default_warm_margin() -> u64 {
+const fn default_warm_min_savings() -> u64 {
     10_000
 }
 
-const fn default_cold_margin() -> u64 {
+const fn default_cold_min_savings() -> u64 {
     2_000
 }
 
-const fn default_remaining_turns() -> u64 {
-    DEFAULT_BRT_REMAINING_TURNS
+const fn default_payback_turns() -> u64 {
+    DEFAULT_BRT_PAYBACK_TURNS
 }
 
 /// Automatic compaction and passive telemetry observation policy.
@@ -687,21 +687,21 @@ const fn default_remaining_turns() -> u64 {
 pub struct AutocompactSettings {
     /// Default mode when no provider or account override matches.
     pub mode: AutocompactMode,
-    /// Intuitive mode: stay silent on `Defer`, warn only when exact `(provider, model, account)` BRT says `Compact`.
+    /// Hide `Defer` diagnostics in `toly telemetry` and show only `Compact` advice.
     #[serde(default = "default_true")]
-    pub intuitive_warning: bool,
+    pub hide_defer_advice: bool,
     /// Provider prompt-cache TTL in seconds (used by BRT cold/warm detection).
     #[serde(default = "default_ttl_secs")]
     pub provider_ttl_secs: u64,
     /// Required net saving (in equivalent input tokens) when cache is warm.
-    #[serde(default = "default_warm_margin")]
-    pub warm_margin_units: u64,
+    #[serde(default = "default_warm_min_savings")]
+    pub warm_min_savings_eq: u64,
     /// Required net saving (in equivalent input tokens) when cache TTL has expired.
-    #[serde(default = "default_cold_margin")]
-    pub cold_margin_units: u64,
-    /// Estimated remaining turns horizon used for passive/resume BRT evaluation.
-    #[serde(default = "default_remaining_turns")]
-    pub remaining_turns: u64,
+    #[serde(default = "default_cold_min_savings")]
+    pub cold_min_savings_eq: u64,
+    /// Post-compaction payback horizon (in turns) used for BRT evaluation.
+    #[serde(default = "default_payback_turns")]
+    pub payback_turns: u64,
     /// Per-provider overrides keyed by canonical provider id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub providers: BTreeMap<ProviderKind, AutocompactMode>,
@@ -717,11 +717,11 @@ impl Default for AutocompactSettings {
     fn default() -> Self {
         Self {
             mode: AutocompactMode::default(),
-            intuitive_warning: true,
+            hide_defer_advice: true,
             provider_ttl_secs: default_ttl_secs(),
-            warm_margin_units: default_warm_margin(),
-            cold_margin_units: default_cold_margin(),
-            remaining_turns: default_remaining_turns(),
+            warm_min_savings_eq: default_warm_min_savings(),
+            cold_min_savings_eq: default_cold_min_savings(),
+            payback_turns: default_payback_turns(),
             providers: BTreeMap::new(),
             accounts: BTreeMap::new(),
             models: BTreeMap::new(),
@@ -746,8 +746,8 @@ impl AutocompactSettings {
     pub fn brt_config(&self) -> BrtConfig {
         BrtConfig {
             provider_ttl_secs: self.provider_ttl_secs,
-            warm_margin_units: self.warm_margin_units as f64,
-            cold_margin_units: self.cold_margin_units as f64,
+            warm_min_savings_eq: self.warm_min_savings_eq as f64,
+            cold_min_savings_eq: self.cold_min_savings_eq as f64,
             ..BrtConfig::default()
         }
     }
@@ -766,14 +766,14 @@ impl AutocompactSettings {
         if self.provider_ttl_secs != defaults.provider_ttl_secs {
             profile.cache_ttl_secs = self.provider_ttl_secs;
         }
-        if self.warm_margin_units != defaults.warm_margin_units {
-            profile.warm_margin_units = self.warm_margin_units as f64;
+        if self.warm_min_savings_eq != defaults.warm_min_savings_eq {
+            profile.warm_min_savings_eq = self.warm_min_savings_eq as f64;
         }
-        if self.cold_margin_units != defaults.cold_margin_units {
-            profile.cold_margin_units = self.cold_margin_units as f64;
+        if self.cold_min_savings_eq != defaults.cold_min_savings_eq {
+            profile.cold_min_savings_eq = self.cold_min_savings_eq as f64;
         }
-        if self.remaining_turns != defaults.remaining_turns {
-            profile.remaining_turns = self.remaining_turns;
+        if self.payback_turns != defaults.payback_turns {
+            profile.payback_turns = self.payback_turns;
         }
         if let Some(provider_ovr) = self.models.get(&format!("{provider}/*")) {
             profile = provider_ovr.apply_to(&profile);

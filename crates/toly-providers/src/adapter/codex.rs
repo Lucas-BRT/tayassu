@@ -300,7 +300,51 @@ impl crate::provider::SessionCatalog for CodexAdapter {
     }
 }
 
+/// Codex native compaction limit, in tokens.
+const CODEX_AUTOCOMPACT_KEY: &str = "model_auto_compact_token_limit";
+
 impl LaunchRules for CodexAdapter {
+    fn allows_autocompact_override(
+        &self,
+        profile: &ProfileEnvironment,
+        cwd: &std::path::Path,
+    ) -> bool {
+        let profile_config = profile.state_root().join("config.toml");
+        std::iter::once(profile_config)
+            .chain(cwd.ancestors().map(|dir| dir.join(".codex/config.toml")))
+            .all(|path| match std::fs::read_to_string(path) {
+                Ok(config) => !config.contains(CODEX_AUTOCOMPACT_KEY),
+                Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+            })
+    }
+
+    fn autocompact_profile_model(&self, profile: &ProfileEnvironment) -> Option<String> {
+        let config = std::fs::read_to_string(profile.state_root().join("config.toml")).ok()?;
+        let config = config.parse::<toml::Table>().ok()?;
+        config.get("model")?.as_str().map(str::to_owned)
+    }
+
+    fn allows_autocompact_resume(&self, profile: &ProfileEnvironment, args: &[String]) -> bool {
+        args.iter().any(|arg| arg == CODEX_NO_DAEMON_ARG)
+            || !profile
+                .state_root()
+                .join("app-server-control/app-server-control.sock")
+                .exists()
+    }
+
+    fn autocompact_window_args(&self, existing_args: &[String], target_tokens: u64) -> Vec<String> {
+        if existing_args
+            .iter()
+            .any(|arg| arg.contains(CODEX_AUTOCOMPACT_KEY))
+        {
+            return Vec::new();
+        }
+        vec![
+            "-c".to_owned(),
+            format!("{CODEX_AUTOCOMPACT_KEY}={target_tokens}"),
+        ]
+    }
+
     /// `--model` belongs after the `resume` subcommand when resuming a session.
     fn model_option_index(&self, args: &[String]) -> usize {
         usize::from(

@@ -1,18 +1,15 @@
-//! Observe and adaptive BRT compaction evaluation before resuming a session.
+//! Observe BRT decisions and configure provider-native automatic compaction.
 
 use crate::run::session::Console;
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use std::path::Path;
-use std::sync::mpsc::{self, RecvTimeoutError};
-use std::thread::{self, JoinHandle};
+use std::process::Command;
 use std::time::Duration;
 use toly_core::{
     AccountConfig, AutocompactMode, CompactionDecision, ModelTelemetryProfile, ResumeMode,
-    SessionId, SessionTelemetrySummary, model_profile_key,
+    SessionTelemetrySummary, model_profile_key,
 };
-use toly_providers::{
-    AdapterRegistry, CompactionOutcome, CompactionRequest, ProfileEnvironment, ProviderAdapter,
-};
+use toly_providers::{ProfileEnvironment, ProviderAdapter};
 use toly_store::{
     AppConfig, CompactionEventRecord, ObservedModelStats, ProjectConfig, TelemetryStore,
     resolve_autocompact_mode,
@@ -22,177 +19,17 @@ use tracing::{debug, info};
 
 /// Maximum newest sessions scanned when evaluating BRT before a resume launch.
 const RESUME_TELEMETRY_SCAN_LIMIT: usize = 5;
-/// Fallback window fraction (`85%`) when BRT does not specify an earlier warm trigger.
-const ADAPTIVE_FALLBACK_WINDOW_PCT: u64 = 85;
-/// Upper safety cap (`92%`) matching the native ceiling.
-const ADAPTIVE_NATIVE_CAP_PCT: u64 = 92;
-/// Poll interval for the live adaptive compaction watcher during interactive runs.
-const LIVE_WATCH_INTERVAL: Duration = Duration::from_secs(15);
+/// Maximum time spent identifying a CLI for which calibration data already exists.
+const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(1);
+/// Maximum captured bytes per stream from a CLI version probe.
+const VERSION_PROBE_BYTES: u64 = 4096;
 
-/// Background watcher that checks active session telemetry while an agent runs and
-/// triggers non-disruptive control-socket compaction when `Adaptive` BRT recommends it.
-pub(crate) struct LiveCompactionWatcher {
-    stop_tx: mpsc::Sender<()>,
-    handle: Option<JoinHandle<()>>,
-}
-
-impl LiveCompactionWatcher {
-    /// Starts the watcher when effective mode is `Adaptive` and the provider supports live sockets.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn start(
-        config: &AppConfig,
-        project: Option<&ProjectConfig>,
-        account: &AccountConfig,
-        cli_override: Option<AutocompactMode>,
-        profile: &ProfileEnvironment,
-        executable: &Path,
-        started_at: DateTime<Utc>,
-        telemetry_path: Option<&Path>,
-    ) -> Option<Self> {
-        let resolved = resolve_autocompact_mode(
-            &config.autocompact,
-            project.and_then(|proj| proj.autocompact.as_ref()),
-            cli_override,
-            account.provider,
-            &account.id,
-        );
-        if resolved.effective != AutocompactMode::Adaptive {
-            return None;
-        }
-        let supports_live = AdapterRegistry
-            .adapter_for(account.provider)
-            .compaction_control()
-            .is_some_and(toly_providers::CompactionControl::supports_live_socket_compaction);
-        if !supports_live {
-            return None;
-        }
-
-        let (stop_tx, stop_rx) = mpsc::channel();
-        let autocompact = config.autocompact.clone();
-        let account = account.clone();
-        let profile = profile.clone();
-        let executable = executable.to_path_buf();
-        let telemetry_path = telemetry_path.map(Path::to_path_buf);
-
-        let handle = thread::spawn(move || {
-            let mut last_attempted_turns: u64 = 0;
-            loop {
-                match stop_rx.recv_timeout(LIVE_WATCH_INTERVAL) {
-                    Ok(()) | Err(RecvTimeoutError::Disconnected) => break,
-                    Err(RecvTimeoutError::Timeout) => {
-                        poll_live_compaction(
-                            &autocompact,
-                            &account,
-                            &profile,
-                            &executable,
-                            started_at,
-                            telemetry_path.as_deref(),
-                            &mut last_attempted_turns,
-                        );
-                    }
-                }
-            }
-        });
-
-        Some(Self {
-            stop_tx,
-            handle: Some(handle),
-        })
-    }
-}
-
-impl Drop for LiveCompactionWatcher {
-    fn drop(&mut self) {
-        let _ = self.stop_tx.send(());
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
-        }
-    }
-}
-
-fn poll_live_compaction(
-    autocompact: &toly_store::AutocompactSettings,
-    account: &AccountConfig,
-    profile: &ProfileEnvironment,
-    executable: &Path,
-    started_at: DateTime<Utc>,
-    telemetry_path: Option<&Path>,
-    last_attempted_turns: &mut u64,
-) {
-    let summary = collect_account_telemetry(account, profile, 1);
-    let Some(session) = summary.recent_sessions.first() else {
-        return;
-    };
-    if session.turns <= *last_attempted_turns
-        || session.last_activity.is_none_or(|ts| ts < started_at)
-    {
-        return;
-    }
-    let observed = observed_stats_for(telemetry_path, account.provider, session.model.as_deref());
-    let (profile_cfg, _) = autocompact.resolve_model_profile_with_observed(
-        account.provider,
-        session.model.as_deref(),
-        observed.as_ref(),
-    );
-    let now = Utc::now();
-    let Some(decision) = session.evaluate_brt_with_profile(now, &profile_cfg) else {
-        return;
-    };
-    let CompactionDecision::Compact { .. } = decision else {
-        return;
-    };
-    let Some(session_id) = extract_thread_session_id(&session.session_id) else {
-        return;
-    };
-    let adapter = AdapterRegistry.adapter_for(account.provider);
-    let Some(control) = adapter.compaction_control() else {
-        return;
-    };
-    let req = CompactionRequest {
-        executable,
-        profile,
-        session_id: &session_id,
-        caller: &Console,
-    };
-    *last_attempted_turns = session.turns;
-    let triggered = match control.trigger_live_compaction(&req) {
-        Ok(CompactionOutcome::Triggered) => {
-            info!(account = %account.id, session = %session.session_id, "live compaction confirmed");
-            true
-        }
-        Ok(CompactionOutcome::NotSupported { reason }) => {
-            tracing::debug!(account = %account.id, session = %session.session_id, reason, "live compaction declined");
-            false
-        }
-        Err(error) => {
-            tracing::debug!(account = %account.id, session = %session.session_id, %error, "live compaction could not be confirmed");
-            false
-        }
-    };
-    if let Some(path) = telemetry_path {
-        record_autocompact_event(
-            path,
-            now,
-            account,
-            session,
-            AutocompactMode::Adaptive,
-            decision,
-            &profile_cfg,
-            triggered,
-        );
-    }
-}
-
-fn extract_thread_session_id(raw: &str) -> Option<SessionId> {
-    if raw.starts_with("rollout-") && raw.len() > 36 {
-        let tail = &raw[raw.len() - 36..];
-        if tail.bytes().filter(|&b| b == b'-').count() == 4
-            && let Ok(id) = SessionId::parse(tail)
-        {
-            return Some(id);
-        }
-    }
-    SessionId::parse(raw).ok()
+pub(crate) struct NativeCompactionLaunch<'a> {
+    pub(crate) profile: &'a ProfileEnvironment,
+    pub(crate) cwd: &'a Path,
+    pub(crate) executable: &'a Path,
+    pub(crate) resume: Option<&'a ResumeMode>,
+    pub(crate) resumed_session: Option<&'a SessionTelemetrySummary>,
 }
 
 /// Computes provider-specific adaptive autocompact CLI arguments when `mode == Adaptive`.
@@ -206,6 +43,7 @@ pub(crate) fn adaptive_autocompact_args(
     adapter: &dyn ProviderAdapter,
     existing_args: &[String],
     telemetry_path: Option<&Path>,
+    launch: &NativeCompactionLaunch<'_>,
 ) -> Vec<String> {
     let resolved = resolve_autocompact_mode(
         &config.autocompact,
@@ -220,30 +58,124 @@ pub(crate) fn adaptive_autocompact_args(
     let Some(rules) = adapter.launch_rules() else {
         return Vec::new();
     };
-    let observed = observed_stats_for(telemetry_path, account.provider, model);
+    let resumed_context = launch
+        .resumed_session
+        .and_then(|session| session.latest_context);
+    if !rules.allows_autocompact_override(launch.profile, launch.cwd)
+        || (launch.resume.is_some()
+            && (resumed_context.is_none()
+                || !rules.allows_autocompact_resume(launch.profile, existing_args)))
+    {
+        return Vec::new();
+    }
+    let configured_model = rules.autocompact_profile_model(launch.profile);
+    let Some(model) = model
+        .or_else(|| {
+            launch
+                .resumed_session
+                .and_then(|session| session.model.as_deref())
+        })
+        .or(configured_model.as_deref())
+    else {
+        return Vec::new();
+    };
+    let Some(store) = telemetry_path.and_then(|path| TelemetryStore::load(path).ok()) else {
+        return Vec::new();
+    };
+    let samples = store.native_compaction_observations(account.provider, model);
+    if samples.clone().next().is_none() {
+        return Vec::new();
+    }
+    let Some(version) = cli_version(launch) else {
+        return Vec::new();
+    };
     let (profile_cfg, _) = config.autocompact.resolve_model_profile_with_observed(
         account.provider,
-        model,
-        observed.as_ref(),
+        Some(model),
+        store
+            .models
+            .get(&model_profile_key(account.provider, model)),
     );
-    let cap = profile_cfg
-        .context_window
-        .saturating_mul(ADAPTIVE_NATIVE_CAP_PCT)
-        / 100;
-    let target = profile_cfg
-        .warm_trigger_tokens()
-        .unwrap_or_else(|| {
-            profile_cfg
-                .context_window
-                .saturating_mul(ADAPTIVE_FALLBACK_WINDOW_PCT)
-                / 100
-        })
-        .min(cap);
+    let Some(target) =
+        profile_cfg.calibrated_native_limit(samples.filter(|sample| sample.cli_version == version))
+    else {
+        return Vec::new();
+    };
+    if resumed_context.is_some_and(|context| {
+        context.context_tokens >= target
+            || context.context_window != Some(profile_cfg.context_window)
+    }) {
+        return Vec::new();
+    }
     let extra = rules.autocompact_window_args(existing_args, target);
     if !extra.is_empty() {
         info!(account = %account.id, ?extra, "injected adaptive autocompact launch options");
     }
     extra
+}
+
+/// Persists calibration learned during the launch, including launches without a status line.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn record_native_compactions_after_exit(
+    config: &AppConfig,
+    project: Option<&ProjectConfig>,
+    account: &AccountConfig,
+    cli_override: Option<AutocompactMode>,
+    profile: &ProfileEnvironment,
+    started_at: chrono::DateTime<Utc>,
+    telemetry_path: &Path,
+) {
+    let mode = resolve_autocompact_mode(
+        &config.autocompact,
+        project.and_then(|proj| proj.autocompact.as_ref()),
+        cli_override,
+        account.provider,
+        &account.id,
+    );
+    if !mode.effective.collects_telemetry() {
+        return;
+    }
+    let summary = collect_account_telemetry(account, profile, RESUME_TELEMETRY_SCAN_LIMIT);
+    let mut sessions = summary
+        .recent_sessions
+        .iter()
+        .filter(|session| {
+            !session.native_compactions.is_empty()
+                && session.last_activity.is_some_and(|time| time >= started_at)
+        })
+        .peekable();
+    if sessions.peek().is_none() {
+        return;
+    }
+    let now = Utc::now();
+    if let Err(error) = TelemetryStore::update_locked(telemetry_path, |store| {
+        for session in sessions {
+            store.record_session_snapshot(&account.id, account.provider, session, now);
+        }
+    }) {
+        debug!(%error, "failed to store native compaction observations");
+    }
+}
+
+fn cli_version(launch: &NativeCompactionLaunch<'_>) -> Option<String> {
+    let mut command = Command::new(launch.executable);
+    command.arg("--version").current_dir(launch.cwd);
+    launch.profile.apply_to_command(&mut command);
+    let output = toly_providers::process::run_bounded_output(
+        &mut command,
+        VERSION_PROBE_TIMEOUT,
+        VERSION_PROBE_BYTES,
+        "provider CLI version",
+        &Console,
+    )
+    .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .split_whitespace()
+        .find(|part| part.starts_with(|ch: char| ch.is_ascii_digit()) && part.contains('.'))
+        .map(str::to_owned)
 }
 
 fn observed_stats_for(
@@ -260,8 +192,7 @@ fn observed_stats_for(
         .cloned()
 }
 
-/// Evaluates BRT on the target session when `AutocompactMode` is `Observe` or `Adaptive`,
-/// and requests external compaction when `Adaptive` recommends it and the provider supports it.
+/// Records the BRT decision for a resumed session. The provider compacts natively.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn evaluate_before_resume(
     config: &AppConfig,
@@ -269,14 +200,10 @@ pub(crate) fn evaluate_before_resume(
     account: &AccountConfig,
     cli_override: Option<AutocompactMode>,
     profile: &ProfileEnvironment,
-    adapter: &dyn ProviderAdapter,
-    executable: &Path,
     resume: Option<&ResumeMode>,
     telemetry_path: Option<&Path>,
-) {
-    let Some(resume_mode) = resume else {
-        return;
-    };
+) -> Option<SessionTelemetrySummary> {
+    let resume_mode = resume?;
     let resolved = resolve_autocompact_mode(
         &config.autocompact,
         project.and_then(|proj| proj.autocompact.as_ref()),
@@ -285,13 +212,11 @@ pub(crate) fn evaluate_before_resume(
         &account.id,
     );
     if !resolved.effective.collects_telemetry() {
-        return;
+        return None;
     }
 
     let summary = collect_account_telemetry(account, profile, RESUME_TELEMETRY_SCAN_LIMIT);
-    let Some(session) = target_session(&summary.recent_sessions, resume_mode) else {
-        return;
-    };
+    let session = target_session(&summary.recent_sessions, resume_mode)?;
     let observed = observed_stats_for(telemetry_path, account.provider, session.model.as_deref());
     let (profile_cfg, _) = config.autocompact.resolve_model_profile_with_observed(
         account.provider,
@@ -300,10 +225,9 @@ pub(crate) fn evaluate_before_resume(
     );
     let now = Utc::now();
     let Some(decision) = session.evaluate_brt_with_profile(now, &profile_cfg) else {
-        return;
+        return Some(session.clone());
     };
 
-    let mut external_triggered = false;
     match decision {
         CompactionDecision::Compact {
             expected_delta_units,
@@ -319,32 +243,6 @@ pub(crate) fn evaluate_before_resume(
                 cache_cold,
                 "BRT recommends compaction before resume"
             );
-            if resolved.effective == AutocompactMode::Adaptive
-                && let Some(control) = adapter.compaction_control()
-                && control.supports_external_compaction()
-                && let Ok(session_id) = SessionId::parse(&session.session_id)
-            {
-                let req = CompactionRequest {
-                    executable,
-                    profile,
-                    session_id: &session_id,
-                    caller: &Console,
-                };
-                match control.trigger_compaction(&req) {
-                    Ok(CompactionOutcome::Triggered) => {
-                        external_triggered = true;
-                        info!(
-                            account = %account.id,
-                            session = %session.session_id,
-                            "external compaction triggered before resume"
-                        );
-                    }
-                    Ok(CompactionOutcome::NotSupported { reason }) => {
-                        debug!(reason, "external compaction not supported for this session");
-                    }
-                    Err(err) => debug!(%err, "external compaction request failed"),
-                }
-            }
         }
         CompactionDecision::Defer {
             reason,
@@ -371,9 +269,10 @@ pub(crate) fn evaluate_before_resume(
             resolved.effective,
             decision,
             &profile_cfg,
-            external_triggered,
+            false,
         );
     }
+    Some(session.clone())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -459,9 +358,14 @@ fn target_session<'a>(
 ) -> Option<&'a SessionTelemetrySummary> {
     match resume {
         ResumeMode::Last => sessions.first(),
-        ResumeMode::Id(id) => sessions
-            .iter()
-            .find(|ses| ses.session_id == id.as_str() || ses.session_id.starts_with(id.as_str())),
+        ResumeMode::Id(id) => sessions.iter().find(|ses| {
+            ses.session_id == id.as_str()
+                || (ses.session_id.starts_with("rollout-")
+                    && ses
+                        .session_id
+                        .strip_suffix(id.as_str())
+                        .is_some_and(|prefix| prefix.ends_with('-')))
+        }),
         ResumeMode::Picker => None,
     }
 }
@@ -486,7 +390,7 @@ mod tests {
             target_session(&sessions, &ResumeMode::Last).map(|s| s.session_id.as_str()),
             Some("ses_new")
         );
-        let id = SessionId::parse("ses_old").expect("valid");
+        let id = toly_core::SessionId::parse("ses_old").expect("valid");
         assert_eq!(
             target_session(&sessions, &ResumeMode::Id(id)).map(|s| s.session_id.as_str()),
             Some("ses_old")
@@ -542,133 +446,5 @@ mod tests {
         );
         assert_eq!(not_triggered.decision, "compact");
         assert!(!not_triggered.external_triggered);
-    }
-
-    #[test]
-    fn cli_override_sets_autocompact_mode_above_or_below_config() {
-        use toly_core::{AccountId, ProviderKind};
-        use toly_providers::AdapterRegistry;
-
-        let account = AccountConfig::new(
-            "claude-work".parse::<AccountId>().expect("id"),
-            ProviderKind::Claude,
-            "Work".parse().expect("label"),
-        );
-        let adapter = AdapterRegistry.adapter_for(ProviderKind::Claude);
-
-        let mut cfg = AppConfig::default();
-        cfg.autocompact.mode = AutocompactMode::Adaptive;
-        assert_ne!(
-            adaptive_autocompact_args(
-                &cfg,
-                None,
-                &account,
-                None,
-                None,
-                adapter.as_ref(),
-                &[],
-                None,
-            ),
-            Vec::<String>::new()
-        );
-        assert_eq!(
-            adaptive_autocompact_args(
-                &cfg,
-                None,
-                &account,
-                Some(AutocompactMode::Observe),
-                None,
-                adapter.as_ref(),
-                &[],
-                None,
-            ),
-            Vec::<String>::new()
-        );
-
-        cfg.autocompact.mode = AutocompactMode::Native;
-        assert_ne!(
-            adaptive_autocompact_args(
-                &cfg,
-                None,
-                &account,
-                Some(AutocompactMode::Adaptive),
-                None,
-                adapter.as_ref(),
-                &[],
-                None,
-            ),
-            Vec::<String>::new()
-        );
-    }
-
-    #[test]
-    fn live_watcher_starts_only_for_adaptive_live_socket_providers_and_extracts_rollout_id() {
-        use toly_core::{AccountId, ProviderKind};
-        use toly_providers::{IsolationStrategy, ProfileEnvironment};
-
-        let claude = AccountConfig::new(
-            "claude-work".parse::<AccountId>().expect("id"),
-            ProviderKind::Claude,
-            "Work".parse().expect("label"),
-        );
-        let codex = AccountConfig::new(
-            "codex-work".parse::<AccountId>().expect("id"),
-            ProviderKind::Codex,
-            "Codex".parse().expect("label"),
-        );
-        let profile = ProfileEnvironment::new(
-            std::path::PathBuf::from("/tmp/toly-watch-test"),
-            IsolationStrategy::NativeEnvVar {
-                var_name: "CODEX_HOME",
-            },
-        );
-
-        let mut cfg = AppConfig::default();
-        cfg.autocompact.mode = AutocompactMode::Adaptive;
-        assert!(
-            LiveCompactionWatcher::start(
-                &cfg,
-                None,
-                &claude,
-                None,
-                &profile,
-                Path::new("claude"),
-                Utc::now(),
-                None,
-            )
-            .is_none()
-        );
-        assert!(
-            LiveCompactionWatcher::start(
-                &cfg,
-                None,
-                &codex,
-                Some(AutocompactMode::Observe),
-                &profile,
-                Path::new("codex"),
-                Utc::now(),
-                None,
-            )
-            .is_none()
-        );
-
-        let watcher = LiveCompactionWatcher::start(
-            &cfg,
-            None,
-            &codex,
-            None,
-            &profile,
-            Path::new("codex"),
-            Utc::now(),
-            None,
-        )
-        .expect("codex adaptive watcher");
-        drop(watcher);
-
-        let extracted = extract_thread_session_id(
-            "rollout-2026-12-01T19-00-01-01a23442-f554-7b30-a605-bd5f8417fe6d",
-        )
-        .expect("uuid suffix");
-        assert_eq!(extracted.as_str(), "01a23442-f554-7b30-a605-bd5f8417fe6d");
     }
 }

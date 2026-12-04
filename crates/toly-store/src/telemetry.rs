@@ -81,6 +81,8 @@ pub struct RecordedSessionTelemetry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reported_context_window: Option<u64>,
     pub compaction_count: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub native_compactions: Vec<toly_core::telemetry::NativeCompactionObservation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avg_ttft_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -433,6 +435,19 @@ impl TelemetryStore {
         self.models = grouped;
     }
 
+    /// Returns confirmed post-compaction readings for one provider and model.
+    pub fn native_compaction_observations<'a>(
+        &'a self,
+        provider: ProviderKind,
+        model: &'a str,
+    ) -> impl Iterator<Item = &'a toly_core::telemetry::NativeCompactionObservation> + Clone {
+        self.sessions
+            .values()
+            .filter(move |session| session.provider == provider)
+            .flat_map(|session| &session.native_compactions)
+            .filter(move |sample| sample.model.eq_ignore_ascii_case(model))
+    }
+
     /// Aggregates session medians and BRT evaluation counts per `<provider>/<model>` key.
     #[must_use]
     pub fn calibration_report(&self) -> BTreeMap<String, ModelCalibrationSummary> {
@@ -656,7 +671,11 @@ impl TelemetryStore {
             let new_peak = existing.peak_context_tokens.max(observed_peak);
             let new_compactions = existing.compaction_count.max(compactions);
             let new_window = reported_window.or(existing.reported_context_window);
-            let unchanged = existing.turns == session.turns
+            let refresh_compactions = session.turns >= existing.turns
+                && !session.native_compactions.is_empty()
+                && existing.native_compactions != session.native_compactions;
+            let unchanged = !refresh_compactions
+                && existing.turns == session.turns
                 && existing.usage == session.usage
                 && existing.peak_context_tokens == new_peak
                 && existing.compaction_count == new_compactions
@@ -674,6 +693,11 @@ impl TelemetryStore {
             existing.peak_context_tokens = new_peak;
             existing.reported_context_window = new_window;
             existing.compaction_count = new_compactions;
+            if refresh_compactions {
+                existing
+                    .native_compactions
+                    .clone_from(&session.native_compactions);
+            }
             existing.avg_ttft_ms = session.avg_ttft_ms.or(existing.avg_ttft_ms);
             existing.reported_cost_usd = session.reported_cost_usd.or(existing.reported_cost_usd);
             existing.updated_at = now;
@@ -694,6 +718,7 @@ impl TelemetryStore {
                 peak_context_tokens: observed_peak,
                 reported_context_window: reported_window,
                 compaction_count: compactions,
+                native_compactions: session.native_compactions.clone(),
                 avg_ttft_ms: session.avg_ttft_ms,
                 reported_cost_usd: session.reported_cost_usd,
                 updated_at: now,
