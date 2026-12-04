@@ -6,17 +6,11 @@ mod editor;
 mod tests;
 mod view;
 
+use crate::tui::view::{SELECTION_POLICIES, is_ctrl_c, policy_description, stepped};
 use crossterm::event::{KeyCode, KeyModifiers};
 use toly_core::{AccountId, ChainName, ProviderKind, SelectionPolicy};
 
 pub(super) use view::RoutingFrame;
-
-/// The policies, in the order the screen offers them.
-const POLICIES: [SelectionPolicy; 3] = [
-    SelectionPolicy::MostQuota,
-    SelectionPolicy::Priority,
-    SelectionPolicy::SoonestReset,
-];
 
 /// The preferred account of one provider in the project.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,6 +63,24 @@ pub(crate) enum RoutingChange {
     DeleteChain(ChainName),
 }
 
+impl RoutingChange {
+    /// Confirmation message naming whether this edit wrote `.toly.toml` or global `config.toml`.
+    pub(super) fn saved_notice(&self) -> String {
+        match self {
+            Self::ProjectPolicy(_) | Self::ProjectChain(_) | Self::Preferred(_, _) => {
+                "Saved to project .toly.toml.".to_owned()
+            }
+            Self::GlobalPolicy(_) => "Saved to global config.toml.".to_owned(),
+            Self::SaveChain { name, .. } => {
+                format!("Saved global chain '{name}' to config.toml.")
+            }
+            Self::DeleteChain(name) => {
+                format!("Deleted global chain '{name}' from config.toml.")
+            }
+        }
+    }
+}
+
 /// A line of the settings tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Setting {
@@ -77,6 +89,12 @@ enum Setting {
     /// The preference at this place of [`RoutingView::preferences`].
     Preferred(usize),
     GlobalPolicy,
+}
+
+impl Setting {
+    const fn is_global(self) -> bool {
+        matches!(self, Self::GlobalPolicy)
+    }
 }
 
 impl RoutingView {
@@ -101,13 +119,17 @@ impl RoutingView {
         match setting {
             Setting::ProjectPolicy => {
                 offer(
-                    format!("the global one ({})", self.global_policy),
+                    format!(
+                        "inherit global ({} — {})",
+                        self.global_policy,
+                        policy_description(self.global_policy)
+                    ),
                     RoutingChange::ProjectPolicy(None),
                     self.project_policy.is_none(),
                 );
-                for policy in POLICIES {
+                for policy in SELECTION_POLICIES {
                     offer(
-                        policy.to_string(),
+                        format!("{policy} — {}", policy_description(policy)),
                         RoutingChange::ProjectPolicy(Some(policy)),
                         self.project_policy == Some(policy),
                     );
@@ -145,9 +167,9 @@ impl RoutingView {
                 }
             }
             Setting::GlobalPolicy => {
-                for policy in POLICIES {
+                for policy in SELECTION_POLICIES {
                     offer(
-                        policy.to_string(),
+                        format!("{policy} — {}", policy_description(policy)),
                         RoutingChange::GlobalPolicy(policy),
                         self.global_policy == policy,
                     );
@@ -202,14 +224,6 @@ pub(super) struct RoutingState {
     notice: Option<String>,
 }
 
-/// The place one step from `at` among `count`, wrapping around.
-fn stepped(at: usize, count: usize, forward: bool) -> usize {
-    if count == 0 {
-        return 0;
-    }
-    (at + if forward { 1 } else { count - 1 }) % count
-}
-
 impl RoutingState {
     /// Starts the screen over, before its settings are read.
     pub(super) fn open(&mut self) {
@@ -252,6 +266,8 @@ impl RoutingState {
         };
         let count = chooser.choices.len();
         match code {
+            KeyCode::Home => chooser.cursor = 0,
+            KeyCode::End => chooser.cursor = count.saturating_sub(1),
             KeyCode::Down | KeyCode::Char('j') => {
                 chooser.cursor = stepped(chooser.cursor, count, true);
             }
@@ -274,12 +290,12 @@ impl RoutingState {
         RoutingEffect::None
     }
 
-    fn handle_editor_key(&mut self, code: KeyCode) -> RoutingEffect {
+    fn handle_editor_key(&mut self, code: KeyCode, modifiers: KeyModifiers) -> RoutingEffect {
         let Some(open) = &mut self.editor else {
             return RoutingEffect::None;
         };
         self.notice = None;
-        match open.handle_key(code) {
+        match open.handle_key(code, modifiers) {
             editor::Edited::Open => {}
             editor::Edited::Refused(why) => self.notice = Some(why.to_owned()),
             editor::Edited::Discarded => self.editor = None,
@@ -295,7 +311,13 @@ impl RoutingState {
             return RoutingEffect::None;
         };
         match code {
-            KeyCode::Down | KeyCode::Up | KeyCode::Char('j' | 'k') => *delete = !*delete,
+            KeyCode::Down
+            | KeyCode::Up
+            | KeyCode::Left
+            | KeyCode::Right
+            | KeyCode::Tab
+            | KeyCode::BackTab
+            | KeyCode::Char('j' | 'k' | 'h' | 'l') => *delete = !*delete,
             KeyCode::Enter if *delete => {
                 return RoutingEffect::Save(RoutingChange::DeleteChain(name.clone()));
             }
@@ -340,16 +362,15 @@ impl RoutingState {
 
     /// Handles one key.
     pub(super) fn handle_key(&mut self, code: KeyCode, modifiers: KeyModifiers) -> RoutingEffect {
-        if modifiers.contains(KeyModifiers::CONTROL) {
-            return if code == KeyCode::Char('c') {
-                RoutingEffect::Quit
-            } else {
-                RoutingEffect::None
-            };
+        if is_ctrl_c(code, modifiers) {
+            return RoutingEffect::Quit;
         }
         // Every key is text while a name is typed, `q` and `?` included.
         if self.editor.is_some() {
-            return self.handle_editor_key(code);
+            return self.handle_editor_key(code, modifiers);
+        }
+        if modifiers.contains(KeyModifiers::CONTROL) {
+            return RoutingEffect::None;
         }
         if self.deletion.is_some() {
             return self.handle_deletion_key(code);
@@ -367,13 +388,19 @@ impl RoutingState {
         }
         match code {
             KeyCode::Char('?') => self.help = true,
-            KeyCode::Tab | KeyCode::BackTab | KeyCode::Left | KeyCode::Right => {
+            KeyCode::Tab
+            | KeyCode::BackTab
+            | KeyCode::Left
+            | KeyCode::Right
+            | KeyCode::Char('h' | 'l') => {
                 self.notice = None;
                 self.tab = match self.tab {
                     Tab::Settings => Tab::Chains,
                     Tab::Chains => Tab::Settings,
                 };
             }
+            KeyCode::Home => self.jump(false),
+            KeyCode::End => self.jump(true),
             KeyCode::Down | KeyCode::Char('j') => self.step(true),
             KeyCode::Up | KeyCode::Char('k') => self.step(false),
             KeyCode::Enter if self.tab == Tab::Settings => self.open_chooser(),
@@ -381,6 +408,28 @@ impl RoutingState {
             _ => {}
         }
         RoutingEffect::None
+    }
+
+    fn jump(&mut self, to_end: bool) {
+        let Some(view) = &self.view else {
+            return;
+        };
+        match self.tab {
+            Tab::Settings => {
+                self.setting = if to_end {
+                    view.settings().len().saturating_sub(1)
+                } else {
+                    0
+                };
+            }
+            Tab::Chains => {
+                self.chain = if to_end {
+                    view.chains.len().saturating_sub(1)
+                } else {
+                    0
+                };
+            }
+        }
     }
 
     fn step(&mut self, forward: bool) {

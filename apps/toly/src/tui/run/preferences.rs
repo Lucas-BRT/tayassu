@@ -104,7 +104,7 @@ impl Interface {
         let saved = match host.set_routing(change.clone()) {
             Ok(()) => {
                 self.routing.saved(change);
-                self.routing.set_notice("Saved.");
+                self.routing.set_notice(change.saved_notice());
                 self.redescribe = true;
                 true
             }

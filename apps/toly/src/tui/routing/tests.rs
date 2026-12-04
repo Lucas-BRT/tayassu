@@ -63,13 +63,14 @@ fn the_settings_show_each_value_and_where_the_policy_comes_from() {
 
     for line in [
         "[settings] chains",
-        "this project ~/Projects/demo",
-        "> policy most-quota (global)",
+        "PROJECT (this folder) ~/Projects/demo",
+        "writes .toly.toml: ~/Projects/demo/.toly.toml",
+        "> policy most-quota (from global)",
         "chain coding",
         "prefer claude work",
-        "every project",
-        "global policy most-quota",
-        "its comments are lost",
+        "GLOBAL (every project · config.toml)",
+        "global policy most-quota — highest remaining quota first",
+        "comments in it are not kept",
     ] {
         assert!(shown.contains(line), "no `{line}` in:\n{shown}");
     }
@@ -79,7 +80,13 @@ fn the_settings_show_each_value_and_where_the_policy_comes_from() {
 fn a_chooser_starts_on_the_value_in_force_and_saves_only_another_one() {
     let mut state = opened();
     assert_eq!(press(&mut state, KeyCode::Enter), RoutingEffect::None);
-    assert!(screen(&state).contains("> the global one (most-quota) (now)"));
+    let shown = screen(&state);
+    assert!(
+        shown.contains("> inherit global (most-quota — highest remaining quota first) (now)"),
+        "{shown}"
+    );
+    assert!(shown.contains("PROJECT (this folder)"), "{shown}");
+    assert!(shown.contains("Project edit: writes"), "{shown}");
     assert_eq!(press(&mut state, KeyCode::Enter), RoutingEffect::None);
     assert!(state.chooser.is_none());
 
@@ -148,9 +155,10 @@ fn the_chains_tab_lists_them_with_their_targets() {
 
     for line in [
         "settings [chains]",
+        "GLOBAL (every project · config.toml fallback_chains)",
         "> coding codex, claude:opus",
-        "all-priority built in: claude, codex",
-        "all-quota built in: no enabled account",
+        "all-priority built-in (read-only): claude, codex",
+        "all-quota built-in (read-only): no enabled account",
     ] {
         assert!(shown.contains(line), "no `{line}` in:\n{shown}");
     }
@@ -176,7 +184,7 @@ fn more_chains_than_fit_scroll_with_the_selection() {
 
     assert!(shown.contains("> chain-29"), "{shown}");
     assert!(!shown.contains("chain-00"), "{shown}");
-    assert!(shown.contains("under fallback_chains"), "{shown}");
+    assert!(shown.contains("global config.toml"), "{shown}");
 }
 
 #[test]
@@ -195,7 +203,10 @@ fn a_long_list_of_values_scrolls_with_the_cursor() {
     let shown = screen(&state);
 
     assert!(shown.contains("> account-29"), "{shown}");
-    assert!(shown.contains("prefer claude for this project"), "{shown}");
+    assert!(
+        shown.contains("prefer claude · PROJECT (this folder)"),
+        "{shown}"
+    );
     assert!(!shown.contains("account-00"), "{shown}");
 }
 
@@ -209,7 +220,7 @@ fn a_long_path_keeps_its_end_in_view() {
 
     let shown = screen(&state);
 
-    assert!(shown.contains("a change creates ..."), "{shown}");
+    assert!(shown.contains("creates .toly.toml: ..."), "{shown}");
     assert!(shown.contains("deep/demo/.toly.toml"), "{shown}");
 }
 
@@ -357,30 +368,135 @@ fn a_built_in_chain_is_not_edited_or_deleted() {
     }
 }
 
+#[test]
+fn saved_notices_distinguish_project_and_global_files() {
+    assert!(
+        RoutingChange::ProjectPolicy(Some(SelectionPolicy::Priority))
+            .saved_notice()
+            .contains(".toly.toml")
+    );
+    assert!(
+        RoutingChange::GlobalPolicy(SelectionPolicy::SoonestReset)
+            .saved_notice()
+            .contains("config.toml")
+    );
+    assert!(
+        RoutingChange::SaveChain {
+            name: "coding".parse().expect("chain"),
+            targets: vec!["codex".to_owned()],
+            new: true,
+        }
+        .saved_notice()
+        .contains("config.toml")
+    );
+    assert!(
+        RoutingChange::DeleteChain("coding".parse().expect("chain"))
+            .saved_notice()
+            .contains("config.toml")
+    );
+}
+
+#[test]
+fn chain_name_editing_supports_cursor_navigation_and_clear() {
+    let mut state = on_chains();
+    press(&mut state, KeyCode::Char('n'));
+    for ch in "ab".chars() {
+        press(&mut state, KeyCode::Char(ch));
+    }
+    press(&mut state, KeyCode::Left);
+    press(&mut state, KeyCode::Char('x'));
+    assert!(screen(&state).contains("name [ax|b]"));
+    state.handle_key(KeyCode::Char('u'), KeyModifiers::CONTROL);
+    assert!(screen(&state).contains("name [_]"));
+    for ch in "fast".chars() {
+        press(&mut state, KeyCode::Char(ch));
+    }
+    press(&mut state, KeyCode::Enter);
+    assert!(
+        state
+            .editor
+            .as_ref()
+            .is_some_and(|ed| !ed.naming && ed.name.as_str() == "fast")
+    );
+}
+
 proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(24))]
+    #![proptest_config(proptest::test_runner::Config::with_cases(48))]
 
     #[test]
-    fn routing_screen_invariants_hold_for_arbitrary_keys_and_sizes(
-        keys in proptest::collection::vec(0usize..8, 0..32),
+    fn routing_navigation_editing_focus_and_frame_invariants_hold(
+        keys in proptest::collection::vec(0usize..19, 0..48),
         viewport_idx in 0usize..2,
     ) {
         use crate::tui::testing::{VIEWPORTS, assert_frame_invariants};
 
         let mut state = opened();
         let palette = [
-            KeyCode::Down,
-            KeyCode::Up,
-            KeyCode::Tab,
-            KeyCode::Enter,
-            KeyCode::Char('a'),
-            KeyCode::Char('d'),
-            KeyCode::Char('?'),
-            KeyCode::Esc,
+            (KeyCode::Down, KeyModifiers::NONE),
+            (KeyCode::Up, KeyModifiers::NONE),
+            (KeyCode::Home, KeyModifiers::NONE),
+            (KeyCode::End, KeyModifiers::NONE),
+            (KeyCode::Tab, KeyModifiers::NONE),
+            (KeyCode::Char('h'), KeyModifiers::NONE),
+            (KeyCode::Char('l'), KeyModifiers::NONE),
+            (KeyCode::Enter, KeyModifiers::NONE),
+            (KeyCode::Char('a'), KeyModifiers::NONE),
+            (KeyCode::Char('n'), KeyModifiers::NONE),
+            (KeyCode::Char('d'), KeyModifiers::NONE),
+            (KeyCode::Char('J'), KeyModifiers::NONE),
+            (KeyCode::Char('K'), KeyModifiers::NONE),
+            (KeyCode::Char('?'), KeyModifiers::NONE),
+            (KeyCode::Esc, KeyModifiers::NONE),
+            (KeyCode::Left, KeyModifiers::NONE),
+            (KeyCode::Right, KeyModifiers::NONE),
+            (KeyCode::Backspace, KeyModifiers::NONE),
+            (KeyCode::Char('u'), KeyModifiers::CONTROL),
         ];
         for idx in keys {
-            let _ = press(&mut state, palette[idx]);
+            let (code, mods) = palette[idx];
+            let _ = state.handle_key(code, mods);
+
+            // Overlay focus exclusivity: at most one modal/overlay is open at once.
+            let active_overlays = usize::from(state.editor.is_some())
+                + usize::from(state.deletion.is_some())
+                + usize::from(state.chooser.is_some())
+                + usize::from(state.help);
+            proptest::prop_assert!(active_overlays <= 1, "overlapping overlays: {active_overlays}");
+
+            // Cursor bounds across all sub-views.
+            if let Some(view) = &state.view {
+                proptest::prop_assert!(state.setting < view.settings().len());
+                proptest::prop_assert!(state.chain < view.chains.len());
+                if let Some((name, _)) = &state.deletion {
+                    let is_built_in = view
+                        .chains
+                        .iter()
+                        .find(|c| &c.name == name)
+                        .is_some_and(|c| c.built_in);
+                    proptest::prop_assert!(!is_built_in, "built-in chain entered deletion");
+                }
+            }
+            if let Some(chooser) = &state.chooser {
+                proptest::prop_assert!(chooser.cursor < chooser.choices.len());
+            }
+            if let Some(editor) = &state.editor {
+                proptest::prop_assert!(editor.name.cursor() <= editor.name.len_chars());
+                if editor.targets.is_empty() {
+                    proptest::prop_assert_eq!(editor.cursor, 0);
+                } else {
+                    proptest::prop_assert!(editor.cursor < editor.targets.len());
+                }
+                if let Some(add_cursor) = editor.adding {
+                    proptest::prop_assert!(add_cursor < editor.addable().len());
+                }
+            }
         }
+
+        // Ctrl+C always quits from any overlay or tab.
+        proptest::prop_assert_eq!(
+            state.handle_key(KeyCode::Char('c'), KeyModifiers::CONTROL),
+            RoutingEffect::Quit
+        );
 
         let theme = Theme::default();
         let (w, h) = VIEWPORTS[viewport_idx];
