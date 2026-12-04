@@ -5,7 +5,7 @@ use crate::tui::QUOTA_LOW_PERCENT;
 use crate::tui::home::model::JUST_CONNECTED;
 use crate::tui::home::model::login_entry;
 use crate::tui::home::model::{Action, AlertLevel, Entry, HomeData, Member, Reading};
-use crate::tui::quota::windows_left;
+use crate::tui::quota::all_buckets_left;
 use toly_core::{
     AccountConfig, AccountHealth, AccountId, AccountStatus, ModelBucket, StatusLookup,
 };
@@ -124,14 +124,7 @@ impl<'a> HomeData<'a> {
 
     fn account_windows_left(&self, reading: &Reading<'a>) -> Option<String> {
         let status = reading.status?;
-        let default = ModelBucket::default_bucket();
-        self.route_bucket(reading)
-            .and_then(|bucket| windows_left(status, bucket, self.now))
-            .or_else(|| windows_left(status, &default, self.now))
-            .or_else(|| {
-                self.first_active_window_bucket(status)
-                    .and_then(|bucket| windows_left(status, bucket, self.now))
-            })
+        all_buckets_left(status, self.now)
     }
 
     fn balloon(&self, reading: &Reading<'_>, is_recommended: bool) -> (AlertLevel, Option<String>) {
@@ -166,7 +159,13 @@ impl<'a> HomeData<'a> {
                         .cloned()
                         .unwrap_or_else(ModelBucket::default_bucket);
                     let left = status.lowest_remaining_percent(&bucket, self.now)?;
-                    (left.value() < QUOTA_LOW_PERCENT).then(|| format!("Running low: {left} left."))
+                    (left.value() < QUOTA_LOW_PERCENT).then(|| {
+                        if bucket == ModelBucket::default_bucket() {
+                            format!("Running low: {left} left.")
+                        } else {
+                            format!("Running low ({bucket}): {left} left.")
+                        }
+                    })
                 });
                 if low.is_some() {
                     return (AlertLevel::Warn, low);
