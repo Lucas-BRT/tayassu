@@ -594,3 +594,119 @@ fn pty_vt100_dash_navigates_captured_analytics_resizes_and_opens_settings_in_ram
     assert!(status.success(), "toly dash exited with {status:?}");
     assert_eq!(load_config(&env).autocompact.mode, AutocompactMode::Observe);
 }
+
+#[test]
+fn cli_telemetry_calibrate_rejects_missing_account_before_apply() {
+    let env = TestEnv::new();
+    env.run_ok(&["add", "claude", "claude-main", "--no-login"]);
+
+    let mut cfg = load_config(&env);
+    cfg.autocompact.preset = toly_core::AutocompactPreset::Economic;
+    write_config(&env, &cfg);
+
+    let output = env.run_cli(&[
+        "telemetry",
+        "--calibrate",
+        "--account",
+        "nonexistent",
+        "--preset",
+        "focus",
+        "--apply",
+    ]);
+    assert!(!output.status.success(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("account 'nonexistent' not found"),
+        "{stderr}"
+    );
+
+    // Neither config preset nor state.json `last_calibrated_at` was modified.
+    assert_eq!(
+        load_config(&env).autocompact.preset,
+        toly_core::AutocompactPreset::Economic
+    );
+    let state_path = env.dir.path().join("state/toly/state.json");
+    let state = toly_store::RuntimeState::load(&state_path).expect("load state");
+    assert!(state.last_calibrated_at.is_none());
+}
+
+#[test]
+fn cli_telemetry_calibrate_preserves_manual_overrides_on_low_data() {
+    let env = TestEnv::new();
+    env.run_ok(&["add", "claude", "claude-low", "--no-login"]);
+    write_claude_transcript(
+        &env,
+        "claude-low",
+        "ses-1",
+        "claude-opus-4-6",
+        20_000,
+        1_000,
+    );
+
+    let mut cfg = load_config(&env);
+    let manual = toly_core::ModelProfileOverride {
+        mode: Some(AutocompactMode::Observe),
+        warm_trigger_tokens: Some(95_000),
+        cold_trigger_tokens: Some(85_000),
+        auto_calibrated: false,
+        ..toly_core::ModelProfileOverride::default()
+    };
+    cfg.autocompact
+        .models
+        .insert("claude/claude-opus-4-6".to_owned(), manual.clone());
+    write_config(&env, &cfg);
+
+    let out = env.run_ok(&["telemetry", "--calibrate", "--apply"]);
+    assert!(out.contains("native (low data)"), "{out}");
+
+    let reloaded = load_config(&env);
+    assert_eq!(
+        reloaded.autocompact.models.get("claude/claude-opus-4-6"),
+        Some(&manual)
+    );
+}
+
+#[test]
+fn cli_telemetry_recovers_queued_ledger_entries_after_transient_failure() {
+    let env = TestEnv::new();
+    let mock = env.write_mock_script("mock-claude.sh", "#!/bin/sh\nexit 0\n");
+    env.run_ok(&[
+        "add",
+        "claude",
+        "claude-led",
+        "--no-login",
+        "--binary",
+        &mock,
+    ]);
+    write_claude_transcript(
+        &env,
+        "claude-led",
+        "ses-led",
+        "claude-sonnet-4-6",
+        40_000,
+        1_000,
+    );
+
+    let state_dir = env.dir.path().join("state/toly");
+    fs::create_dir_all(&state_dir).expect("state dir");
+    let ledger_dir = state_dir.join("telemetry-ledger");
+    fs::write(&ledger_dir, b"blocker").expect("block ledger dir");
+
+    // 1. First telemetry collection fails to write ledger and queues the entry in `telemetry.json`.
+    let _ = env.run_ok(&["telemetry"]);
+    let telemetry_file = state_dir.join("telemetry.json");
+    let store_queued = TelemetryStore::load(&telemetry_file).expect("load telemetry.json");
+    assert_ne!(store_queued.pending_ledger_entries.len(), 0);
+
+    // 2. Doctor flags the queued recovery backlog as a warning.
+    let doctor = env.run_ok(&["doctor"]);
+    assert!(doctor.contains("awaiting recovery flush"), "{doctor}");
+
+    // 3. Remove blocker and run telemetry again: queued entries flush to `telemetry-ledger/`.
+    fs::remove_file(&ledger_dir).expect("remove blocker");
+    let _ = env.run_ok(&["telemetry"]);
+    let store_recovered = TelemetryStore::load(&telemetry_file).expect("reload telemetry.json");
+    assert_eq!(store_recovered.pending_ledger_entries.len(), 0);
+    let ledger = toly_store::TelemetryLedger::for_telemetry_file(&telemetry_file);
+    assert_ne!(ledger.read_all().expect("read ledger").len(), 0);
+}

@@ -548,3 +548,119 @@ fn new_accounts_persist_allowlist_sharing_and_old_entries_stay_unchanged() {
     assert_eq!(warned.len(), 1, "{report}");
     assert!(warned[0].contains(" old "), "{report}");
 }
+
+#[cfg(unix)]
+#[test]
+fn rm_purge_is_retryable_after_delete_failure_and_preserves_live_session_guard() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let env = TestEnv::new();
+    let started = env.dir.path().join("started");
+    let release = env.dir.path().join("release");
+    let agent = env.write_mock_script(
+        "agent.sh",
+        &format!(
+            "#!/bin/sh\n: > '{}'\ni=0\nwhile [ ! -e '{}' ] && [ $i -lt 1500 ]; do sleep 0.01; i=$((i+1)); done\n",
+            started.display(),
+            release.display()
+        ),
+    );
+    env.run_ok(&["add", "codex", "work", "--no-login", "--binary", &agent]);
+
+    let profile = env.dir.path().join("data/toly/profiles/codex/work");
+    let locked_dir = profile.join("locked-subdir");
+    fs::create_dir_all(&locked_dir).expect("mkdir locked-subdir");
+    fs::write(locked_dir.join("keep"), "data").expect("write locked file");
+    fs::set_permissions(&locked_dir, fs::Permissions::from_mode(0o500)).expect("chmod 500");
+
+    // 1. Failing profile deletion leaves account registered so `rm --purge` stays retryable.
+    let first_attempt = env.run_cli(&["rm", "work", "--purge"]);
+    if first_attempt.status.success() {
+        // Running with elevated privileges (e.g. CAP_DAC_OVERRIDE) bypasses chmod 0500.
+        return;
+    }
+    let err = String::from_utf8_lossy(&first_attempt.stderr);
+    assert!(err.contains("failed to delete profile directory"), "{err}");
+    assert!(env.run_ok(&["ls"]).contains("work"));
+    assert!(profile.is_dir());
+
+    // 2. While a live session is active on that still-registered account, retry is refused.
+    let mut run = env
+        .command()
+        .args(["run", "--account", "work"])
+        .spawn()
+        .expect("spawn run");
+    wait_until("the agent to start", || started.exists());
+
+    fs::set_permissions(&locked_dir, fs::Permissions::from_mode(0o700)).expect("chmod 700");
+    let guarded = env.run_cli(&["rm", "work", "--purge"]);
+    assert!(!guarded.status.success(), "{guarded:?}");
+    let guarded_err = String::from_utf8_lossy(&guarded.stderr);
+    assert!(
+        guarded_err.contains(&format!(
+            "account 'work' has 1 active session(s) (toly PID {})",
+            run.id()
+        )),
+        "{guarded_err}"
+    );
+    assert!(profile.is_dir());
+
+    // 3. Once the live session exits, retrying `rm --purge` completes cleanly.
+    fs::write(&release, "").expect("release agent");
+    assert!(run.wait().expect("wait for run").success());
+    let retried = env.run_ok(&["rm", "work", "--purge"]);
+    assert!(retried.contains("deleted"), "{retried}");
+    assert!(!profile.exists());
+    assert!(!env.run_ok(&["ls"]).contains("work"));
+}
+
+#[test]
+fn doctor_is_usable_on_corrupted_state_while_rm_purge_stays_guarded() {
+    let env = TestEnv::new();
+    let mock = env.write_mock_script("mock-claude.sh", "#!/bin/sh\nexit 0\n");
+    env.run_ok(&["add", "claude", "work", "--no-login", "--binary", &mock]);
+
+    let state_dir = env.dir.path().join("state/toly");
+    fs::create_dir_all(&state_dir).expect("state dir");
+    fs::write(state_dir.join("state.json"), "{corrupted-json").expect("corrupt state");
+    fs::write(state_dir.join("telemetry.json"), "{corrupted-telemetry").expect("corrupt telemetry");
+
+    // `doctor` must still run account checks and report both corrupted files cleanly.
+    let doctor = env.run_cli(&["doctor"]);
+    assert!(!doctor.status.success(), "{doctor:?}");
+    let stdout = String::from_utf8_lossy(&doctor.stdout);
+    assert!(stdout.contains("[OK  ] work"), "{stdout}");
+    assert!(stdout.contains("[ERR ] state"), "{stdout}");
+    assert!(stdout.contains("state.json"), "{stdout}");
+    assert!(stdout.contains("[ERR ] telemetry"), "{stdout}");
+    assert!(stdout.contains("telemetry.json"), "{stdout}");
+
+    // Corrupted `state.json` must NOT bypass live session guards on `rm --purge`.
+    let rm = env.run_cli(&["rm", "work", "--purge"]);
+    assert!(!rm.status.success(), "{rm:?}");
+    assert!(
+        env.dir
+            .path()
+            .join("data/toly/profiles/claude/work")
+            .is_dir()
+    );
+}
+
+#[test]
+fn doctor_reports_corrupted_config_and_state_together() {
+    let env = TestEnv::new();
+    let config_dir = env.dir.path().join("config/toly");
+    let state_dir = env.dir.path().join("state/toly");
+    fs::create_dir_all(&config_dir).expect("config dir");
+    fs::create_dir_all(&state_dir).expect("state dir");
+    fs::write(config_dir.join("config.toml"), "[[accounts]\nbroken = [").expect("corrupt config");
+    fs::write(state_dir.join("state.json"), "{broken-state").expect("corrupt state");
+
+    let doctor = env.run_cli(&["doctor"]);
+    assert!(!doctor.status.success(), "{doctor:?}");
+    let stdout = String::from_utf8_lossy(&doctor.stdout);
+    assert!(stdout.contains("[ERR ] config"), "{stdout}");
+    assert!(stdout.contains("config.toml"), "{stdout}");
+    assert!(stdout.contains("[ERR ] state"), "{stdout}");
+    assert!(stdout.contains("state.json"), "{stdout}");
+}
