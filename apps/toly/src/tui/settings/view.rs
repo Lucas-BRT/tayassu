@@ -992,6 +992,7 @@ mod tests {
     fn statusline_settings_keep_gap_between_long_names_and_values() {
         let state = SettingsState {
             tab: Tab::Statusline,
+            statusline_advanced: true,
             ..SettingsState::default()
         };
         let theme = Theme::default();
@@ -1007,10 +1008,10 @@ mod tests {
             .collect();
         let metric_line = rendered
             .iter()
-            .find(|line| line.contains("metric compact-warning"))
-            .expect("metric compact-warning line");
+            .find(|line| line.contains("compaction advice style"))
+            .expect("compaction advice style line");
         assert!(
-            metric_line.contains("metric compact-warning "),
+            metric_line.contains("compaction advice style "),
             "expected gap after long setting name, got `{metric_line}`"
         );
     }

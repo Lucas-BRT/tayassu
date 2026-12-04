@@ -69,9 +69,13 @@ fn each_tab_shows_its_settings_and_their_values() {
             "color mascot",
             "show reset off",
             "show telemetry off",
-            "telemetry metrics compact",
+            "telemetry detail compact",
         ],
     );
+    for _ in 0..12 {
+        press(&mut state, KeyCode::Down);
+    }
+    shows(&state, &["advanced ▸ show"]);
     press(&mut state, KeyCode::Tab);
     shows(
         &state,
@@ -115,9 +119,15 @@ fn only_another_value_is_saved_and_it_reaches_the_configuration() {
     PreferenceChange::StatuslineColor(StatuslineColor::Theme).apply(&mut config);
     PreferenceChange::StatuslineShowReset(true).apply(&mut config);
     PreferenceChange::StatuslineTelemetry(true).apply(&mut config);
+    PreferenceChange::StatuslineCompactDiagnostics(true).apply(&mut config);
+    PreferenceChange::StatuslineCompactSavings(true).apply(&mut config);
+    PreferenceChange::StatuslineCompactBreakEven(true).apply(&mut config);
     PreferenceChange::StatuslineProvider(ProviderKind::Codex, false).apply(&mut config);
     let effective = config.effective_statusline();
     assert_eq!(effective.direction, StatuslineDirection::Used);
+    assert!(effective.show_compact_diagnostics);
+    assert!(effective.show_compact_savings);
+    assert!(effective.show_compact_break_even);
     assert_eq!(effective.style, StatuslineStyle::Ascii);
     assert_eq!(effective.color, StatuslineColor::Theme);
     assert!(effective.show_reset);

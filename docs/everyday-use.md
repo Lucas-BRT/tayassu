@@ -371,6 +371,27 @@ plain JSON is left alone.
   bridge has not been tried with a signed-in account yet. Unknown names are
   ignored, and probes keep working.
 
+### Status bar across providers
+
+With `statusline-enabled` on, toly renders the same unified status bar in
+Claude Code, `agy`, Codex (MCP footer), and `OpenCode` (TUI plugin); GitHub
+Copilot CLI has no status bar hook.
+
+- Every quota style (`percent`, `ascii`, `blocks`, `compact`) labels whether the
+  percentage is `left` or `used` and, with `statusline-reset on`, shows
+  `(resets in ...)`.
+- Optional session telemetry (`statusline-telemetry on`) uses plain labels:
+  `cache`, `context`, `turns`, and `cost`.
+- When `autocompact` is `observe` or `adaptive`, all status bar providers show
+  only plain actionable compaction advice (`consider compacting` / `compact advised`)
+  backed by conservative evidence; marginal, insufficient-history, and
+  speculative-payback cases are suppressed by default.
+- Diagnostics (`statusline-compact-diagnostics`), qualified estimated savings
+  (`statusline-compact-savings`), break-even estimates
+  (`statusline-compact-break-even`), token breakdown (`statusline-metric-tokens`),
+  and TTFT latency (`statusline-metric-ttft`) are explicit opt-ins. See
+  [`[statusline]`](configuration.md#statusline).
+
 ## Run an agent
 
 ```bash

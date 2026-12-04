@@ -270,7 +270,7 @@ impl StatuslineJson {
             .iter()
             .find(|account| account.id == self.account)
             .with_context(|| format!("unknown account '{}'", self.account))?;
-        let settings = effective_statusline_for(&config, account.provider);
+        let mut settings = effective_statusline_for_account(&config, &account.id, account.provider);
         if !settings.enabled_for(account.provider) {
             writeln!(
                 out,
@@ -296,10 +296,17 @@ impl StatuslineJson {
         let telemetry = paths
             .as_ref()
             .and_then(|p| scoped_session_telemetry(p, account, settings, scope));
-        let model_profile = config.autocompact.resolve_model_profile(
+        let model_name = telemetry.as_ref().and_then(|s| s.model.as_deref());
+        apply_model_compaction_advice(
+            &config,
             account.provider,
-            telemetry.as_ref().and_then(|s| s.model.as_deref()),
+            &account.id,
+            model_name,
+            &mut settings,
         );
+        let model_profile = config
+            .autocompact
+            .resolve_model_profile(account.provider, model_name);
         let model = StatusLineModel::build_with_profile(
             &account.id,
             coat,
@@ -412,20 +419,77 @@ pub(super) fn scoped_session_telemetry(
     sessions.into_iter().next()
 }
 
-/// Enables the BRT manual-compaction warning chip automatically for `agy` (which cannot
-/// auto-compact mid-session) unless the user explicitly configured `compact_warning.enabled`.
-fn effective_statusline_for(
+/// Enables conservative plain compaction advice across all status-bar providers whenever
+/// autocompact is not `Native` and the user left `compact_warning.enabled` on `inherit`.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) fn effective_statusline_for(
     config: &AppConfig,
     provider: ProviderKind,
 ) -> toly_store::StatuslineSettings {
     let mut settings = config.effective_statusline();
-    if provider == ProviderKind::Agy
-        && config.autocompact.mode != toly_core::AutocompactMode::Native
+    let effective_mode = config
+        .autocompact
+        .providers
+        .get(&provider)
+        .copied()
+        .unwrap_or(config.autocompact.mode);
+    if settings.providers.enabled_for(provider)
+        && effective_mode != toly_core::AutocompactMode::Native
         && settings.telemetry_metrics.compact_warning.enabled.is_none()
     {
         settings.show_compact_warning = true;
     }
     settings
+}
+
+/// Account- and model-override-aware status line resolution before session telemetry is read.
+pub(super) fn effective_statusline_for_account(
+    config: &AppConfig,
+    account_id: &AccountId,
+    provider: ProviderKind,
+) -> toly_store::StatuslineSettings {
+    let mut settings = effective_statusline_for(config, provider);
+    if settings.providers.enabled_for(provider)
+        && settings.telemetry_metrics.compact_warning.enabled.is_none()
+    {
+        let account_mode = config
+            .autocompact
+            .accounts
+            .get(account_id)
+            .or_else(|| config.autocompact.providers.get(&provider))
+            .copied()
+            .unwrap_or(config.autocompact.mode);
+        let provider_prefix = format!("{provider}/");
+        let has_non_native_model = config.autocompact.models.iter().any(|(key, ovr)| {
+            key.starts_with(&provider_prefix)
+                && ovr
+                    .mode
+                    .is_some_and(|mode| mode != toly_core::AutocompactMode::Native)
+        });
+        settings.show_compact_warning = config.statusline.show_compact_warning
+            || account_mode != toly_core::AutocompactMode::Native
+            || has_non_native_model;
+    }
+    settings
+}
+
+/// Refines inherited compaction advice visibility after resolving the active session's model.
+pub(super) fn apply_model_compaction_advice(
+    config: &AppConfig,
+    provider: ProviderKind,
+    account_id: &AccountId,
+    model_name: Option<&str>,
+    settings: &mut toly_store::StatuslineSettings,
+) {
+    if settings.providers.enabled_for(provider)
+        && settings.telemetry_metrics.compact_warning.enabled.is_none()
+    {
+        let active = config
+            .autocompact
+            .mode_for_model(provider, account_id, model_name)
+            != toly_core::AutocompactMode::Native;
+        settings.show_compact_warning = config.statusline.show_compact_warning || active;
+    }
 }
 
 /// What is shown when the user has no status line of their own.
@@ -436,19 +500,17 @@ fn own_line(
     windows: &[QuotaWindow],
     scope: SessionScope<'_>,
 ) -> String {
-    let mut settings = effective_statusline_for(config, account.provider);
+    let mut settings = effective_statusline_for_account(config, &account.id, account.provider);
     let coat = account_coat_rgb(config, &account.id, account.provider);
     let telemetry = scoped_session_telemetry(paths, account, settings, scope);
     let model_name = telemetry.as_ref().and_then(|s| s.model.as_deref());
-    if account.provider == ProviderKind::Agy
-        && settings.telemetry_metrics.compact_warning.enabled.is_none()
-        && config
-            .autocompact
-            .mode_for_model(account.provider, &account.id, model_name)
-            != toly_core::AutocompactMode::Native
-    {
-        settings.show_compact_warning = true;
-    }
+    apply_model_compaction_advice(
+        config,
+        account.provider,
+        &account.id,
+        model_name,
+        &mut settings,
+    );
     let model_profile = config
         .autocompact
         .resolve_model_profile(account.provider, model_name);
@@ -500,18 +562,53 @@ mod tests {
     use toly_store::{AppConfig, StatuslineSettings, XdgPaths};
 
     #[test]
-    fn agy_enables_compact_warning_when_autocompact_is_not_off() {
+    fn all_statusline_providers_enable_compact_advice_when_autocompact_is_active() {
         let mut config = AppConfig::default();
         config.autocompact.mode = AutocompactMode::Adaptive;
-        assert!(effective_statusline_for(&config, ProviderKind::Agy).show_compact_warning);
-        assert!(!effective_statusline_for(&config, ProviderKind::Codex).show_compact_warning);
+        for provider in [
+            ProviderKind::Agy,
+            ProviderKind::Claude,
+            ProviderKind::Codex,
+            ProviderKind::Opencode,
+        ] {
+            assert!(
+                effective_statusline_for(&config, provider).show_compact_warning,
+                "expected {provider} to enable conservative compaction advice"
+            );
+        }
+        assert!(!effective_statusline_for(&config, ProviderKind::Copilot).show_compact_warning);
 
+        // Explicit per-metric opt-out disables compaction advice across every provider.
         config.statusline.telemetry_metrics.compact_warning.enabled = Some(false);
-        assert!(!effective_statusline_for(&config, ProviderKind::Agy).show_compact_warning);
+        for provider in [
+            ProviderKind::Agy,
+            ProviderKind::Claude,
+            ProviderKind::Codex,
+            ProviderKind::Opencode,
+        ] {
+            assert!(
+                !effective_statusline_for(&config, provider)
+                    .effective_telemetry_metrics()
+                    .compact_warning
+                    .enabled,
+                "expected explicit off to suppress {provider}"
+            );
+        }
 
+        // Native mode keeps compaction advice off by default across all providers.
         config.statusline.telemetry_metrics.compact_warning.enabled = None;
         config.autocompact.mode = AutocompactMode::Native;
-        assert!(!effective_statusline_for(&config, ProviderKind::Agy).show_compact_warning);
+        for provider in [
+            ProviderKind::Agy,
+            ProviderKind::Claude,
+            ProviderKind::Codex,
+            ProviderKind::Opencode,
+        ] {
+            assert!(
+                !effective_statusline_for(&config, provider).show_compact_warning,
+                "expected {provider} to stay off in native mode"
+            );
+        }
     }
 
     #[test]

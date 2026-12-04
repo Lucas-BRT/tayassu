@@ -196,13 +196,40 @@ fn cli_telemetry_group_by_auto_scans_missing_store_from_profile_logs() {
     assert!(telemetry_file.exists());
 }
 
+fn write_claude_transcript_turns(
+    env: &TestEnv,
+    account: &str,
+    session_name: &str,
+    model: &str,
+    turns: &[(u64, u64)],
+) {
+    let dir = env
+        .dir
+        .path()
+        .join("data/toly/profiles/claude")
+        .join(account)
+        .join("projects/work");
+    fs::create_dir_all(&dir).expect("projects dir");
+    let total = turns.len();
+    let mut body = String::new();
+    for (idx, &(cache_read, uncached_input)) in turns.iter().enumerate() {
+        let ts =
+            (Utc::now() - TimeDelta::seconds(30 + ((total - 1 - idx) as i64) * 30)).to_rfc3339();
+        body.push_str(&format!(
+            r#"{{"timestamp":"{ts}","message":{{"model":"{model}","usage":{{"input_tokens":{uncached_input},"cache_creation_input_tokens":500,"cache_read_input_tokens":{cache_read},"output_tokens":300,"cache_creation":{{"ephemeral_1h_input_tokens":0,"ephemeral_5m_input_tokens":500}}}}}}}}"#
+        ));
+        body.push('\n');
+    }
+    fs::write(dir.join(format!("{session_name}.jsonl")), body).expect("write jsonl");
+}
+
 #[test]
 fn cli_statusline_json_surfaces_compact_warning_and_metric_toggles() {
     let env = TestEnv::new();
     env.run_ok(&["add", "claude", "claude-sl", "--no-login"]);
     env.run_ok(&["config", "set", "statusline-enabled", "on"]);
     env.run_ok(&["config", "set", "statusline-telemetry", "on"]);
-    env.run_ok(&["config", "set", "statusline-metric-compact-warning", "on"]);
+    env.run_ok(&["config", "set", "statusline-metric-compact-advice", "on"]);
 
     let mut cfg = load_config(&env);
     cfg.autocompact.mode = AutocompactMode::Observe;
@@ -210,7 +237,19 @@ fn cli_statusline_json_surfaces_compact_warning_and_metric_toggles() {
     cfg.autocompact.payback_turns = 16;
     write_config(&env, &cfg);
 
-    // 1. Live context 250k on claude-sonnet-5-5 triggers warm BRT Compact warning.
+    let read_joined = |env: &TestEnv| -> String {
+        let raw = env.run_ok(&["__statusline-json", "claude-sl"]);
+        let val: serde_json::Value = serde_json::from_str(&raw).expect("statusline json");
+        val["segments"]
+            .as_array()
+            .expect("segments")
+            .iter()
+            .filter_map(|seg| seg["text"].as_str())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+
+    // 1. Single-turn session lacks conservative history -> compaction advice suppressed by default.
     write_claude_transcript(
         &env,
         "claude-sl",
@@ -219,34 +258,56 @@ fn cli_statusline_json_surfaces_compact_warning_and_metric_toggles() {
         249_000,
         1_000,
     );
-    let warn_json = env.run_ok(&["__statusline-json", "claude-sl"]);
-    let warn_val: serde_json::Value = serde_json::from_str(&warn_json).expect("statusline json");
-    let joined_warn = warn_val["segments"]
-        .as_array()
-        .expect("segments")
-        .iter()
-        .filter_map(|seg| seg["text"].as_str())
-        .collect::<Vec<_>>()
-        .join(" ");
-    assert!(joined_warn.contains("hit"), "{joined_warn}");
-    assert!(joined_warn.contains("compact"), "{joined_warn}");
+    let single_turn = read_joined(&env);
+    assert!(single_turn.contains("cache "), "{single_turn}");
+    assert!(single_turn.contains("context "), "{single_turn}");
+    assert!(
+        !single_turn.contains("consider compacting"),
+        "{single_turn}"
+    );
+    assert!(!single_turn.contains("compact skipped"), "{single_turn}");
 
-    // 2. Toggle off `hit` metric explicitly; compact warning stays visible.
-    env.run_ok(&["config", "set", "statusline-metric-hit", "off"]);
-    let no_hit_json = env.run_ok(&["__statusline-json", "claude-sl"]);
-    let no_hit_val: serde_json::Value =
-        serde_json::from_str(&no_hit_json).expect("statusline json");
-    let joined_no_hit = no_hit_val["segments"]
-        .as_array()
-        .expect("segments")
-        .iter()
-        .filter_map(|seg| seg["text"].as_str())
-        .collect::<Vec<_>>()
-        .join(" ");
-    assert!(!joined_no_hit.contains("hit "), "{joined_no_hit}");
-    assert!(joined_no_hit.contains("compact"), "{joined_no_hit}");
+    // 2. Multi-turn session with strong conservative evidence surfaces plain compaction advice only.
+    let multi_turns: Vec<(u64, u64)> = (0..12).map(|idx| (25_000 + idx * 25_000, 1_000)).collect();
+    write_claude_transcript_turns(
+        &env,
+        "claude-sl",
+        "ses-warn",
+        "claude-sonnet-5-5",
+        &multi_turns,
+    );
+    let joined_warn = read_joined(&env);
+    assert!(joined_warn.contains("cache "), "{joined_warn}");
+    assert!(joined_warn.contains("consider compacting"), "{joined_warn}");
+    assert!(!joined_warn.contains("+$"), "{joined_warn}");
+    assert!(!joined_warn.contains("N*="), "{joined_warn}");
+    assert!(!joined_warn.contains("est. ~"), "{joined_warn}");
+    assert!(!joined_warn.contains("break-even ~"), "{joined_warn}");
+    assert!(!joined_warn.contains("tokens "), "{joined_warn}");
 
-    // 3. Low context 30k causes BRT Defer -> hidden cleanly under hide_defer_advice = true.
+    // 3. Explicit advanced opt-ins surface savings, break-even, diagnostics, and token breakdown.
+    env.run_ok(&["config", "set", "statusline-compact-savings", "on"]);
+    env.run_ok(&["config", "set", "statusline-compact-break-even", "on"]);
+    env.run_ok(&["config", "set", "statusline-compact-diagnostics", "on"]);
+    env.run_ok(&["config", "set", "statusline-metric-tokens", "on"]);
+    let advanced = read_joined(&env);
+    assert!(
+        advanced.contains("consider compacting (est. ~"),
+        "{advanced}"
+    );
+    assert!(advanced.contains("break-even ~"), "{advanced}");
+    assert!(advanced.contains("cache warm)"), "{advanced}");
+    assert!(advanced.contains("tokens read "), "{advanced}");
+    assert!(!advanced.contains("+$"), "{advanced}");
+
+    // 4. Toggle off `cache` (`hit`) metric via alias; compaction advice stays visible.
+    env.run_ok(&["config", "set", "statusline-metric-cache", "off"]);
+    env.run_ok(&["config", "set", "statusline-compact-diagnostics", "off"]);
+    let no_cache = read_joined(&env);
+    assert!(!no_cache.contains("cache "), "{no_cache}");
+    assert!(no_cache.contains("consider compacting"), "{no_cache}");
+
+    // 5. Low context 30k causes BRT Defer -> hidden cleanly when diagnostics are off.
     write_claude_transcript(
         &env,
         "claude-sl",
@@ -255,15 +316,7 @@ fn cli_statusline_json_surfaces_compact_warning_and_metric_toggles() {
         29_000,
         1_000,
     );
-    let defer_json = env.run_ok(&["__statusline-json", "claude-sl"]);
-    let defer_val: serde_json::Value = serde_json::from_str(&defer_json).expect("statusline json");
-    let joined_defer = defer_val["segments"]
-        .as_array()
-        .expect("segments")
-        .iter()
-        .filter_map(|seg| seg["text"].as_str())
-        .collect::<Vec<_>>()
-        .join(" ");
+    let joined_defer = read_joined(&env);
     assert!(!joined_defer.contains("compact"), "{joined_defer}");
 }
 

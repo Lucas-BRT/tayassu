@@ -168,6 +168,9 @@ pub(crate) enum PreferenceChange {
     StatuslineTelemetry(bool),
     StatuslineTelemetryDetail(StatuslineTelemetryDetail),
     StatuslineTelemetryStyle(StatuslineTelemetryStyle),
+    StatuslineCompactDiagnostics(bool),
+    StatuslineCompactSavings(bool),
+    StatuslineCompactBreakEven(bool),
     StatuslineMetricEnabled(TelemetryMetric, Option<bool>),
     StatuslineMetricStyle(TelemetryMetric, StatuslineTelemetryStyle),
     StatuslineProvider(ProviderKind, bool),
@@ -273,6 +276,13 @@ impl PreferenceChange {
             Self::StatuslineTelemetry(show) => config.statusline.show_telemetry = show,
             Self::StatuslineTelemetryDetail(detail) => config.statusline.telemetry_detail = detail,
             Self::StatuslineTelemetryStyle(style) => config.statusline.telemetry_style = style,
+            Self::StatuslineCompactDiagnostics(show) => {
+                config.statusline.show_compact_diagnostics = show;
+            }
+            Self::StatuslineCompactSavings(show) => config.statusline.show_compact_savings = show,
+            Self::StatuslineCompactBreakEven(show) => {
+                config.statusline.show_compact_break_even = show;
+            }
             Self::StatuslineMetricEnabled(metric, enabled) => {
                 config.statusline.telemetry_metrics.get_mut(metric).enabled = enabled;
             }
@@ -348,12 +358,13 @@ impl Tab {
 
     #[cfg(test)]
     pub(super) fn lines(self, now: Option<&Preferences>) -> Vec<Setting> {
-        self.lines_for(now, false)
+        self.lines_for(now, false, false)
     }
 
     pub(super) fn lines_for(
         self,
         now: Option<&Preferences>,
+        statusline_advanced: bool,
         autocompact_advanced: bool,
     ) -> Vec<Setting> {
         match self {
@@ -366,25 +377,34 @@ impl Tab {
             Self::Quota => std::iter::once(Setting::AutoRefresh)
                 .chain(REFRESHED.map(Setting::Interval))
                 .collect(),
-            Self::Statusline => [
-                Setting::StatuslineBridge,
-                Setting::StatuslineDirection,
-                Setting::StatuslineStyle,
-                Setting::StatuslineColor,
-                Setting::StatuslineShowReset,
-                Setting::StatuslineTelemetry,
-                Setting::StatuslineTelemetryDetail,
-                Setting::StatuslineTelemetryStyle,
-            ]
-            .into_iter()
-            .chain(TelemetryMetric::ALL.into_iter().flat_map(|metric| {
-                [
-                    Setting::StatuslineMetricEnabled(metric),
-                    Setting::StatuslineMetricStyle(metric),
-                ]
-            }))
-            .chain(STATUSLINE_PROVIDERS.map(Setting::StatuslineProvider))
-            .collect(),
+            Self::Statusline => {
+                let mut rows = vec![
+                    Setting::StatuslineBridge,
+                    Setting::StatuslineDirection,
+                    Setting::StatuslineStyle,
+                    Setting::StatuslineColor,
+                    Setting::StatuslineShowReset,
+                    Setting::StatuslineTelemetry,
+                    Setting::StatuslineTelemetryDetail,
+                    Setting::StatuslineTelemetryStyle,
+                ];
+                rows.extend(STATUSLINE_PROVIDERS.map(Setting::StatuslineProvider));
+                rows.push(Setting::StatuslineAdvanced);
+                if statusline_advanced {
+                    rows.extend([
+                        Setting::StatuslineCompactDiagnostics,
+                        Setting::StatuslineCompactSavings,
+                        Setting::StatuslineCompactBreakEven,
+                    ]);
+                    rows.extend(TelemetryMetric::ALL.into_iter().flat_map(|metric| {
+                        [
+                            Setting::StatuslineMetricEnabled(metric),
+                            Setting::StatuslineMetricStyle(metric),
+                        ]
+                    }));
+                }
+                rows
+            }
             Self::Autocompact => {
                 let mut rows = vec![
                     Setting::Autocompact,
@@ -487,6 +507,10 @@ pub(super) enum Setting {
     StatuslineTelemetry,
     StatuslineTelemetryDetail,
     StatuslineTelemetryStyle,
+    StatuslineAdvanced,
+    StatuslineCompactDiagnostics,
+    StatuslineCompactSavings,
+    StatuslineCompactBreakEven,
     StatuslineMetricEnabled(TelemetryMetric),
     StatuslineMetricStyle(TelemetryMetric),
     StatuslineProvider(ProviderKind),
@@ -588,10 +612,14 @@ impl Setting {
             Self::StatuslineColor => "color".to_owned(),
             Self::StatuslineShowReset => "show reset".to_owned(),
             Self::StatuslineTelemetry => "show telemetry".to_owned(),
-            Self::StatuslineTelemetryDetail => "telemetry metrics".to_owned(),
+            Self::StatuslineTelemetryDetail => "telemetry detail".to_owned(),
             Self::StatuslineTelemetryStyle => "telemetry format".to_owned(),
-            Self::StatuslineMetricEnabled(metric) => format!("  metric {metric}"),
-            Self::StatuslineMetricStyle(metric) => format!("  {metric} style"),
+            Self::StatuslineAdvanced => "advanced".to_owned(),
+            Self::StatuslineCompactDiagnostics => "compact diagnostics".to_owned(),
+            Self::StatuslineCompactSavings => "compact savings".to_owned(),
+            Self::StatuslineCompactBreakEven => "compact break-even".to_owned(),
+            Self::StatuslineMetricEnabled(metric) => format!("  {}", metric.label()),
+            Self::StatuslineMetricStyle(metric) => format!("  {} style", metric.label()),
             Self::UpdateCheck => "check for updates".to_owned(),
         }
     }
@@ -602,7 +630,7 @@ impl Setting {
         match self {
             Self::DefaultPolicy => "How an account is chosen where no project says otherwise.",
             Self::Autocompact => {
-                "native = CLI default; observe = passive BRT; adaptive = calibrated window or statusline ! cmp."
+                "native = CLI default; observe = passive advice; adaptive = calibrated window or status bar advice."
             }
             Self::AutocompactPreset => {
                 "economic (1.00x EOQ), balanced (1.25x Pareto knee), or focus (1.55x fewer stops)."
@@ -690,27 +718,45 @@ impl Setting {
             }
             Self::StatuslineShowReset => "Include the time until the quota window resets.",
             Self::StatuslineTelemetry => {
-                "Append live cache hit and context occupancy from the newest session."
+                "Append live cache and context telemetry from the active session."
             }
             Self::StatuslineTelemetryDetail => {
-                "Which session telemetry metrics appear: compact, standard (tokens), or full (+ttft/cost)."
+                "Session summary detail: compact (cache/context), standard (+window size), or full (+turns/cost)."
             }
             Self::StatuslineTelemetryStyle => {
                 "Format for telemetry meters (inherit follows quota format)."
             }
+            Self::StatuslineAdvanced => {
+                "Show or hide advanced compaction diagnostics, savings, break-even, and per-metric overrides."
+            }
+            Self::StatuslineCompactDiagnostics => {
+                "Opt-in: show cache state and why compaction advice was suppressed."
+            }
+            Self::StatuslineCompactSavings => {
+                "Opt-in: show estimated compaction savings (~USD or ~eq tokens; never guaranteed)."
+            }
+            Self::StatuslineCompactBreakEven => {
+                "Opt-in: show estimated break-even turns alongside compaction advice."
+            }
             Self::StatuslineMetricEnabled(metric) => match metric {
-                TelemetryMetric::Hit => "Toggle cache hit % metric in the status line.",
-                TelemetryMetric::Ctx => "Toggle context occupancy metric in the status line.",
-                TelemetryMetric::Tokens => "Toggle r/w/n/o token breakdown in the status line.",
-                TelemetryMetric::Cost => "Toggle session USD cost in the status line.",
-                TelemetryMetric::Ttft => "Toggle average TTFT latency in the status line.",
-                TelemetryMetric::Turns => "Toggle turn and compaction counts in the status line.",
+                TelemetryMetric::Hit => "Override cache hit % visibility in the status bar.",
+                TelemetryMetric::Ctx => "Override context occupancy visibility in the status bar.",
+                TelemetryMetric::Tokens => {
+                    "Opt-in: show read/write/new/out token breakdown in the status bar."
+                }
+                TelemetryMetric::Cost => "Override session USD cost visibility in the status bar.",
+                TelemetryMetric::Ttft => {
+                    "Opt-in: show average TTFT latency diagnostic in the status bar."
+                }
+                TelemetryMetric::Turns => {
+                    "Override turn and compaction counts visibility in the status bar."
+                }
                 TelemetryMetric::CompactWarning => {
-                    "Toggle manual compaction warning when BRT recommends compacting."
+                    "Override plain compaction advice visibility in the status bar."
                 }
             },
             Self::StatuslineMetricStyle(_) => {
-                "Visual style override for this specific telemetry metric."
+                "Visual style override for this specific status bar metric."
             }
             Self::StatuslineProvider(_) => "Enable or disable the status line for this provider.",
             Self::UpdateCheck => "Applies the next time toly starts.",
@@ -810,9 +856,13 @@ impl Setting {
             | Self::StatuslineTelemetry
             | Self::StatuslineTelemetryDetail
             | Self::StatuslineTelemetryStyle
+            | Self::StatuslineCompactDiagnostics
+            | Self::StatuslineCompactSavings
+            | Self::StatuslineCompactBreakEven
             | Self::StatuslineMetricEnabled(_)
             | Self::StatuslineMetricStyle(_)
             | Self::StatuslineProvider(_) => statusline_choices(self, now),
+            Self::StatuslineAdvanced => Vec::new(),
             Self::UpdateCheck => switch(now.update_check, PreferenceChange::UpdateCheck),
         }
     }
@@ -876,6 +926,18 @@ fn statusline_choices(setting: Setting, now: &Preferences) -> Vec<Choice> {
             ],
             now.statusline.telemetry_style,
             PreferenceChange::StatuslineTelemetryStyle,
+        ),
+        Setting::StatuslineCompactDiagnostics => switch(
+            now.statusline.show_compact_diagnostics,
+            PreferenceChange::StatuslineCompactDiagnostics,
+        ),
+        Setting::StatuslineCompactSavings => switch(
+            now.statusline.show_compact_savings,
+            PreferenceChange::StatuslineCompactSavings,
+        ),
+        Setting::StatuslineCompactBreakEven => switch(
+            now.statusline.show_compact_break_even,
+            PreferenceChange::StatuslineCompactBreakEven,
         ),
         Setting::StatuslineMetricEnabled(metric) => statusline_metric_enabled_choices(metric, now),
         Setting::StatuslineMetricStyle(metric) => {
@@ -1372,6 +1434,7 @@ pub(super) struct SettingsState {
     tab: Tab,
     line: usize,
     model_cursor: usize,
+    statusline_advanced: bool,
     autocompact_advanced: bool,
     preview_modal: bool,
     preview_chart_mode: PreviewChartMode,
@@ -1397,15 +1460,22 @@ impl SettingsState {
     pub(super) fn show(&mut self, preferences: Preferences) {
         let len = self
             .tab
-            .lines_for(Some(&preferences), self.autocompact_advanced)
+            .lines_for(
+                Some(&preferences),
+                self.statusline_advanced,
+                self.autocompact_advanced,
+            )
             .len();
         self.line = self.line.min(len.saturating_sub(1));
         self.preferences = Some(preferences);
     }
 
     pub(super) fn visible_settings(&self) -> Vec<Setting> {
-        self.tab
-            .lines_for(self.preferences.as_ref(), self.autocompact_advanced)
+        self.tab.lines_for(
+            self.preferences.as_ref(),
+            self.statusline_advanced,
+            self.autocompact_advanced,
+        )
     }
 
     const fn is_model_setting(setting: Setting) -> bool {
@@ -1478,6 +1548,13 @@ impl SettingsState {
                 }
             }
             Setting::AutocompactPreview => "open modal".to_owned(),
+            Setting::StatuslineAdvanced => {
+                if self.statusline_advanced {
+                    "▾ hide".to_owned()
+                } else {
+                    "▸ show".to_owned()
+                }
+            }
             Setting::AutocompactAdvanced => {
                 if self.autocompact_advanced {
                     "▾ hide".to_owned()
@@ -1611,6 +1688,13 @@ impl SettingsState {
             }
             Setting::AutocompactPreview => {
                 self.preview_modal = true;
+                self.notice = None;
+                return SettingsEffect::None;
+            }
+            Setting::StatuslineAdvanced => {
+                self.statusline_advanced = !self.statusline_advanced;
+                let count = self.visible_settings().len();
+                self.line = self.line.min(count.saturating_sub(1));
                 self.notice = None;
                 return SettingsEffect::None;
             }

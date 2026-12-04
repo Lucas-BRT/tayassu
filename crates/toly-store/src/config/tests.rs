@@ -309,6 +309,44 @@ codex = false
         custom
     );
     assert!(toml::from_str::<AppConfig>("[statusline]\nstyle = \"sparkline\"").is_err());
+
+    // Readable aliases and advanced explicit opt-ins round-trip cleanly.
+    let aliased: AppConfig = toml::from_str(
+        r#"
+[statusline]
+enabled = true
+show_telemetry = true
+telemetry_detail = "full"
+show_compact_advice = true
+show_compact_diagnostics = true
+show_compact_savings = true
+show_compact_break_even = true
+
+[statusline.telemetry_metrics.cache]
+enabled = false
+
+[statusline.telemetry_metrics.context]
+style = "blocks"
+
+[statusline.telemetry_metrics.compact_advice]
+enabled = true
+"#,
+    )
+    .expect("aliased statusline config");
+    let eff = aliased.effective_statusline();
+    assert!(eff.show_compact_warning);
+    assert!(eff.show_compact_diagnostics);
+    assert!(eff.show_compact_savings);
+    assert!(eff.show_compact_break_even);
+    let resolved = eff.effective_telemetry_metrics();
+    assert!(!resolved.hit.enabled);
+    assert!(resolved.ctx.enabled);
+    assert!(resolved.cost.enabled);
+    assert!(resolved.turns.enabled);
+    // Token breakdown and TTFT require explicit per-metric opt-in even under `full`.
+    assert!(!resolved.tokens.enabled);
+    assert!(!resolved.ttft.enabled);
+    assert!(resolved.compact_warning.enabled);
 }
 
 #[test]
