@@ -156,7 +156,7 @@ SHELL=/usr/bin/fish bash "$repo_dir/install.sh" 2> "$scratch/fish-repeat.log"
 grep -Fq "fish_add_path $TOLY_INSTALL_DIR" "$scratch/fish-repeat.log"
 
 reset_logs
-PATH="$TOLY_INSTALL_DIR:$base_path" TOLY_INSTALL_DIR="$scratch/stable/" \
+PATH="$scratch/stable:$base_path" TOLY_INSTALL_DIR="$scratch/stable/" \
   bash "$repo_dir/install.sh" 2> "$scratch/in-path-repeat.log"
 if grep -Fq "is not in PATH" "$scratch/in-path-repeat.log"; then
   printf 'installer falsely warned about PATH when INSTALL_DIR was in PATH\n' >&2
