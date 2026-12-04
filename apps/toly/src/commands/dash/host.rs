@@ -66,7 +66,7 @@ impl tui::Host for DashHost<'_> {
         label: Option<AccountLabel>,
         priority: Option<Priority>,
     ) -> Result<()> {
-        account::edit(self.app, account, label, priority, &mut io::sink())
+        account::edit(self.app, account, label, priority, None, &mut io::sink())
     }
 
     fn profile_size(&self, account: &AccountId) -> Option<tui::FolderSize> {

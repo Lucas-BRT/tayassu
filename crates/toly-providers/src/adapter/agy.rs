@@ -96,13 +96,20 @@ const AGY_SPEC: ProviderSpec = ProviderSpec {
         JsonKeyMerge {
             source_rel: ".gemini/antigravity-cli/settings.json",
             dest_rel: ".gemini/antigravity-cli/settings.json",
-            keys: &["mcpServers", "mcp"],
+            keys: &[
+                "mcpServers",
+                "mcp",
+                "permissions",
+                "toolPermission",
+                "trustedWorkspaces",
+                "allowNonWorkspaceAccess",
+            ],
             create_if_missing: true,
         },
         JsonKeyMerge {
             source_rel: ".gemini/settings.json",
             dest_rel: ".gemini/settings.json",
-            keys: &["mcpServers", "mcp"],
+            keys: &["mcpServers", "mcp", "hooks", "permissions", "tools"],
             create_if_missing: true,
         },
     ],

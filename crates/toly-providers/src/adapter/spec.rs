@@ -132,6 +132,7 @@ impl ProviderSpec {
             .with_extra_links(links)
             .with_json_merges(self.json_merges.to_vec())
             .with_toml_merges(self.toml_merges.to_vec())
+            .with_share_between_accounts(account.share_between_accounts)
             .with_seed_files(seed_files)
             .with_seed_toml_keys(allowlist.seed_toml_keys)
             .with_login_paths(

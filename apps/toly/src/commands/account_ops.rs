@@ -7,7 +7,7 @@ use anyhow::Result;
 use clap::Args;
 use clap_complete::ArgValueCandidates;
 use std::io::Write;
-use toly_core::{AccountId, AccountLabel, Priority};
+use toly_core::{AccountId, AccountLabel, Priority, ShareBetweenAccounts};
 
 /// Edit an account's label or selection priority.
 #[derive(Debug, Args)]
@@ -16,16 +16,27 @@ pub struct Edit {
     #[arg(add = ArgValueCandidates::new(account_candidates))]
     id: AccountId,
     /// New display label.
-    #[arg(long, required_unless_present = "priority")]
+    #[arg(long, required_unless_present_any = ["priority", "share_between_accounts"])]
     label: Option<AccountLabel>,
     /// New selection priority (lower values are preferred).
     #[arg(long)]
     priority: Option<Priority>,
+    /// Control which non-auth host configs are shared across accounts (`all`, `none`, or
+    /// comma-separated: `mcp`, `permissions`, `trust`, `plugins`).
+    #[arg(long, value_name = "SPEC")]
+    share_between_accounts: Option<ShareBetweenAccounts>,
 }
 
 impl Execute for Edit {
     fn execute(self, app: &mut App, out: &mut dyn Write) -> Result<()> {
-        edit(app, &self.id, self.label, self.priority, out)
+        edit(
+            app,
+            &self.id,
+            self.label,
+            self.priority,
+            self.share_between_accounts,
+            out,
+        )
     }
 }
 

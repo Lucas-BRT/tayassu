@@ -6,7 +6,10 @@ use anyhow::{Context, Result, bail};
 use chrono::Utc;
 use std::fs;
 use std::io::{ErrorKind, Write};
-use toly_core::{AccountConfig, AccountId, AccountLabel, Priority, ProviderKind, RelativeLink};
+use toly_core::{
+    AccountConfig, AccountId, AccountLabel, Priority, ProviderKind, RelativeLink,
+    ShareBetweenAccounts,
+};
 use toly_mascot::Coat;
 use toly_providers::AdapterRegistry;
 use toly_store::RuntimeState;
@@ -24,6 +27,7 @@ pub(crate) struct NewAccount {
     pub(crate) share: Vec<RelativeLink>,
     pub(crate) isolate_tools: bool,
     pub(crate) isolate_keyring: bool,
+    pub(crate) share_between_accounts: ShareBetweenAccounts,
     /// A login saved under this name may be deleted.
     pub(crate) replace_login: bool,
 }
@@ -54,6 +58,7 @@ pub(crate) fn register(
         account.shared_home_links = new.share;
         account.isolate_tools = new.isolate_tools;
         account.isolate_keyring = new.isolate_keyring;
+        account.share_between_accounts = new.share_between_accounts;
 
         let adapter = AdapterRegistry.adapter_for(provider);
         if !account.shared_home_links.is_empty() && adapter.spec().native_env_var.is_some() {
@@ -103,6 +108,7 @@ pub(crate) fn edit(
     id: &AccountId,
     label: Option<AccountLabel>,
     priority: Option<Priority>,
+    share_between_accounts: Option<ShareBetweenAccounts>,
     out: &mut dyn Write,
 ) -> Result<()> {
     app.with_current_config(|locked| {
@@ -115,6 +121,9 @@ pub(crate) fn edit(
         }
         if let Some(priority) = priority {
             account.priority = priority;
+        }
+        if let Some(share_between_accounts) = share_between_accounts {
+            account.share_between_accounts = share_between_accounts;
         }
         locked.save_config()?;
         writeln!(out, "Updated account '{id}'")?;

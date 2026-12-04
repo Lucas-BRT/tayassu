@@ -13,7 +13,7 @@ use crate::isolation::strategy::{
 use crate::mirror::{OTHER_LOGIN_ROOTS, data_roots_rel, mirror_plan, skip_roots};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use toly_core::RelativeLink;
+use toly_core::{RelativeLink, ShareBetweenAccounts};
 
 /// Environment variable name for the user home directory.
 pub const ENV_HOME: &str = "HOME";
@@ -49,6 +49,8 @@ pub struct ProfileEnvironment {
     pub json_merges: Vec<JsonKeyMerge>,
     /// Selective non-auth TOML merges applied during [`Self::prepare`].
     pub toml_merges: Vec<TomlKeyMerge>,
+    /// Atomic policy controlling which non-auth config categories are merged.
+    pub share_between_accounts: ShareBetweenAccounts,
     /// Non-JSON config files copied once from `$HOME` when absent in [`Self::state_root`].
     pub seed_files: Vec<SharedLink>,
     /// Whether `prepare` mirrors the real home into a `FakeHome` profile.
@@ -103,6 +105,7 @@ impl ProfileEnvironment {
             extra_links: Vec::new(),
             json_merges: Vec::new(),
             toml_merges: Vec::new(),
+            share_between_accounts: ShareBetweenAccounts::all(),
             seed_files: Vec::new(),
             mirror: false,
             seed_toml_keys: None,
@@ -160,6 +163,13 @@ impl ProfileEnvironment {
     #[must_use]
     pub fn with_toml_merges(mut self, merges: Vec<TomlKeyMerge>) -> Self {
         self.toml_merges = merges;
+        self
+    }
+
+    /// Sets which non-auth config categories are merged from the real host home.
+    #[must_use]
+    pub fn with_share_between_accounts(mut self, share: ShareBetweenAccounts) -> Self {
+        self.share_between_accounts = share;
         self
     }
 
@@ -306,11 +316,13 @@ impl ProfileEnvironment {
             self.seed_toml_keys,
             &mut notices,
         )?;
-        for merge in &self.json_merges {
-            merge_json_keys(&state_root, real_home, merge)?;
-        }
-        for merge in &self.toml_merges {
-            merge_toml_keys(&state_root, real_home, merge)?;
+        if self.share_between_accounts.enabled {
+            for merge in &self.json_merges {
+                merge_json_keys(&state_root, real_home, merge, self.share_between_accounts)?;
+            }
+            for merge in &self.toml_merges {
+                merge_toml_keys(&state_root, real_home, merge, self.share_between_accounts)?;
+            }
         }
 
         if let Some(port) = self.service_port {
