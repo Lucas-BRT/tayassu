@@ -2,7 +2,7 @@
 
 use crate::app::App;
 use crate::ops::telemetry::collect_telemetry_for;
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use chrono::Utc;
 use serde::Serialize;
 use std::cmp::Reverse;
@@ -37,6 +37,19 @@ pub(crate) struct CalibrationApplyOutcome {
     pub(crate) native_models_kept: usize,
     pub(crate) stale_overrides_cleared: usize,
     pub(crate) manual_overrides_preserved: usize,
+}
+
+/// Validates that an optional calibration `--account` filter exists in `config`.
+pub(crate) fn validate_calibration_account(
+    config: &AppConfig,
+    account_filter: Option<&AccountId>,
+) -> Result<()> {
+    if let Some(id) = account_filter
+        && config.find_account(id).is_none()
+    {
+        bail!("account '{id}' not found");
+    }
+    Ok(())
 }
 
 /// Scans live sessions + append-only ledger quota samples and calibrates every discovered model.
@@ -206,12 +219,13 @@ pub(crate) fn apply_calibration_to_config(
             continue;
         }
 
-        if let Some(calibrated) = &model.calibrated_override {
+        if let Some(calibrated) = &model.calibrated_override
+            && model.confidence != CalibrationConfidence::Low
+        {
             let mode = match model.confidence {
                 CalibrationConfidence::High => AutocompactMode::Adaptive,
-                CalibrationConfidence::Medium | CalibrationConfidence::Low => {
-                    AutocompactMode::Observe
-                }
+                CalibrationConfidence::Medium => AutocompactMode::Observe,
+                CalibrationConfidence::Low => unreachable!("filtered out above"),
             };
             let entry = config
                 .autocompact
@@ -259,21 +273,24 @@ pub(crate) fn apply_calibration_to_config(
 
 fn load_quota_samples(paths: &XdgPaths) -> Vec<QuotaBurnSample> {
     let ledger = TelemetryLedger::for_telemetry_file(&paths.telemetry_file);
-    if let Ok(entries) = ledger.read_all() {
-        let samples: Vec<QuotaBurnSample> = entries
-            .into_iter()
-            .filter_map(|entry| match entry {
-                LedgerEntry::QuotaBurn(sample) => Some(sample),
-                LedgerEntry::SessionSnapshot { .. }
-                | LedgerEntry::CompactionEvent { .. }
-                | LedgerEntry::OverheadSnapshot { .. } => None,
-            })
-            .collect();
-        if !samples.is_empty() {
-            return samples;
-        }
+    let store = TelemetryStore::load(&paths.telemetry_file).ok();
+    let mut entries = ledger.read_all().unwrap_or_default();
+    if let Some(store) = &store {
+        entries.extend(store.pending_ledger_entries.iter().cloned());
     }
-    TelemetryStore::load(&paths.telemetry_file)
+    let samples: Vec<QuotaBurnSample> = entries
+        .into_iter()
+        .filter_map(|entry| match entry {
+            LedgerEntry::QuotaBurn(sample) => Some(sample),
+            LedgerEntry::SessionSnapshot { .. }
+            | LedgerEntry::CompactionEvent { .. }
+            | LedgerEntry::OverheadSnapshot { .. } => None,
+        })
+        .collect();
+    if !samples.is_empty() {
+        return samples;
+    }
+    store
         .map(|store| store.quota_burn_samples)
         .unwrap_or_default()
 }
@@ -461,5 +478,168 @@ mod tests {
         app.state.last_calibrated_at = Some(recent);
         maybe_run_scheduled_calibration(&mut app);
         assert_eq!(app.state.last_calibrated_at, Some(recent));
+    }
+
+    #[test]
+    fn apply_calibration_preserves_manual_overrides_on_low_data() {
+        let mut config = AppConfig::default();
+        let manual = ModelProfileOverride {
+            mode: Some(AutocompactMode::Adaptive),
+            warm_trigger_tokens: Some(92_000),
+            cold_trigger_tokens: Some(80_000),
+            context_window: Some(250_000),
+            auto_calibrated: false,
+            ..ModelProfileOverride::default()
+        };
+        config
+            .autocompact
+            .models
+            .insert("claude/claude-opus-4-6".to_owned(), manual.clone());
+        config.autocompact.models.insert(
+            "claude/claude-haiku-4-5".to_owned(),
+            ModelProfileOverride {
+                mode: Some(AutocompactMode::Observe),
+                warm_trigger_tokens: Some(85_000),
+                auto_calibrated: true,
+                ..ModelProfileOverride::default()
+            },
+        );
+
+        let mut low_with_stale_override =
+            sample_report_entry("claude/claude-opus-4-6", CalibrationConfidence::Low, None);
+        // Even if a caller populates a Low-confidence calibrated_override, manual overrides
+        // stay untouched and Low confidence never writes calibrated overrides.
+        low_with_stale_override.calibrated_override = Some(ModelProfileOverride {
+            warm_trigger_tokens: Some(140_000),
+            ..ModelProfileOverride::default()
+        });
+
+        let report = CalibrationBatchReport {
+            preset: AutocompactPreset::Balanced,
+            scanned_accounts: 1,
+            scanned_sessions: 1,
+            quota_samples_loaded: 0,
+            models: vec![
+                low_with_stale_override,
+                sample_report_entry("claude/claude-haiku-4-5", CalibrationConfidence::Low, None),
+                sample_report_entry("claude/claude-sonnet-4-6", CalibrationConfidence::Low, None),
+            ],
+        };
+
+        let outcome = apply_calibration_to_config(&mut config, &report);
+        assert_eq!(outcome.manual_overrides_preserved, 1);
+        assert_eq!(outcome.adaptive_models_applied, 0);
+        assert_eq!(outcome.stale_overrides_cleared, 1);
+        assert_eq!(
+            config.autocompact.models.get("claude/claude-opus-4-6"),
+            Some(&manual)
+        );
+        assert!(
+            !config
+                .autocompact
+                .models
+                .contains_key("claude/claude-haiku-4-5")
+        );
+        assert!(
+            !config
+                .autocompact
+                .models
+                .contains_key("claude/claude-sonnet-4-6")
+        );
+    }
+
+    #[test]
+    fn validate_calibration_account_rejects_missing_account() {
+        let config = AppConfig::default();
+        let missing: AccountId = "missing-acct".parse().expect("valid id");
+        let err = validate_calibration_account(&config, Some(&missing))
+            .expect_err("missing account must fail before apply");
+        assert!(err.to_string().contains("account 'missing-acct' not found"));
+        validate_calibration_account(&config, None).expect("no filter allowed");
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(32))]
+
+        #[test]
+        fn prop_apply_calibration_preserves_every_manual_override_and_ignores_low_confidence(
+            preset_idx in 0usize..3,
+            entries in proptest::collection::vec(
+                (0u8..3, proptest::option::of(60_000u64..180_000), proptest::bool::ANY),
+                3,
+            ),
+            manual_flags in proptest::collection::vec(proptest::bool::ANY, 3),
+        ) {
+            const KEYS: [&str; 3] = [
+                "claude/claude-opus-4-6",
+                "claude/claude-sonnet-4-6",
+                "claude/claude-haiku-4-5",
+            ];
+            let preset = AutocompactPreset::all()[preset_idx];
+            let mut config = AppConfig::default();
+            let mut expected_manual = BTreeMap::new();
+
+            for (idx, is_manual) in manual_flags.into_iter().enumerate() {
+                if is_manual {
+                    let ovr = ModelProfileOverride {
+                        mode: Some(AutocompactMode::Observe),
+                        warm_trigger_tokens: Some(90_000 + u64::try_from(idx).expect("idx") * 1_000),
+                        auto_calibrated: false,
+                        ..ModelProfileOverride::default()
+                    };
+                    config.autocompact.models.insert(KEYS[idx].to_owned(), ovr.clone());
+                    expected_manual.insert(KEYS[idx].to_owned(), ovr);
+                } else {
+                    config.autocompact.models.insert(
+                        KEYS[idx].to_owned(),
+                        ModelProfileOverride {
+                            mode: Some(AutocompactMode::Adaptive),
+                            warm_trigger_tokens: Some(110_000),
+                            auto_calibrated: true,
+                            ..ModelProfileOverride::default()
+                        },
+                    );
+                }
+            }
+
+            let models: Vec<ModelCalibrationReport> = entries
+                .into_iter()
+                .enumerate()
+                .filter(|(_, (_, _, include))| *include)
+                .map(|(key_idx, (conf_idx, warm, _))| {
+                    let confidence = match conf_idx {
+                        0 => CalibrationConfidence::Low,
+                        1 => CalibrationConfidence::Medium,
+                        _ => CalibrationConfidence::High,
+                    };
+                    sample_report_entry(KEYS[key_idx], confidence, warm)
+                })
+                .collect();
+
+            let report = CalibrationBatchReport {
+                preset,
+                scanned_accounts: 1,
+                scanned_sessions: 5,
+                quota_samples_loaded: 0,
+                models,
+            };
+
+            let _ = apply_calibration_to_config(&mut config, &report);
+
+            for (key, manual_ovr) in &expected_manual {
+                proptest::prop_assert_eq!(config.autocompact.models.get(key), Some(manual_ovr));
+            }
+            for item in &report.models {
+                if item.confidence == CalibrationConfidence::Low
+                    && !expected_manual.contains_key(&item.model_key)
+                {
+                    proptest::prop_assert!(
+                        !config.autocompact.models.contains_key(&item.model_key),
+                        "low-confidence entry {} must not persist auto override",
+                        item.model_key
+                    );
+                }
+            }
+        }
     }
 }
