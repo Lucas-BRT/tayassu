@@ -13,7 +13,9 @@ use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use toly_core::{QuotaBurnSample, TelemetryProvenance};
+use toly_core::{
+    AccountId, ProviderKind, QuotaBurnSample, StaticContextOverhead, TelemetryProvenance,
+};
 
 /// Subdirectory sibling to `telemetry.json` storing monthly append-only JSONL ledger files.
 pub const TELEMETRY_LEDGER_DIR_NAME: &str = "telemetry-ledger";
@@ -41,6 +43,13 @@ pub enum LedgerEntry {
         provenance: TelemetryProvenance,
         event: CompactionEventRecord,
     },
+    /// Static profile prompt-overhead snapshot (rules, MCP schemas, skill catalog).
+    OverheadSnapshot {
+        provenance: TelemetryProvenance,
+        account_id: AccountId,
+        provider: ProviderKind,
+        overhead: StaticContextOverhead,
+    },
 }
 
 impl LedgerEntry {
@@ -48,7 +57,8 @@ impl LedgerEntry {
     #[must_use]
     pub const fn timestamp(&self) -> DateTime<Utc> {
         match self {
-            Self::SessionSnapshot { provenance, .. } => provenance.captured_at,
+            Self::SessionSnapshot { provenance, .. }
+            | Self::OverheadSnapshot { provenance, .. } => provenance.captured_at,
             Self::QuotaBurn(sample) => sample.timestamp_end,
             Self::CompactionEvent { event, .. } => event.timestamp,
         }

@@ -8,6 +8,7 @@ mod copilot;
 mod error;
 mod opencode;
 mod opencode_telemetry;
+pub mod overhead;
 mod rpc;
 mod snapshot;
 mod source;
@@ -24,6 +25,7 @@ pub use codex::statusline::{CodexStatusLine, parse_codex_statusline};
 pub use collect::read_account;
 pub use error::UsageError;
 pub use opencode::statusline::OpencodeStatusLine;
+pub use overhead::scan_static_overhead;
 pub use snapshot::parse_quota_snapshot;
 pub use source::{
     ProbeCommand, ProbeOutput, QuotaServer, QuotaSource, StructuredReading, quota_source,

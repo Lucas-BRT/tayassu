@@ -103,6 +103,7 @@ fn sample_summaries() -> Vec<AccountTelemetrySummary> {
             ],
             ..SessionTelemetrySummary::default()
         }],
+        static_overhead: toly_core::StaticContextOverhead::default(),
     }]
 }
 

@@ -6,7 +6,10 @@ use serde_json::Value;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use toly_core::{CURRENT_PARSER_REVISION, ContextOccupancy, SessionTelemetrySummary, TokenUsage};
+use toly_core::{
+    CURRENT_PARSER_REVISION, ContextOccupancy, DynamicContextAttribution, SessionTelemetrySummary,
+    TokenUsage, ToolCategory, estimate_tokens_from_bytes, extract_skill_name_from_path,
+};
 
 /// Busy timeout when reading a live WAL-mode `opencode.db`.
 const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_millis(200);
@@ -155,17 +158,25 @@ pub(crate) fn collect_sessions_from_db(
     let tables = list_tables(&conn);
 
     if tables.contains("session_v2") && tables.contains("session_message") {
+        let part_sql = tables.contains("session_part").then_some(
+            "SELECT data FROM session_part WHERE session_id = ?1 AND type = 'tool' ORDER BY ordinal ASC",
+        );
         read_sessions(
             &conn,
             "SELECT id FROM session_v2 ORDER BY time_updated DESC LIMIT ?1",
             "SELECT data FROM session_message WHERE session_id = ?1 AND type = 'assistant' ORDER BY seq ASC, time_created ASC",
+            part_sql,
             max_sessions,
         )
     } else if tables.contains("session") && tables.contains("message") {
+        let part_sql = tables
+            .contains("part")
+            .then_some("SELECT data FROM part WHERE session_id = ?1 ORDER BY time_created ASC");
         read_sessions(
             &conn,
             "SELECT id FROM session ORDER BY time_updated DESC LIMIT ?1",
             "SELECT data FROM message WHERE session_id = ?1 ORDER BY time_created ASC",
+            part_sql,
             max_sessions,
         )
     } else {
@@ -194,6 +205,7 @@ fn read_sessions(
     conn: &Connection,
     session_sql: &str,
     message_sql: &str,
+    part_sql: Option<&str>,
     max_sessions: usize,
 ) -> Vec<SessionTelemetrySummary> {
     let Ok(limit) = i64::try_from(max_sessions) else {
@@ -208,6 +220,7 @@ fn read_sessions(
     let Ok(mut msg_stmt) = conn.prepare(message_sql) else {
         return Vec::new();
     };
+    let mut part_stmt = part_sql.and_then(|sql| conn.prepare(sql).ok());
 
     let mut out = Vec::new();
     for session_id in ses_ids.flatten() {
@@ -221,11 +234,59 @@ fn read_sessions(
                 acc.push_message(&msg);
             }
         }
-        if let Some(summary) = acc.finish() {
+        if let Some(mut summary) = acc.finish() {
+            if let Some(stmt) = part_stmt.as_mut()
+                && let Ok(part_rows) =
+                    stmt.query_map(params![&session_id], |row| row.get::<_, String>(0))
+            {
+                for raw in part_rows.flatten() {
+                    if let Ok(part) = serde_json::from_str::<Value>(&raw) {
+                        record_opencode_tool_part(&part, &mut summary.attribution);
+                    }
+                }
+            }
             out.push(summary);
         }
     }
     out
+}
+
+fn record_opencode_tool_part(part: &Value, attribution: &mut DynamicContextAttribution) {
+    if part.get("type").and_then(Value::as_str) != Some("tool") {
+        return;
+    }
+    let Some(name) = part
+        .get("name")
+        .or_else(|| part.get("tool"))
+        .and_then(Value::as_str)
+    else {
+        return;
+    };
+    let (cat, server) = ToolCategory::classify(name);
+    let state = part.get("state").and_then(Value::as_object);
+    let input_val = state.and_then(|s| s.get("input"));
+    let output_val = state.and_then(|s| s.get("output"));
+    let input_est = input_val.map_or(0, json_tokens_est);
+    let result_est = output_val.map_or(0, json_tokens_est);
+    attribution.record_call(cat, server.as_deref(), input_est);
+    if result_est > 0 {
+        attribution.record_result(cat, server.as_deref(), result_est);
+    }
+    if let Some(path) = input_val
+        .and_then(|v| v.get("path").or_else(|| v.get("filePath")))
+        .and_then(Value::as_str)
+        && let Some(skill) = extract_skill_name_from_path(path)
+    {
+        attribution.record_skill_load(&skill, result_est.max(input_est));
+    }
+}
+
+fn json_tokens_est(val: &Value) -> u64 {
+    let bytes = match val {
+        Value::String(text) => text.len() as u64,
+        _ => serde_json::to_string(val).map_or(0, |s| s.len() as u64),
+    };
+    estimate_tokens_from_bytes(bytes)
 }
 
 #[cfg(test)]
