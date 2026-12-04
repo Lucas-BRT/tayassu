@@ -207,6 +207,7 @@ fn cli_statusline_json_surfaces_compact_warning_and_metric_toggles() {
     let mut cfg = load_config(&env);
     cfg.autocompact.mode = AutocompactMode::Observe;
     cfg.autocompact.hide_defer_advice = true;
+    cfg.autocompact.payback_turns = 16;
     write_config(&env, &cfg);
 
     // 1. Live context 250k on claude-sonnet-5-5 triggers warm BRT Compact warning.
