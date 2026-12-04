@@ -195,7 +195,13 @@ impl Drop for SessionGuard {
     fn drop(&mut self) {
         let id = self.account_id.clone();
         let _ = RuntimeState::update_locked(&self.state_file, |state| {
-            state.status_for_mut(&id).sessions.remove(process::id());
+            if let Some(status) = state
+                .statuses
+                .iter_mut()
+                .find(|status| status.account_id == id)
+            {
+                status.sessions.remove(process::id());
+            }
         });
     }
 }
@@ -222,4 +228,21 @@ mod tests {
 
     /// Presses repeated to give a late handler the chance to show.
     const PRESS_ROUNDS: usize = 100;
+
+    #[test]
+    fn session_guard_drop_does_not_recreate_removed_status_entry() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let paths = XdgPaths::under(dir.path());
+        let id: AccountId = "gone".parse().expect("account id");
+
+        {
+            let _guard = SessionGuard {
+                state_file: paths.state_file.clone(),
+                account_id: id.clone(),
+            };
+        }
+
+        let state = RuntimeState::load(&paths.state_file).expect("load state");
+        assert!(state.status_for(&id).is_none());
+    }
 }

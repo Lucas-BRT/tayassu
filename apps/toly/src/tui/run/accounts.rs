@@ -70,7 +70,7 @@ impl Interface {
     fn remove(&mut self, host: &mut impl Host, removal: &Removal) {
         let account = &removal.account;
         let result = host.remove_account(account, removal.purge);
-        // A failed deletion of the folder comes after the account is already gone.
+        // Keep the selection when removal failed before unregistering the account.
         if !host.accounts().iter().any(|known| &known.id == account) {
             self.accounts.removed();
         }
