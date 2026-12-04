@@ -165,10 +165,9 @@ impl OptionsFrame<'_> {
                     .unwrap_or_else(|| "quota unmeasured".to_owned());
                 (format!("{id}, {quota}"), self.theme.ink())
             }
-            Err(reason) if self.state.require_quota => (
-                format!("will probe first ({reason})"),
-                self.theme.muted(),
-            ),
+            Err(reason) if self.state.require_quota => {
+                (format!("will probe first ({reason})"), self.theme.muted())
+            }
             Err(reason) => (reason.clone(), self.theme.warn()),
         }
     }

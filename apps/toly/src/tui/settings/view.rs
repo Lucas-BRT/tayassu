@@ -771,10 +771,10 @@ fn preview_header_lines(
         }
     });
     let freq = match sim.mode {
-            AutocompactMode::Observe => format!(
-                "{} warns / {}x compact",
-                sim.warning_count, sim.compaction_count
-            ),
+        AutocompactMode::Observe => format!(
+            "{} warns / {}x compact",
+            sim.warning_count, sim.compaction_count
+        ),
         AutocompactMode::Native | AutocompactMode::Adaptive => {
             if sim.compaction_count == 0 {
                 "0x/40t".to_owned()

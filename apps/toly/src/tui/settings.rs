@@ -1136,8 +1136,10 @@ fn model_choices(setting: Setting, now: &Preferences, model_key: &str) -> Vec<Ch
             |v| PreferenceChange::ModelContextWindow(key.clone(), v),
         ),
         Setting::ModelCliff => u64_model_choices(
-            eff.long_context_cliff
-                .map_or_else(|| "default (none)".to_owned(), |c| format!("default ({}k)", c / 1_000)),
+            eff.long_context_cliff.map_or_else(
+                || "default (none)".to_owned(),
+                |c| format!("default ({}k)", c / 1_000),
+            ),
             &[100_000, 200_000, 272_000, 500_000],
             ovr.and_then(|o| o.long_context_cliff),
             format_k,

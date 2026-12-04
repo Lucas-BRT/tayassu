@@ -8,7 +8,9 @@ use chrono::{DateTime, TimeDelta, Utc};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use std::collections::BTreeSet;
-use toly_core::{AccountConfig, AccountStatus, ModelBucket, ProviderKind, QuotaWindow, RESET_LABEL};
+use toly_core::{
+    AccountConfig, AccountStatus, ModelBucket, ProviderKind, QuotaWindow, RESET_LABEL,
+};
 
 /// From this age or distance on, time is told in days.
 const DAYS_FROM_HOURS: i64 = 48;
