@@ -515,13 +515,90 @@ fn autocompact_preset_saves_and_calibrate_button_emits_effect() {
         toly_core::AutocompactPreset::Focus
     );
 
-    // Refresh preferences and trigger [auto-calibrate].
+    // Refresh preferences, skip calibration & calibration interval, and trigger [auto-calibrate].
     state.show(Preferences::of(&config));
+    press(&mut state, KeyCode::Down);
+    press(&mut state, KeyCode::Down);
     press(&mut state, KeyCode::Down);
     assert_eq!(
         press(&mut state, KeyCode::Enter),
         SettingsEffect::CalibrateAutocompact(toly_core::AutocompactPreset::Focus)
     );
+}
+
+#[test]
+fn autocompact_calibration_schedule_and_model_mode_save_and_clear_auto_calibrated() {
+    use toly_core::{AutocompactMode, ModelProfileOverride};
+    use toly_store::{CalibrationInterval, CalibrationType};
+
+    let mut config = AppConfig::default();
+    config.autocompact.models.insert(
+        "claude/claude-opus-5-5".to_owned(),
+        ModelProfileOverride {
+            mode: Some(AutocompactMode::Observe),
+            auto_calibrated: true,
+            ..ModelProfileOverride::default()
+        },
+    );
+    let mut state = SettingsState::default();
+    state.open();
+    state.show(Preferences::of(&config));
+    press(&mut state, KeyCode::Tab);
+    press(&mut state, KeyCode::Tab);
+    press(&mut state, KeyCode::Tab);
+
+    // Move to `calibration` (row 2) -> choose `periodic`.
+    press(&mut state, KeyCode::Down);
+    press(&mut state, KeyCode::Down);
+    press(&mut state, KeyCode::Enter);
+    shows(&state, &["> manual (now)", "periodic", "auto"]);
+    press(&mut state, KeyCode::Down);
+    let SettingsEffect::Save(change) = press(&mut state, KeyCode::Enter) else {
+        panic!("expected calibration type save");
+    };
+    assert_eq!(
+        change,
+        PreferenceChange::AutocompactCalibrationType(CalibrationType::Periodic)
+    );
+    change.apply(&mut config);
+    assert_eq!(
+        config.autocompact.calibration_type,
+        CalibrationType::Periodic
+    );
+
+    // Move to `calibration interval` (row 3) -> choose `24h`.
+    state.show(Preferences::of(&config));
+    press(&mut state, KeyCode::Down);
+    press(&mut state, KeyCode::Enter);
+    shows(&state, &["24h", "3d", "> 7d (now)", "30d"]);
+    press(&mut state, KeyCode::Up);
+    press(&mut state, KeyCode::Up);
+    let SettingsEffect::Save(change) = press(&mut state, KeyCode::Enter) else {
+        panic!("expected calibration interval save");
+    };
+    assert_eq!(
+        change,
+        PreferenceChange::AutocompactCalibrationInterval(CalibrationInterval::ONE_DAY)
+    );
+    change.apply(&mut config);
+    assert_eq!(
+        config.autocompact.calibration_interval,
+        CalibrationInterval::ONE_DAY
+    );
+
+    // Manual model mode change clears `auto_calibrated` so scheduled runs preserve it.
+    let model_change = PreferenceChange::ModelMode(
+        "claude/claude-opus-5-5".to_owned(),
+        Some(AutocompactMode::Adaptive),
+    );
+    model_change.apply(&mut config);
+    let ovr = config
+        .autocompact
+        .models
+        .get("claude/claude-opus-5-5")
+        .expect("model override");
+    assert_eq!(ovr.mode, Some(AutocompactMode::Adaptive));
+    assert!(!ovr.auto_calibrated);
 }
 
 #[test]

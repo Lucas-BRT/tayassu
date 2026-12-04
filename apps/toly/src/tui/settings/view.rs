@@ -434,9 +434,8 @@ impl SettingsFrame<'_> {
             now.observed_models.get(&model_key),
         );
         let eff_mode = autocompact
-            .providers
-            .get(&provider)
-            .copied()
+            .model_mode(provider, Some(model_name))
+            .or_else(|| autocompact.providers.get(&provider).copied())
             .unwrap_or(autocompact.mode);
         let observed = observed_sim_params(now, &model_key);
         let sim = match observed {
