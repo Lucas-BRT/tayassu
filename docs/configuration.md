@@ -51,7 +51,7 @@ sharing = "allowlist"
 | `update_check` | `true` | Daily background release check and notice. |
 | `animations` | `"auto"` | `auto`, `full`, `reduced` or `off`, for the terminal interface; `auto` means reduced over SSH. |
 | `theme` | `"auto"` | `auto`, `dark` or `light`. `auto` is light only when the terminal reports a light background in `COLORFGBG`. |
-| `statusline_bridge` | `false` | [Read quota from the status line](everyday-use.md#quota-from-claude-code-sessions) of the Claude Code and `agy` sessions toly launches. |
+| `statusline_bridge` | `false` | Legacy shorthand for `[statusline] enabled = true` ([status bar](everyday-use.md#quota-from-claude-code-sessions)). |
 | `mascot` | `armadillo` | `text` shows the state of each account in words instead of drawing the armadillo. |
 | `setup` | `pending` | `done` once the first run setup of the dashboard was finished or left. |
 | `mouse` | `false` | Let the mouse wheel move the selection in the dashboard. Capturing the mouse takes over the terminal's own text selection. |
@@ -78,6 +78,57 @@ opencode = 0   # never refresh this provider
 `0` turns a provider off. Any other value is at least `60`: a shorter one is
 refused when the file is read. An unknown key in this table is an error. Each reading starts the provider CLI, so shorter
 intervals use more CPU, battery and network.
+
+### statusline
+
+Appearance, session telemetry, compaction advice, and per-provider toggles for
+the status bar shown in launched Claude Code, `agy`, Codex, and `OpenCode`
+sessions (GitHub Copilot CLI exposes no status bar hook).
+
+```toml
+[statusline]
+enabled = true
+direction = "remaining"
+style = "percent"
+color = "mascot"
+show_reset = true
+show_telemetry = true
+telemetry_detail = "compact"
+show_compact_diagnostics = false
+show_compact_savings = false
+show_compact_break_even = false
+
+[statusline.telemetry_metrics.tokens]
+enabled = true
+
+[statusline.providers]
+agy = true
+claude = true
+codex = true
+opencode = true
+```
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `enabled` | `false` | Turn on toly's status bar integration (also enabled by legacy `statusline_bridge = true`). |
+| `direction` | `"remaining"` | `remaining` (`left`) or `used` (`used`). Every quota style labels the direction explicitly. |
+| `style` | `"percent"` | `percent`, `ascii`, `blocks`, or `compact`. All styles include the `left`/`used` label and, when `show_reset` is on, `(resets in ...)`. |
+| `color` | `"mascot"` | `mascot` (armadillo coat with low/critical overrides), `theme`, `fixed`, or `none`. |
+| `show_reset` | `false` | Append `(resets in <countdown>)` to quota windows with a known future reset time. |
+| `show_telemetry` | `false` | Show live session telemetry (`cache`, `context`, and in `full` detail `turns` and `cost`). |
+| `telemetry_detail` | `"compact"` | `compact` (`cache`, short `context`), `standard` (`cache`, `context` with window size), or `full` (`+ turns` and `cost`). Token breakdown and TTFT stay off until explicitly opted in. |
+| `telemetry_style` | `"inherit"` | `inherit` (follows `style`), `percent`, `ascii`, `blocks`, or `compact`. |
+| `show_compact_warning` (alias `show_compact_advice`) | `false` | Show plain compaction advice (`consider compacting` / `compact advised`) when conservative evidence supports compacting. Automatically active on all status bar providers when `autocompact` is `observe` or `adaptive` unless overridden via `[statusline.telemetry_metrics.compact_warning]`. Marginal, insufficient-history, and speculative-payback cases are suppressed by default. |
+| `show_compact_diagnostics` | `false` | Advanced opt-in: show cache state (`cache warm`/`cache cold`) on actionable advice and explain why compaction advice was suppressed (`compact skipped: ...`). |
+| `show_compact_savings` | `false` | Advanced opt-in: append qualified estimated savings (`est. ~$...` or `est. ~... eq`) to actionable compaction advice; never promises certain profit. |
+| `show_compact_break_even` | `false` | Advanced opt-in: append estimated break-even horizon (`break-even ~N.N turns`) to compaction advice. |
+
+Per-metric overrides live under `[statusline.telemetry_metrics.<metric>]` with
+`enabled = true|false` (omit to inherit) and `style = "inherit"|"percent"|"ascii"|"blocks"|"compact"`.
+Supported metrics: `hit` (alias `cache`), `ctx` (alias `context`), `tokens` (advanced opt-in token breakdown),
+`cost`, `ttft` (advanced opt-in TTFT latency diagnostic), `turns`, and
+`compact_warning` (alias `compact_advice`). Per-provider toggles live under
+`[statusline.providers]` (`agy`, `claude`, `codex`, `opencode`, all `true` by default).
 
 ### Account keys
 

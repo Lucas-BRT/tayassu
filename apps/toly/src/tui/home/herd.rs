@@ -8,7 +8,9 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::widgets::Widget;
 use std::time::Duration;
-use toly_mascot::{Armadillo, COMPANION_COLUMNS, MAIN_COLUMNS, Mascot, SPRITE_ROWS, SpriteSize};
+use toly_mascot::{
+    Armadillo, COMPANION_COLUMNS, MAIN_COLUMNS, Mascot, Posture, SPRITE_ROWS, SpriteSize,
+};
 
 /// Companions on one page, beside the main armadillo.
 pub(super) const PAGE_COMPANIONS: usize = 5;
@@ -16,6 +18,8 @@ pub(super) const PAGE_COMPANIONS: usize = 5;
 const SCROLL: Duration = Duration::from_millis(320);
 /// Time between two frames of a scroll.
 const SCROLL_FRAME: Duration = Duration::from_millis(16);
+/// A ready herd takes a few steps on arrival, then settles into its idle poses.
+const ARRIVAL: Duration = Duration::from_millis(800);
 /// Blank columns between neighbors.
 const GAP: u16 = 1;
 /// Columns one companion takes with the gap after it.
@@ -50,7 +54,7 @@ pub(super) const fn pages(members: usize) -> usize {
 pub(super) struct Scroll {
     page: usize,
     /// Column the current movement started from, and when.
-    from: u16,
+    from: u32,
     started: Option<Duration>,
 }
 
@@ -59,10 +63,10 @@ impl Scroll {
         self.page
     }
 
-    fn target(page: usize) -> u16 {
-        u16::try_from(page * PAGE_COMPANIONS)
-            .unwrap_or(u16::MAX)
-            .saturating_mul(SLOT_COLUMNS)
+    fn target(page: usize) -> u32 {
+        u32::try_from(page.saturating_mul(PAGE_COMPANIONS))
+            .unwrap_or(u32::MAX)
+            .saturating_mul(u32::from(SLOT_COLUMNS))
     }
 
     /// Turns to `page`. A turn during a scroll continues from where it had got to.
@@ -76,7 +80,7 @@ impl Scroll {
     }
 
     /// The column of the strip shown first at `now`, easing out towards the page.
-    pub(super) fn offset(self, now: Duration) -> u16 {
+    pub(super) fn offset(self, now: Duration) -> u32 {
         let target = Self::target(self.page);
         let Some(age) = self.running(now) else {
             return target;
@@ -93,7 +97,7 @@ impl Scroll {
             end + still
         };
         // The result lies between two column numbers.
-        u16::try_from((2 * scaled + whole) / (2 * whole)).unwrap_or(target)
+        u32::try_from((2 * scaled + whole) / (2 * whole)).unwrap_or(target)
     }
 
     fn running(self, now: Duration) -> Option<Duration> {
@@ -119,29 +123,39 @@ pub(super) struct Herd<'a> {
 
 impl Herd<'_> {
     /// Slot zero is the main armadillo; the rest idle out of step with it.
-    fn armadillo(slot: usize, member: &Member) -> Armadillo {
+    fn armadillo(&self, slot: usize, member: &Member) -> Armadillo {
         let size = if slot == 0 {
             SpriteSize::Main
         } else {
             SpriteSize::Companion
         };
         // Time counts from when the interface opened, so a roll-in plays on arrival.
-        Armadillo::new(size, member.posture).in_slot(slot)
+        let arriving = self.now < ARRIVAL
+            && self.mascot.motion.animates()
+            && member.posture == Posture::Open
+            && member.alert().is_none();
+        let posture = if arriving {
+            Posture::Trot
+        } else {
+            member.posture
+        };
+        Armadillo::new(size, posture).in_slot(slot)
     }
 
     fn on_page(&self) -> impl Iterator<Item = (usize, &Member)> {
         let first = 1 + self.scroll.page() * PAGE_COMPANIONS;
-        self.members
-            .iter()
-            .enumerate()
-            .filter(move |(slot, _)| *slot == 0 || (first..first + PAGE_COMPANIONS).contains(slot))
+        let members = self.members.iter().enumerate();
+        members
+            .clone()
+            .take(1)
+            .chain(members.skip(first).take(PAGE_COMPANIONS))
     }
 
     /// How long until the picture changes by itself.
     pub(super) fn next_change(&self) -> Option<Duration> {
         let shown: Vec<Armadillo> = self
             .on_page()
-            .map(|(slot, member)| Self::armadillo(slot, member))
+            .map(|(slot, member)| self.armadillo(slot, member))
             .collect();
         [
             self.scroll.next_frame(self.now),
@@ -171,7 +185,7 @@ impl Herd<'_> {
         let drawn = draws_armadillos(self.mascot);
         if drawn {
             self.mascot
-                .widget(&Self::armadillo(0, main), main.coat, self.now)
+                .widget(&self.armadillo(0, main), main.coat, self.now)
                 .render(main_area, buffer);
         }
         Self::caption(
@@ -198,20 +212,20 @@ impl Herd<'_> {
         if companions.is_empty() || window.is_empty() {
             return;
         }
-        // The whole row is drawn off screen, and the window onto it is copied over.
-        let columns = u16::try_from(companions.len())
-            .unwrap_or(u16::MAX)
-            .saturating_mul(SLOT_COLUMNS);
-        let mut strip = Buffer::empty(Rect::new(0, 0, columns, HERD_ROWS));
+        // Include both partly visible slots while moving between pages.
+        let offset = self.scroll.offset(self.now);
+        let first = usize::try_from(offset / u32::from(SLOT_COLUMNS)).unwrap_or(usize::MAX);
+        let inset = u16::try_from(offset % u32::from(SLOT_COLUMNS)).unwrap_or_default();
+        let slots = (inset + window.width).div_ceil(SLOT_COLUMNS);
+        let mut strip = Buffer::empty(Rect::new(0, 0, slots * SLOT_COLUMNS, HERD_ROWS));
         strip.set_style(strip.area, theme.base());
-        for (index, member) in companions.iter().enumerate() {
-            let column = u16::try_from(index)
-                .unwrap_or(u16::MAX)
-                .saturating_mul(SLOT_COLUMNS);
+        for (local, member) in (0..slots).zip(companions.iter().skip(first)) {
+            let index = first + usize::from(local);
+            let column = local * SLOT_COLUMNS;
             let sprite = Rect::new(column, 0, COMPANION_COLUMNS, SPRITE_ROWS);
             if drawn {
                 self.mascot
-                    .widget(&Self::armadillo(index + 1, member), member.coat, self.now)
+                    .widget(&self.armadillo(index + 1, member), member.coat, self.now)
                     .render(sprite, &mut strip);
             }
             Self::caption(
@@ -227,10 +241,9 @@ impl Herd<'_> {
                 theme,
             );
         }
-        let offset = self.scroll.offset(self.now);
         for row in 0..window.height {
             for column in 0..window.width {
-                if let Some(cell) = strip.cell((offset.saturating_add(column), row)) {
+                if let Some(cell) = strip.cell((inset + column, row)) {
                     buffer[(window.x + column, window.y + row)] = cell.clone();
                 }
             }
@@ -240,16 +253,18 @@ impl Herd<'_> {
     /// The account name, what needs attention and, when selected, the bar under them.
     fn caption(buffer: &mut Buffer, area: Rect, member: &Member, selected: bool, theme: &Theme) {
         let width = usize::from(area.width);
-        let name = if selected {
+        let name_style = if selected {
             theme.selected()
         } else {
-            theme.ink()
+            theme.muted()
         };
-        let lines: [(&str, Style); 2] = [
-            (member.id.as_str(), name),
-            (member.alert().unwrap_or_default(), theme.warn()),
+        let alert_text = member.alert().unwrap_or_default();
+        let alert_style = state_style(member.state, theme);
+        let lines: [(&str, Style, bool); 2] = [
+            (member.id.as_str(), name_style, selected),
+            (alert_text, alert_style, false),
         ];
-        for (row, (text, style)) in (area.y..area.bottom()).zip(lines) {
+        for (row, (text, style, fill_slot)) in (area.y..area.bottom()).zip(lines) {
             let shown = if text.chars().count() > width && width > 1 {
                 let mut truncated: String = text.chars().take(width - 1).collect();
                 truncated.push('\u{2026}');
@@ -257,13 +272,51 @@ impl Herd<'_> {
             } else {
                 text.chars().take(width).collect()
             };
-            let pad =
-                u16::try_from(width.saturating_sub(shown.chars().count()) / 2).unwrap_or_default();
-            buffer.set_stringn(area.x + pad, row, shown, width, style);
+            if fill_slot {
+                let pad_left = width.saturating_sub(shown.chars().count()) / 2;
+                let pad_right = width.saturating_sub(shown.chars().count() + pad_left);
+                let full = format!("{}{shown}{}", " ".repeat(pad_left), " ".repeat(pad_right));
+                buffer.set_stringn(area.x, row, full, width, style);
+            } else {
+                let pad = u16::try_from(width.saturating_sub(shown.chars().count()) / 2)
+                    .unwrap_or_default();
+                buffer.set_stringn(area.x + pad, row, shown, width, style);
+            }
         }
         if selected && area.height > CAPTION_ROWS {
             let bar = MARKER.repeat(width);
             buffer.set_stringn(area.x, area.y + CAPTION_ROWS, bar, width, theme.accent());
+        }
+    }
+}
+
+/// Colour of a mascot state caption matching its urgency.
+pub(super) fn state_style(state: &str, theme: &Theme) -> Style {
+    match state {
+        "probe error" | "no quota" => theme.danger(),
+        "needs login" | "cooldown" => theme.warn(),
+        "ready" | "rolling in" => theme.leaf(),
+        "checking" => theme.accent(),
+        _ => theme.muted(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn any_visible_member_reaches_its_own_page(member in 1usize..100_000, elapsed in 0u64..320) {
+            let page = page_of(member).unwrap();
+            let mut scroll = Scroll::default();
+            scroll.turn_to(page, Duration::ZERO, true);
+            let offset = scroll.offset(Duration::from_millis(elapsed));
+            let settled = scroll.offset(SCROLL);
+            prop_assert!(offset <= settled);
+            let first = usize::try_from(settled / u32::from(SLOT_COLUMNS)).unwrap() + 1;
+            prop_assert!((first..first + PAGE_COMPANIONS).contains(&member));
         }
     }
 }

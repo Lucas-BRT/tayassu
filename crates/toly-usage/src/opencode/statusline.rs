@@ -290,7 +290,7 @@ const STATE_PATH = __STATE_PATH__;
 const POLL_MS = __POLL_MS__;
 const COMPACT_WIDTH = __COMPACT_WIDTH__;
 
-type Segment = { text: string; color: string };
+type Segment = { text: string; color: string | null };
 type Payload = {
   segments: Segment[];
   compact_segments: Segment[];
@@ -307,16 +307,21 @@ function mtimeOf(path: string): number {
   }
 }
 
-function resolveColor(ctx: any, token: string): string | undefined {
+function resolveColor(ctx: any, token: string | null | undefined): string | undefined {
+  if (!token) return undefined;
   if (token.startsWith("#")) return token;
   switch (token) {
     case "accent":
+    case "cyan":
       return ctx.theme?.text?.accent ?? "#60a5fa";
     case "healthy":
+    case "green":
       return ctx.theme?.status?.success ?? "#4ade80";
     case "low":
+    case "yellow":
       return ctx.theme?.status?.warning ?? "#facc15";
     case "critical":
+    case "red":
       return ctx.theme?.status?.error ?? "#f87171";
     case "muted":
       return ctx.theme?.text?.muted ?? "#9ca3af";

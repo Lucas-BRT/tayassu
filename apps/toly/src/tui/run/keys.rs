@@ -206,10 +206,10 @@ impl Interface {
                 let effect = self.accounts.start_add();
                 self.on_accounts_effect(effect, shown.data.accounts)
             }
-            HomeEffect::Maintenance => {
+            HomeEffect::Maintenance(start) => {
                 self.screen = Screen::Maintenance;
-                self.maintenance.open();
-                Step::Stay
+                self.maintenance.open_at(start);
+                Step::Manage(Manage::LoadMaintenance(start))
             }
             HomeEffect::Doctor => {
                 self.screen = Screen::Doctor;
@@ -343,6 +343,8 @@ impl Interface {
             MaintenanceEffect::Check => Step::Manage(Manage::SearchRelease),
             MaintenanceEffect::ReadPlan => Step::Manage(Manage::ReadUninstallPlan),
             MaintenanceEffect::Update(tag) => Step::Update(tag),
+            MaintenanceEffect::UpdateProviders(provider) => Step::UpdateProviders(provider),
+            MaintenanceEffect::ApplySetup(operation) => Step::Manage(Manage::ApplySetup(operation)),
         }
     }
 

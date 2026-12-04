@@ -4,7 +4,7 @@ use crate::run::agents::{AgentRoute, AgentTarget};
 use crate::run::decision::Selection;
 use crate::tui::QUOTA_LOW_PERCENT;
 use crate::tui::home::model::MAX_SUGGESTIONS;
-use crate::tui::home::model::{Action, Entry, HomeData, Reading};
+use crate::tui::home::model::{Action, AlertLevel, Entry, HomeData, Reading};
 use crate::tui::quota::windows_left;
 use chrono::TimeDelta;
 use toly_core::{AccountHealth, StatusLookup};
@@ -85,8 +85,12 @@ impl HomeData<'_> {
     ) -> Vec<Entry> {
         if readings.is_empty() {
             return vec![
-                Entry::new("Import installed CLIs", "", Action::Import),
-                Entry::new("Add an account", "", Action::Add),
+                Entry::new(
+                    "Import installed CLIs",
+                    "copy existing CLI logins",
+                    Action::Import,
+                ),
+                Entry::new("Add account", "new isolated profile", Action::Add),
             ];
         }
         let recommended = self.routes.first();
@@ -140,11 +144,17 @@ impl HomeData<'_> {
         lines
     }
 
-    /// The one thing the mascot says: a sign-in first, then a failed probe, quota running
-    /// out and a newer release.
-    pub(in crate::tui::home::model) fn alert(&self, readings: &[Reading<'_>]) -> Option<String> {
+    /// The one thing the mascot says, paired with its severity: sign-in first, then failed
+    /// probe, no ready account, low quota, and a newer release.
+    pub(in crate::tui::home::model) fn alert_with_level(
+        &self,
+        readings: &[Reading<'_>],
+    ) -> Option<(AlertLevel, String)> {
         if readings.is_empty() {
-            return Some("No accounts yet. Let's find your CLIs.".to_owned());
+            return Some((
+                AlertLevel::Notice,
+                "No accounts yet. Import an installed CLI or add one.".to_owned(),
+            ));
         }
         let with = |health: AccountHealth| {
             readings
@@ -154,17 +164,21 @@ impl HomeData<'_> {
         };
         if let Some(id) = with(AccountHealth::AuthRequired).next() {
             let others = with(AccountHealth::AuthRequired).count() - 1;
-            return Some(if others == 0 {
+            let text = if others == 0 {
                 format!("{id} logged out. One sign-in fixes it.")
             } else {
                 format!("{id} and {others} more logged out.")
-            });
+            };
+            return Some((AlertLevel::Warn, text));
         }
         if let Some(id) = with(AccountHealth::ProbeError).next() {
-            return Some(format!("{id}: the last probe failed."));
+            return Some((AlertLevel::Danger, format!("{id}: the last probe failed.")));
         }
         if !self.routes.is_empty() && self.routes.iter().all(|route| route.selection.is_err()) {
-            return Some("No account is ready right now.".to_owned());
+            return Some((
+                AlertLevel::Danger,
+                "No account is ready right now.".to_owned(),
+            ));
         }
         let low = self
             .routes
@@ -173,12 +187,20 @@ impl HomeData<'_> {
             .and_then(|selection| {
                 let status = self.statuses.status_for(&selection.account.id)?;
                 let left = status.lowest_remaining_percent(&selection.bucket, self.now)?;
-                (left.value() < QUOTA_LOW_PERCENT)
-                    .then(|| format!("{} is running out: {left} left.", selection.account.id))
+                (left.value() < QUOTA_LOW_PERCENT).then(|| {
+                    (
+                        AlertLevel::Warn,
+                        format!("{} is running out: {left} left.", selection.account.id),
+                    )
+                })
             });
         low.or_else(|| {
-            self.update
-                .map(|version| format!("toly {version} is out. Run: toly update"))
+            self.update.map(|version| {
+                (
+                    AlertLevel::Notice,
+                    format!("toly {version} is out. Run /update or toly update"),
+                )
+            })
         })
     }
 }

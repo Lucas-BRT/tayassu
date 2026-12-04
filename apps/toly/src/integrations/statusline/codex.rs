@@ -1,7 +1,10 @@
 //! Minimal stdio MCP server powering Codex CLI's `tui_extensions_statusline`.
 
 use super::format::{StatusLineModel, account_coat_rgb};
-use super::{SessionScope, record, scoped_session_telemetry};
+use super::{
+    SessionScope, apply_model_compaction_advice, effective_statusline_for_account, record,
+    scoped_session_telemetry,
+};
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
@@ -208,10 +211,16 @@ fn render_and_record(
 ) -> Value {
     let live_windows = parse_codex_statusline(state);
     let config = AppConfig::load(&paths.config_file).unwrap_or_default();
-    let settings = config.effective_statusline();
+    let mut settings = effective_statusline_for_account(&config, account, ProviderKind::Codex);
     let enabled = settings.enabled_for(ProviderKind::Codex);
-    if enabled
-        && !live_windows.is_empty()
+    if !enabled {
+        return json!({
+            "type": "row",
+            "props": { "gap": 1, "wrap": "wrap" },
+            "children": []
+        });
+    }
+    if !live_windows.is_empty()
         && let Err(error) = record(&paths.state_file, account, live_windows.clone())
     {
         tracing::debug!(%account, %error, "codex status line quota not saved");
@@ -241,10 +250,17 @@ fn render_and_record(
         .iter()
         .find(|cfg| &cfg.id == account)
         .and_then(|cfg| scoped_session_telemetry(paths, cfg, settings, scope));
-    let model_profile = config.autocompact.resolve_model_profile(
+    let model_name = telemetry.as_ref().and_then(|s| s.model.as_deref());
+    apply_model_compaction_advice(
+        &config,
         ProviderKind::Codex,
-        telemetry.as_ref().and_then(|s| s.model.as_deref()),
+        account,
+        model_name,
+        &mut settings,
     );
+    let model_profile = config
+        .autocompact
+        .resolve_model_profile(ProviderKind::Codex, model_name);
     let model = StatusLineModel::build_with_profile(
         account,
         coat,
@@ -455,10 +471,18 @@ mod tests {
 
         let tree = render_and_record(&account, &paths, &state, None);
         let serialized = tree.to_string();
-        assert!(serialized.contains("5h ████░ 80%"), "{serialized}");
-        assert!(serialized.contains("week █████ 95%"), "{serialized}");
+        assert!(serialized.contains("5h ████░ 80% used"), "{serialized}");
+        assert!(serialized.contains("week █████ 95% used"), "{serialized}");
         assert!(serialized.contains("\"color\":\"yellow\""), "{serialized}");
         assert!(serialized.contains("\"color\":\"red\""), "{serialized}");
+
+        // Disabled statusline renders an empty row.
+        let disabled = AppConfig::default();
+        disabled
+            .save_atomic(&paths.config_file)
+            .expect("save disabled config");
+        let empty = render_and_record(&account, &paths, &state, None);
+        assert_eq!(empty["children"].as_array().expect("children").len(), 0);
     }
 
     #[test]

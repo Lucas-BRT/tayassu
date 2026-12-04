@@ -3,12 +3,11 @@ use crate::integrations::artifacts::{
     ManagedArtifact, ShellActivation, ShellCompletion, SystemdTimer,
 };
 use crate::integrations::systemd::DEFAULT_PROBE_INTERVAL;
-use crate::integrations::systemd::SYSTEMD_TIMER_NAME;
 use crate::minutes::Minutes;
+use crate::ops::setup::{TimerState, install_artifact};
 use anyhow::Result;
 use clap::{Args, Subcommand};
 use std::io::Write;
-use std::process::Command;
 
 /// Configure background probing; shell wrappers require an explicit subcommand.
 #[derive(Debug, Args)]
@@ -46,36 +45,12 @@ impl Execute for Setup {
             }));
         }
         for step in steps {
-            let changes = step.install(app)?;
-            if changes.is_empty() {
-                if step.planned_removals(app)?.is_empty() {
-                    writeln!(
-                        out,
-                        "{}: no supported shell configuration found",
-                        step.label()
-                    )?;
-                } else {
-                    writeln!(out, "{}: already configured", step.label())?;
-                }
-            }
-            for line in changes {
-                writeln!(out, "{}: {line}", step.label())?;
+            for line in install_artifact(app, step.as_ref())? {
+                writeln!(out, "{line}")?;
             }
         }
         if !shell && !completion && !self.no_systemd {
-            match Command::new("systemctl")
-                .args(["--user", "is-active", SYSTEMD_TIMER_NAME])
-                .output()
-            {
-                Ok(output) if output.status.success() => writeln!(out, "systemd: timer is active")?,
-                Ok(output) if output.stdout.trim_ascii() == b"inactive" => {
-                    writeln!(out, "systemd: timer is inactive")?;
-                }
-                _ => writeln!(
-                    out,
-                    "systemd: timer status could not be confirmed; check with `systemctl --user status {SYSTEMD_TIMER_NAME}`"
-                )?,
-            }
+            writeln!(out, "{}", TimerState::query_systemctl().cli_status_line())?;
         }
         if shell {
             writeln!(

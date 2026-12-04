@@ -1,6 +1,7 @@
 //! A line of the home that can be chosen, and what choosing it does.
 
 use crate::run::agents::AgentTarget;
+use crate::tui::maintenance::MaintenanceStart;
 use toly_core::AccountId;
 
 /// What choosing a line of the home does.
@@ -33,16 +34,40 @@ pub(in crate::tui::home) enum Action {
     Settings,
     /// Open the checks of binaries, profiles and permissions.
     Doctor,
-    /// Open the update and uninstall screen.
-    Maintenance,
+    /// Open the maintenance screen (updates, setup, or read-only uninstall preview).
+    Maintenance(MaintenanceStart),
     /// Put this text in the prompt.
     Search(String),
-    /// Not in the interface yet: show the command that does it.
-    Equivalent(String),
     /// Say why nothing can be done.
     Explain(String),
     Help,
     Quit,
+}
+
+impl Action {
+    /// Short verb for the footer's `enter` hint when this action is selected.
+    pub(in crate::tui::home) const fn enter_label(&self) -> &'static str {
+        match self {
+            Self::Run(_) | Self::RunOn(_) => "run",
+            Self::Login(_) => "log in",
+            Self::ResumeLast(_) => "resume",
+            Self::Probe => "probe",
+            Self::Add => "add",
+            Self::Import => "import",
+            Self::Help => "help",
+            Self::Quit => "quit",
+            Self::Search(_) => "filter",
+            Self::Explain(_) => "details",
+            Self::Sessions(_)
+            | Self::Telemetry(_)
+            | Self::Options(_)
+            | Self::Accounts(_)
+            | Self::Routing
+            | Self::Settings
+            | Self::Doctor
+            | Self::Maintenance(_) => "open",
+        }
+    }
 }
 
 /// One selectable line.
@@ -52,6 +77,8 @@ pub(in crate::tui::home) struct Entry {
     pub(in crate::tui::home) section: &'static str,
     pub(in crate::tui::home) label: String,
     pub(in crate::tui::home) detail: String,
+    /// Extra searchable keywords that match this entry.
+    pub(in crate::tui::home) aliases: &'static [&'static str],
     pub(in crate::tui::home) action: Action,
 }
 
@@ -65,11 +92,25 @@ impl Entry {
             section: "ACTIONS",
             label: label.into(),
             detail: detail.into(),
+            aliases: &[],
             action,
         }
+    }
+
+    pub(in crate::tui::home::model) fn with_aliases(
+        mut self,
+        aliases: &'static [&'static str],
+    ) -> Self {
+        self.aliases = aliases;
+        self
     }
 }
 
 pub(in crate::tui::home::model) fn login_entry(id: AccountId) -> Entry {
-    Entry::new(format!("Log in to {id}"), "leaves toly", Action::Login(id))
+    Entry::new(
+        format!("Log in to {id}"),
+        "leaves toly to authenticate",
+        Action::Login(id),
+    )
+    .with_aliases(&["auth", "signin", "sign in"])
 }

@@ -66,6 +66,7 @@ pub(in crate::tui) struct AccountsFrame<'a> {
 }
 
 impl AccountsFrame<'_> {
+    #[allow(clippy::too_many_lines)]
     pub(in crate::tui) fn render(&self, frame: &mut Frame<'_>, area: Rect) {
         let detail = self
             .state
@@ -92,62 +93,83 @@ impl AccountsFrame<'_> {
         ])
         .areas(inner);
 
-        let keys: &[(&str, &str)] = if self.state.progress {
+        let keys: Vec<(&str, &str)> = if self.state.progress {
             self.render_progress(frame, body);
-            &[("esc", "back, the probe continues")]
+            vec![("esc", "back, the probe continues")]
         } else if let Some(list) = &self.state.import {
             self.render_import(frame, body, list);
-            &[("space", "mark"), ("enter", "import"), ("esc", "cancel")]
+            vec![
+                ("j/k", "move"),
+                ("space", "mark"),
+                ("enter", "import"),
+                ("esc", "cancel"),
+            ]
         } else if let Some(form) = &self.state.add {
             self.render_add(frame, body, form);
-            &[("tab", "next line"), ("enter", "add"), ("esc", "cancel")]
+            vec![
+                ("↑↓/tab", "field"),
+                ("space/←→", "change"),
+                ("enter", "add"),
+                ("esc", "cancel"),
+            ]
         } else if let Some((account, form)) = detail.zip(self.state.edit.as_ref()) {
             self.render_edit(frame, body, account, form);
-            &[("tab", "next field"), ("enter", "save"), ("esc", "cancel")]
+            vec![("tab", "next field"), ("enter", "save"), ("esc", "cancel")]
         } else if let Some((account, form)) = detail.zip(self.state.removal.as_ref()) {
             self.render_removal(frame, body, account, form);
             if form.typed.is_some() {
-                &[("enter", "delete"), ("esc", "back")]
+                vec![("enter", "delete"), ("esc", "back")]
             } else {
-                &[("j/k", "choose"), ("enter", "select"), ("esc", "cancel")]
+                vec![("j/k", "choose"), ("enter", "select"), ("esc", "cancel")]
             }
         } else if let Some(account) = detail {
             self.render_detail(frame, body, account);
+            let needs_login = matches!(
+                self.data.state_of(account),
+                super::AccountState::AuthRequired | super::AccountState::Unknown
+            );
+            let enter_verb = super::DetailAction::ALL
+                .get(self.state.action)
+                .map_or("select", |act| {
+                    act.enter_label(account.enabled, needs_login)
+                });
             if self.state.show_models {
-                &[
-                    ("j/k", "choose"),
-                    ("enter", "select"),
+                vec![
+                    ("↑↓", "choose"),
+                    ("enter", enter_verb),
                     ("r", "probe"),
                     ("m", "quota"),
                     ("g", "scope"),
+                    ("t", "stats"),
                     ("?", "help"),
                     ("esc", "back"),
                 ]
             } else {
-                &[
-                    ("j/k", "choose"),
-                    ("enter", "select"),
+                vec![
+                    ("↑↓", "choose"),
+                    ("enter", enter_verb),
                     ("r", "probe"),
                     ("m", "models"),
+                    ("t", "stats"),
                     ("?", "help"),
                     ("esc", "back"),
                 ]
             }
         } else {
             self.render_list(frame, body);
-            &[
+            vec![
                 ("enter", "details"),
+                ("a", "add"),
+                ("i", "import"),
                 ("l", "login"),
                 ("r", "probe"),
-                ("space", "on/off"),
-                ("s/f/p", "view"),
                 ("?", "help"),
                 ("esc", "home"),
             ]
         };
 
         self.render_notice(frame, notice);
-        render_footer(frame, bottom, keys, self.theme);
+        render_footer(frame, bottom, &keys, self.theme);
         if self.state.help {
             let help = if detail.is_some() {
                 DETAIL_KEYS

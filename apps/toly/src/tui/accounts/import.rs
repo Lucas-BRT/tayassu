@@ -103,15 +103,17 @@ impl ImportList {
 /// What importing the line would do, in words.
 fn outcome(candidate: &ImportCandidate) -> String {
     if candidate.replaces_login {
-        return "replaces the login saved here".to_owned();
+        return "replaces saved toly login (unmarked for safety)".to_owned();
     }
     match candidate.source {
-        ImportSource::Files(1) => "found 1 file, will copy".to_owned(),
-        ImportSource::Files(count) => format!("found {count} files, will copy"),
-        ImportSource::Export => "the CLI exports its login".to_owned(),
-        ImportSource::Nothing => "no login to copy, needs a login".to_owned(),
-        ImportSource::Registered => "already registered".to_owned(),
-        ImportSource::NameTaken(owner) => format!("name used by a {owner} account"),
+        ImportSource::Files(1) => "found 1 auth file — copies into toly profile".to_owned(),
+        ImportSource::Files(count) => {
+            format!("found {count} auth files — copies into toly profile")
+        }
+        ImportSource::Export => "CLI exports credentials — copies into toly profile".to_owned(),
+        ImportSource::Nothing => "no local login — registers profile, log in later".to_owned(),
+        ImportSource::Registered => "already imported in toly".to_owned(),
+        ImportSource::NameTaken(owner) => format!("profile name already used by {owner}"),
     }
 }
 
@@ -128,7 +130,7 @@ impl AccountsFrame<'_> {
             list,
             frame,
             padded,
-            "Add an account instead: esc, then a.",
+            "Press esc, then a to add an account manually.",
         );
     }
 }
@@ -142,7 +144,11 @@ pub(in crate::tui) fn render_list(
     otherwise: &'static str,
 ) {
     let mut lines = vec![
-        Line::styled("Import accounts", theme.heading()),
+        Line::styled("Import accounts from installed CLIs", theme.heading()),
+        Line::styled(
+            "Copies credentials into isolated toly profiles. Original CLI logins stay untouched.",
+            theme.muted(),
+        ),
         Line::raw(""),
     ];
     match &list.items {
@@ -178,12 +184,11 @@ pub(in crate::tui) fn render_list(
             }));
             lines.push(Line::raw(""));
             if let Some(item) = items.get(list.cursor) {
-                lines.push(Line::raw(format!("  account  {}", item.candidate.id)));
+                lines.push(Line::raw(format!(
+                    "  profile  {}  (separate from your host CLI login)",
+                    item.candidate.id
+                )));
             }
-            lines.push(Line::styled(
-                "  The original logins are kept.",
-                theme.muted(),
-            ));
         }
     }
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);

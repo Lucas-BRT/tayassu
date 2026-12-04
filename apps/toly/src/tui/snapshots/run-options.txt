@@ -1,16 +1,16 @@
 ╭ toly > Run ──────────────────────────────────────────────────────────────────╮
 │                                                                              │
-│   Agent        < claude >  codex                                             │
-│   Target       < automatic >                                                 │
-│   Model        < default >                                                   │
-│   Policy       < default >   most-quota (project)                            │
-│ > Arguments    [--resume_                                                 ]  │
-│   Failover     [x] try the next account on a rate limit                      │
-│   Probe quota  [ ] require measured quota, probing first                     │
+│   Agent         < claude >  codex                                            │
+│   Target        < automatic >                                                │
+│   Quota group   < default >  model quota group                               │
+│   Policy        < default >  most-quota (project)                            │
+│ > Arguments     [--resume_                                                ]  │
+│   Failover      [x] start new run on next account if rate-limited            │
+│   Probe quota   [ ] probe live quota before choosing account                 │
 │                                                                              │
-│   WILL RUN     claude-work, 5h 72% left                                      │
+│   CACHED CHOICE claude-work, 5h 72% left                                     │
 │                                                                              │
-│   SHELL        toly run claude -- --resume                                   │
+│   SHELL         toly run claude -- --resume                                  │
 │                                                                              │
 │                                                                              │
 │                                                                              │
@@ -20,5 +20,5 @@
 │                                                                              │
 │                                                                              │
 │──────────────────────────────────────────────────────────────────────────────│
-│ tab next  type edit  enter confirm  esc back                                 │
+│ type edit  left/right cursor  ctrl+u clear  enter next  esc back             │
 ╰──────────────────────────────────────────────────────────────────────────────╯

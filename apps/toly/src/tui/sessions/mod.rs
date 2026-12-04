@@ -8,10 +8,17 @@ use crate::ops::sessions::{
     DEFAULT_SESSION_LIMIT, ListedSession, SessionFilter, SessionScanReport, resume_request_for,
 };
 use crate::run::routing::RunRequest;
+use crate::tui::view::{TextInput, TextKeyOutcome, is_ctrl_c};
 use crossterm::event::{KeyCode, KeyModifiers};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 pub(in crate::tui) use view::SessionsFrame;
+
+/// Additional sessions per account loaded when pressing `m`.
+pub(super) const LOAD_MORE_STEP: usize = DEFAULT_SESSION_LIMIT;
+/// Upper bound on sessions loaded per account from the interactive screen.
+pub(super) const MAX_SESSION_LIMIT: usize = 200;
 
 /// What a key on the sessions screen asks the event loop to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,7 +40,7 @@ pub(in crate::tui) struct SessionsState {
     report: SessionScanReport,
     cursor: usize,
     searching: bool,
-    query: String,
+    query: TextInput,
     help: bool,
     notice: Option<String>,
 }
@@ -64,7 +71,7 @@ impl SessionsState {
             report: SessionScanReport::default(),
             cursor: 0,
             searching: false,
-            query: String::new(),
+            query: TextInput::default(),
             help: false,
             notice: None,
         }
@@ -85,9 +92,13 @@ impl SessionsState {
 
     pub(in crate::tui) fn set_report(&mut self, report: SessionScanReport) {
         self.loading = false;
-        self.notice = (!report.warnings.is_empty()).then(|| {
-            let first = &report.warnings[0];
-            format!("{}: {}", first.0, first.1)
+        self.notice = report.warnings.first().map(|first| {
+            let extra = report.warnings.len().saturating_sub(1);
+            if extra == 0 {
+                format!("{}: {}", first.0, first.1)
+            } else {
+                format!("{}: {} (+{extra} more)", first.0, first.1)
+            }
         });
         self.report = report;
         self.clamp_cursor();
@@ -98,8 +109,36 @@ impl SessionsState {
         self.notice = None;
     }
 
-    fn visible(&self) -> Vec<&ListedSession> {
-        let needle = self.query.trim().to_ascii_lowercase();
+    /// Marks an interrupted scan as finished with a notice instead of hanging in loading state.
+    pub(in crate::tui) fn fail_loading(&mut self, message: impl Into<String>) {
+        self.loading = false;
+        self.notice = Some(message.into());
+    }
+
+    /// Whether any folder, provider, account, or search filter narrows the loaded list.
+    pub(super) const fn has_scope_restriction(&self) -> bool {
+        self.filter.directory.is_some()
+            || self.filter.provider.is_some()
+            || self.filter.account.is_some()
+            || !self.query.is_empty()
+    }
+
+    /// Whether at least one account hit the current per-account recent cap and can load more.
+    pub(super) fn may_have_more(&self) -> bool {
+        if self.filter.limit_per_account >= MAX_SESSION_LIMIT {
+            return false;
+        }
+        let mut per_account: BTreeMap<&str, usize> = BTreeMap::new();
+        for item in &self.report.sessions {
+            *per_account.entry(item.account_id.as_str()).or_insert(0) += 1;
+        }
+        per_account
+            .values()
+            .any(|&count| count >= self.filter.limit_per_account)
+    }
+
+    pub(super) fn visible(&self) -> Vec<&ListedSession> {
+        let needle = self.query.as_str().trim().to_ascii_lowercase();
         self.report
             .sessions
             .iter()
@@ -142,13 +181,55 @@ impl SessionsState {
         }
     }
 
+    fn clear_scope(&mut self) -> SessionsEffect {
+        let had_scan_scope = self.filter.directory.is_some()
+            || self.filter.provider.is_some()
+            || self.filter.account.is_some();
+        let had_query = self.query.clear();
+        self.cursor = 0;
+        if had_scan_scope {
+            self.filter.directory = None;
+            self.filter.provider = None;
+            self.filter.account = None;
+            self.filter.limit_per_account = DEFAULT_SESSION_LIMIT;
+            self.set_loading();
+            return SessionsEffect::Reload;
+        }
+        if had_query {
+            self.notice = None;
+            self.clamp_cursor();
+        } else {
+            self.notice = Some("Scope is already cleared (all folders and accounts).".to_owned());
+        }
+        SessionsEffect::None
+    }
+
+    fn load_more(&mut self) -> SessionsEffect {
+        if self.filter.limit_per_account >= MAX_SESSION_LIMIT {
+            self.notice = Some(format!(
+                "Already showing up to {MAX_SESSION_LIMIT} recent sessions per account."
+            ));
+            return SessionsEffect::None;
+        }
+        self.filter.limit_per_account = self
+            .filter
+            .limit_per_account
+            .saturating_add(LOAD_MORE_STEP)
+            .min(MAX_SESSION_LIMIT);
+        self.set_loading();
+        SessionsEffect::Reload
+    }
+
     pub(in crate::tui) fn handle_key(
         &mut self,
         code: KeyCode,
         modifiers: KeyModifiers,
     ) -> SessionsEffect {
+        if is_ctrl_c(code, modifiers) {
+            return SessionsEffect::Quit;
+        }
         if self.help {
-            if matches!(code, KeyCode::Char('?') | KeyCode::Esc) {
+            if matches!(code, KeyCode::Char('?' | 'q') | KeyCode::Esc) {
                 self.help = false;
             }
             return SessionsEffect::None;
@@ -158,8 +239,8 @@ impl SessionsState {
             return self.handle_search_key(code, modifiers);
         }
 
-        if code == KeyCode::Char('c') && modifiers.contains(KeyModifiers::CONTROL) {
-            return SessionsEffect::Quit;
+        if modifiers.contains(KeyModifiers::CONTROL) {
+            return SessionsEffect::None;
         }
         if matches!(code, KeyCode::Char('q') | KeyCode::Esc) {
             return SessionsEffect::Back;
@@ -172,6 +253,7 @@ impl SessionsState {
             }
             KeyCode::Char('/') => {
                 self.searching = true;
+                self.notice = None;
                 SessionsEffect::None
             }
             KeyCode::Char('a') => {
@@ -184,9 +266,19 @@ impl SessionsState {
                 self.set_loading();
                 SessionsEffect::Reload
             }
+            KeyCode::Char('c') => self.clear_scope(),
+            KeyCode::Char('m') => self.load_more(),
             KeyCode::Char('r') => {
                 self.set_loading();
                 SessionsEffect::Reload
+            }
+            KeyCode::Home => {
+                self.cursor = 0;
+                SessionsEffect::None
+            }
+            KeyCode::End => {
+                self.cursor = self.visible().len().saturating_sub(1);
+                SessionsEffect::None
             }
             KeyCode::Down | KeyCode::Char('j') => {
                 let len = self.visible().len();
@@ -213,27 +305,22 @@ impl SessionsState {
     }
 
     fn handle_search_key(&mut self, code: KeyCode, modifiers: KeyModifiers) -> SessionsEffect {
-        if code == KeyCode::Char('c') && modifiers.contains(KeyModifiers::CONTROL) {
-            return SessionsEffect::Quit;
-        }
         match code {
             KeyCode::Esc => {
                 self.searching = false;
                 self.query.clear();
                 self.clamp_cursor();
+                return SessionsEffect::None;
             }
             KeyCode::Enter => {
                 self.searching = false;
-            }
-            KeyCode::Backspace => {
-                self.query.pop();
-                self.cursor = 0;
-            }
-            KeyCode::Char(ch) if !modifiers.contains(KeyModifiers::CONTROL) => {
-                self.query.push(ch);
-                self.cursor = 0;
+                self.clamp_cursor();
+                return SessionsEffect::None;
             }
             _ => {}
+        }
+        if self.query.handle_key(code, modifiers) == TextKeyOutcome::Changed {
+            self.cursor = 0;
         }
         SessionsEffect::None
     }

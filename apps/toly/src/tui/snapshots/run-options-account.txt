@@ -1,24 +1,24 @@
 ╭ toly > Run ──────────────────────────────────────────────────────────────────╮
 │                                                                              │
-│   Agent        < claude >  codex                                             │
-│   Target       < account claude-work >                                       │
-│   Model        < default >                                                   │
-│   Policy       n/a, a named account is not ranked                            │
-│   Arguments    [                                                          ]  │
-│   Failover     n/a, a named account never fails over                         │
-│   Probe quota  n/a, not available for a named account                        │
+│   Agent         < claude >  codex                                            │
+│   Target        < account claude-work >                                      │
+│   Quota group   < default >  model quota group                               │
+│   Policy        n/a, a named account is not ranked                           │
+│   Arguments     [                                                         ]  │
+│   Failover      n/a, a named account never fails over                        │
+│   Probe quota   n/a, not available for a named account                       │
 │                                                                              │
-│   WILL RUN     no available account for claude: claude-work is cooling down  │
-│                for 1h30m, claude-home needs a login; inspect with `toly...   │
+│   CACHED CHOICE no available account for claude: claude-work is cooling      │
+│                 down for 1h30m, claude-home needs a login; inspect w...      │
 │                                                                              │
-│   SHELL        toly run claude --account claude-work                         │
+│   SHELL         toly run claude --account claude-work                        │
 │                                                                              │
 │                                                                              │
 │ > Launch      Dry run      Cancel                                            │
 │                                                                              │
-│                Nothing would be launched.                                    │
+│                 Nothing would be launched.                                   │
 │                                                                              │
 │                                                                              │
 │──────────────────────────────────────────────────────────────────────────────│
-│ tab next  left/right change  space toggle  enter confirm  esc back           │
+│ left/right button  enter launch  ? help  esc back                            │
 ╰──────────────────────────────────────────────────────────────────────────────╯

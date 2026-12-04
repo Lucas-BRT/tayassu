@@ -42,6 +42,12 @@ enum Setting {
     StatuslineTelemetryDetail,
     /// Style override for status line telemetry (`inherit`/`percent`/`ascii`/`blocks`/`compact`).
     StatuslineTelemetryStyle,
+    /// Advanced opt-in: show cache state and compaction suppression diagnostics (`on`/`off`).
+    StatuslineCompactDiagnostics,
+    /// Advanced opt-in: show qualified estimated compaction savings (`on`/`off`).
+    StatuslineCompactSavings,
+    /// Advanced opt-in: show estimated compaction break-even turns (`on`/`off`).
+    StatuslineCompactBreakEven,
     /// Enable status line for `agy` (`on`/`off`).
     StatuslineAgy,
     /// Enable status line for `claude` (`on`/`off`).
@@ -50,38 +56,44 @@ enum Setting {
     StatuslineCodex,
     /// Enable status line for `opencode` (`on`/`off`).
     StatuslineOpencode,
-    /// Toggle `hit` metric (`inherit`/`on`/`off`).
+    /// Toggle cache hit metric (`inherit`/`on`/`off`).
+    #[value(alias = "statusline-metric-cache")]
     StatuslineMetricHit,
-    /// Style for `hit` metric (`inherit`/`percent`/`ascii`/`blocks`/`compact`).
+    /// Style for cache hit metric (`inherit`/`percent`/`ascii`/`blocks`/`compact`).
+    #[value(alias = "statusline-metric-cache-style")]
     StatuslineMetricHitStyle,
-    /// Toggle `ctx` metric (`inherit`/`on`/`off`).
+    /// Toggle context occupancy metric (`inherit`/`on`/`off`).
+    #[value(alias = "statusline-metric-context")]
     StatuslineMetricCtx,
-    /// Style for `ctx` metric (`inherit`/`percent`/`ascii`/`blocks`/`compact`).
+    /// Style for context occupancy metric (`inherit`/`percent`/`ascii`/`blocks`/`compact`).
+    #[value(alias = "statusline-metric-context-style")]
     StatuslineMetricCtxStyle,
-    /// Toggle `tokens` metric (`inherit`/`on`/`off`).
+    /// Advanced opt-in: toggle token breakdown metric (`inherit`/`on`/`off`).
     StatuslineMetricTokens,
-    /// Style for `tokens` metric (`inherit`/`percent`/`ascii`/`blocks`/`compact`).
+    /// Style for token breakdown metric (`inherit`/`percent`/`ascii`/`blocks`/`compact`).
     StatuslineMetricTokensStyle,
-    /// Toggle `cost` metric (`inherit`/`on`/`off`).
+    /// Toggle session cost metric (`inherit`/`on`/`off`).
     StatuslineMetricCost,
-    /// Style for `cost` metric (`inherit`/`percent`/`ascii`/`blocks`/`compact`).
+    /// Style for session cost metric (`inherit`/`percent`/`ascii`/`blocks`/`compact`).
     StatuslineMetricCostStyle,
-    /// Toggle `ttft` metric (`inherit`/`on`/`off`).
+    /// Advanced opt-in: toggle TTFT latency diagnostic metric (`inherit`/`on`/`off`).
     StatuslineMetricTtft,
-    /// Style for `ttft` metric (`inherit`/`percent`/`ascii`/`blocks`/`compact`).
+    /// Style for TTFT latency diagnostic metric (`inherit`/`percent`/`ascii`/`blocks`/`compact`).
     StatuslineMetricTtftStyle,
-    /// Toggle `turns` metric (`inherit`/`on`/`off`).
+    /// Toggle turn and compaction counts metric (`inherit`/`on`/`off`).
     StatuslineMetricTurns,
-    /// Style for `turns` metric (`inherit`/`percent`/`ascii`/`blocks`/`compact`).
+    /// Style for turn and compaction counts metric (`inherit`/`percent`/`ascii`/`blocks`/`compact`).
     StatuslineMetricTurnsStyle,
-    /// Toggle `compact-warning` metric (`inherit`/`on`/`off`).
+    /// Toggle compaction advice metric (`inherit`/`on`/`off`).
+    #[value(alias = "statusline-metric-compact-advice")]
     StatuslineMetricCompactWarning,
-    /// Style for `compact-warning` metric (`inherit`/`percent`/`ascii`/`blocks`/`compact`).
+    /// Style for compaction advice metric (`inherit`/`percent`/`ascii`/`blocks`/`compact`).
+    #[value(alias = "statusline-metric-compact-advice-style")]
     StatuslineMetricCompactWarningStyle,
 }
 
 impl Setting {
-    const ALL: [Self; 30] = [
+    const ALL: [Self; 33] = [
         Self::DefaultPolicy,
         Self::Autocompact,
         Self::UpdateCheck,
@@ -94,6 +106,9 @@ impl Setting {
         Self::StatuslineTelemetry,
         Self::StatuslineTelemetryDetail,
         Self::StatuslineTelemetryStyle,
+        Self::StatuslineCompactDiagnostics,
+        Self::StatuslineCompactSavings,
+        Self::StatuslineCompactBreakEven,
         Self::StatuslineAgy,
         Self::StatuslineClaude,
         Self::StatuslineCodex,
@@ -171,6 +186,9 @@ impl ConfigSetting for Setting {
             Self::StatuslineTelemetry => "statusline-telemetry",
             Self::StatuslineTelemetryDetail => "statusline-telemetry-detail",
             Self::StatuslineTelemetryStyle => "statusline-telemetry-style",
+            Self::StatuslineCompactDiagnostics => "statusline-compact-diagnostics",
+            Self::StatuslineCompactSavings => "statusline-compact-savings",
+            Self::StatuslineCompactBreakEven => "statusline-compact-break-even",
             Self::StatuslineAgy => "statusline-agy",
             Self::StatuslineClaude => "statusline-claude",
             Self::StatuslineCodex => "statusline-codex",
@@ -221,6 +239,9 @@ impl ConfigSetting for Setting {
             Self::StatuslineTelemetry => on_or_off(sl.show_telemetry).to_owned(),
             Self::StatuslineTelemetryDetail => sl.telemetry_detail.to_string(),
             Self::StatuslineTelemetryStyle => sl.telemetry_style.to_string(),
+            Self::StatuslineCompactDiagnostics => on_or_off(sl.show_compact_diagnostics).to_owned(),
+            Self::StatuslineCompactSavings => on_or_off(sl.show_compact_savings).to_owned(),
+            Self::StatuslineCompactBreakEven => on_or_off(sl.show_compact_break_even).to_owned(),
             Self::StatuslineAgy => on_or_off(sl.providers.agy).to_owned(),
             Self::StatuslineClaude => on_or_off(sl.providers.claude).to_owned(),
             Self::StatuslineCodex => on_or_off(sl.providers.codex).to_owned(),
@@ -267,6 +288,15 @@ impl ConfigSetting for Setting {
             Self::StatuslineTelemetryStyle => {
                 config.statusline.telemetry_style =
                     raw.parse().map_err(|err: String| anyhow!(err))?;
+            }
+            Self::StatuslineCompactDiagnostics => {
+                config.statusline.show_compact_diagnostics = parse_switch(raw)?;
+            }
+            Self::StatuslineCompactSavings => {
+                config.statusline.show_compact_savings = parse_switch(raw)?;
+            }
+            Self::StatuslineCompactBreakEven => {
+                config.statusline.show_compact_break_even = parse_switch(raw)?;
             }
             Self::StatuslineAgy => config
                 .statusline
@@ -347,6 +377,48 @@ mod tests {
         assert_eq!(Setting::StatuslineTelemetry.get(&config), "on");
         Setting::StatuslineTelemetry.set(&mut config, "off")?;
         assert_eq!(Setting::StatuslineTelemetry.get(&config), "off");
+        Ok(())
+    }
+
+    #[test]
+    fn advanced_compaction_opt_ins_and_readable_aliases_round_trip() -> Result<()> {
+        use clap::ValueEnum;
+
+        let mut config = AppConfig::default();
+        for (setting, field_check) in [
+            (
+                Setting::StatuslineCompactDiagnostics,
+                (|c: &AppConfig| c.statusline.show_compact_diagnostics) as fn(&AppConfig) -> bool,
+            ),
+            (
+                Setting::StatuslineCompactSavings,
+                (|c: &AppConfig| c.statusline.show_compact_savings) as fn(&AppConfig) -> bool,
+            ),
+            (
+                Setting::StatuslineCompactBreakEven,
+                (|c: &AppConfig| c.statusline.show_compact_break_even) as fn(&AppConfig) -> bool,
+            ),
+        ] {
+            assert_eq!(setting.get(&config), "off");
+            setting.set(&mut config, "on")?;
+            assert!(field_check(&config));
+            assert_eq!(setting.get(&config), "on");
+            setting.set(&mut config, "off")?;
+            assert!(!field_check(&config));
+        }
+
+        assert!(matches!(
+            Setting::from_str("statusline-metric-cache", true),
+            Ok(Setting::StatuslineMetricHit)
+        ));
+        assert!(matches!(
+            Setting::from_str("statusline-metric-context", true),
+            Ok(Setting::StatuslineMetricCtx)
+        ));
+        assert!(matches!(
+            Setting::from_str("statusline-metric-compact-advice", true),
+            Ok(Setting::StatuslineMetricCompactWarning)
+        ));
         Ok(())
     }
 }

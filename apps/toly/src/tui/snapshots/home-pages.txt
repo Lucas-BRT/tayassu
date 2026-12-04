@@ -8,17 +8,17 @@
 │    claude-0       claude-1    claude-2    claude-3    claude-4    claude-5   │
 │                                                                              │
 │▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀                                                             │
-│            claude-0 | claude | ready | 5h 72% left, week 72% left >          │
+│        claude-0 | claude | ready | 5h 72% left, week 72% left  [1/3] >       │
 │        ╭────────────────────────────────────────────────────────────╮        │
-│        │> type to search, / for commands                            │        │
+│        │> press Tab to search, / for commands                       │        │
 │        ╰────────────────────────────────────────────────────────────╯        │
 │        > Run claude on claude-0        5h 72% left, week 72% left            │
 │          Continue last session         this account in current folder        │
-│          Browse sessions                                                     │
-│          Account details                                                     │
-│          Run options                                                         │
-│          Probe quotas                  checked 12m ago                       │
+│          Account details               quotas, login, profile                │
+│          Add account                   new isolated profile                  │
+│          Import installed CLIs         copy existing CLI logins              │
+│          ↓ 4 more                                                            │
 │ ~/Projects/demo, main, policy most-quota (project)                           │
 │──────────────────────────────────────────────────────────────────────────────│
-│ up/down choose  left/right account  enter run  o options  ? help             │
+│ ↑↓ choose  ←→ account  enter run  o opts  a add  i import  / cmd  ? help     │
 ╰──────────────────────────────────────────────────────────────────────────────╯

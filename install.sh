@@ -6,6 +6,9 @@ set -euo pipefail
 REPO="Lucas-BRT/toly"
 BIN_NAME="toly"
 INSTALL_DIR="${TOLY_INSTALL_DIR:-${HOME}/.local/bin}"
+if [ "$INSTALL_DIR" != "/" ]; then
+  INSTALL_DIR="${INSTALL_DIR%/}"
+fi
 
 log() { printf '%s\n' "$*" >&2; }
 die() { log "error: $*"; exit 1; }
@@ -35,13 +38,24 @@ latest_tag() {
 resolve_tag() {
   local requested="${TOLY_VERSION:-}"
   if [ -n "$requested" ]; then
+    if [ "$requested" = "dev" ]; then
+      printf 'preview'
+      return
+    fi
     printf '%s' "$requested"
     return
   fi
-  if [ "${TOLY_CHANNEL:-stable}" = "preview" ] || [ "${TOLY_CHANNEL:-stable}" = "dev" ]; then
-    printf 'preview'
-    return
-  fi
+  local channel="${TOLY_CHANNEL:-stable}"
+  case "$channel" in
+    preview | dev)
+      printf 'preview'
+      return
+      ;;
+    stable) ;;
+    *)
+      die "unsupported TOLY_CHANNEL: ${channel} (expected 'stable' or 'preview')"
+      ;;
+  esac
   local latest
   latest="$(latest_tag)"
   if [ -n "$latest" ]; then
@@ -53,7 +67,10 @@ resolve_tag() {
 
 get_installed_version() {
   if [ -x "${INSTALL_DIR}/${BIN_NAME}" ]; then
-    "${INSTALL_DIR}/${BIN_NAME}" --version 2>&1 | head -1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' || true
+    "${INSTALL_DIR}/${BIN_NAME}" --version 2>&1 |
+      head -n 1 |
+      grep -oE '[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?(\+[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?' |
+      head -n 1 || true
   fi
 }
 
@@ -83,18 +100,100 @@ install_from_release() (
 
 install_from_source() (
   local tag="$1"
+  local channel="stable"
+  if [ "$tag" = "preview" ]; then
+    channel="preview"
+  fi
   need cargo
   scratch="$(mktemp -d)"
   trap 'rm -rf -- "$scratch"' EXIT
-  log "Building ${BIN_NAME} from source (release asset unavailable)."
-  cargo install --git "https://github.com/${REPO}" --tag "$tag" --locked \
+  log "Building ${BIN_NAME} from source (${channel} channel; release asset unavailable)."
+  TOLY_RELEASE_CHANNEL="$channel" cargo install --git "https://github.com/${REPO}" --tag "$tag" --locked \
     --root "$scratch" "$BIN_NAME"
   install -Dm755 "${scratch}/bin/${BIN_NAME}" "${INSTALL_DIR}/${BIN_NAME}"
 )
 
+path_has_install_dir() {
+  case ":${PATH}:" in
+    *":${INSTALL_DIR}:"*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+resolved_toly_path() {
+  command -v "$BIN_NAME" 2>/dev/null || true
+}
+
+preferred_toly_cmd() {
+  local bin_path="${INSTALL_DIR}/${BIN_NAME}"
+  local resolved
+  resolved="$(resolved_toly_path)"
+  if path_has_install_dir && { [ -z "$resolved" ] || [ "$resolved" = "$bin_path" ]; }; then
+    printf '%s' "$BIN_NAME"
+  else
+    printf '%s' "$bin_path"
+  fi
+}
+
+print_path_guidance() {
+  local bin_path="${INSTALL_DIR}/${BIN_NAME}"
+  local resolved
+  resolved="$(resolved_toly_path)"
+
+  if ! path_has_install_dir; then
+    log "PATH: ${INSTALL_DIR} is not in PATH."
+    case "${SHELL:-}" in
+      */fish)
+        log "  Add it to PATH: fish_add_path ${INSTALL_DIR}"
+        ;;
+      */zsh)
+        log "  Add to ~/.zshrc (then reload): export PATH=\"${INSTALL_DIR}:\$PATH\""
+        ;;
+      */bash)
+        log "  Add to ~/.bashrc (then reload): export PATH=\"${INSTALL_DIR}:\$PATH\""
+        ;;
+      *)
+        log "  Add to your shell profile (then reload): export PATH=\"${INSTALL_DIR}:\$PATH\""
+        ;;
+    esac
+    log "  To run right now without changing PATH: ${bin_path}"
+  fi
+
+  if [ -n "$resolved" ] && [ "$resolved" != "$bin_path" ]; then
+    log "Warning: '${BIN_NAME}' in PATH resolves to ${resolved} instead of ${bin_path}."
+    log "  Put ${INSTALL_DIR} ahead of ${resolved%/*} in PATH (or remove ${resolved}) so '${BIN_NAME}' uses this install."
+  fi
+}
+
+configure_completion() {
+  local repeat="$1"
+  local bin_path="${INSTALL_DIR}/${BIN_NAME}"
+  local toly_cmd
+  toly_cmd="$(preferred_toly_cmd)"
+
+  # Data of tayassu, the former name, has to be moved before any other command works.
+  if [ -d "${XDG_CONFIG_HOME:-${HOME}/.config}/tayassu" ] &&
+    [ ! -L "${XDG_CONFIG_HOME:-${HOME}/.config}/tayassu" ]; then
+    log "Found data from tayassu. Close its sessions, then run: ${toly_cmd} migrate"
+    return 10
+  fi
+
+  if "$bin_path" setup completion; then
+    if [ "$repeat" -eq 1 ]; then
+      log "Shell completion checked (provider wrappers left opt-in)."
+      log "If completion is missing in a new shell, restart your shell or run: ${toly_cmd} setup completion"
+    fi
+  else
+    log "Warning: could not configure shell completion."
+    log "  Repair completion without enabling provider wrappers: ${toly_cmd} setup completion"
+  fi
+  log "Optional: run '${toly_cmd} setup shell' to enable provider wrappers."
+  return 0
+}
+
 # ---------- Main flow ----------
 
-# Resolve the desired tag (respects TOLY_VERSION if set).
+# Resolve the desired tag (respects TOLY_VERSION and TOLY_CHANNEL if set).
 need curl
 need tar
 need sha256sum
@@ -102,47 +201,40 @@ desired_tag="$(resolve_tag)"
 
 # Check if already installed on the desired tag.
 installed_version="$(get_installed_version)"
+already_installed=0
 
 if [ "$desired_tag" != "preview" ] && [ -n "$installed_version" ] && [ "$installed_version" = "${desired_tag#v}" ]; then
-  # Already installed the desired version.
-  log "toly ${desired_tag} is already installed."
-  exit 0
-fi
-
-# Decide message based on whether we have an existing install.
-if [ -n "$installed_version" ]; then
-  log "Updating toly from ${installed_version} to ${desired_tag}..."
+  already_installed=1
+  log "toly ${desired_tag} is already installed at ${INSTALL_DIR}/${BIN_NAME}."
 else
-  log "Installing toly ${desired_tag}..."
-fi
-
-# Attempt release install; fall back to source build.
-if install_from_release "$desired_tag"; then
-  log "Installation complete."
-else
-  result=$?
-  if [[ "$result" != 1 ]]; then
-    die "could not verify, unpack, or install the release asset"
+  # Decide message based on whether we have an existing install.
+  if [ -n "$installed_version" ]; then
+    log "Updating toly from ${installed_version} to ${desired_tag}..."
+  else
+    log "Installing toly ${desired_tag}..."
   fi
-  log "Release asset unavailable; building from source..."
-  install_from_source "$desired_tag"
+
+  # Attempt release install; fall back to source build.
+  if install_from_release "$desired_tag"; then
+    log "Installation complete."
+  else
+    result=$?
+    if [[ "$result" != 1 ]]; then
+      die "could not verify, unpack, or install the release asset"
+    fi
+    log "Release asset unavailable; building from source..."
+    install_from_source "$desired_tag"
+  fi
 fi
 
-# Ensure PATH message (only if we actually installed something).
-case ":${PATH}:" in
-  *":${INSTALL_DIR}:"*) ;;
-  *) log "Add ${INSTALL_DIR} to PATH to run ${BIN_NAME} directly." ;;
-esac
+# Always check PATH and completion (including on same-version repeat) without forcing wrappers.
+print_path_guidance
 
-# Configure shell activation and completion (non-fatal).
-# Data of tayassu, the former name, has to be moved before any other command works.
-if [ -d "${XDG_CONFIG_HOME:-${HOME}/.config}/tayassu" ] &&
-  [ ! -L "${XDG_CONFIG_HOME:-${HOME}/.config}/tayassu" ]; then
-  log "Found data from tayassu. Close its sessions, then run: ${BIN_NAME} migrate"
+completion_rc=0
+configure_completion "$already_installed" || completion_rc=$?
+if [ "$completion_rc" -eq 10 ]; then
   exit 0
 fi
-"${INSTALL_DIR}/${BIN_NAME}" setup completion || log "Warning: could not configure shell completion; run 'toly setup completion' to retry."
-log "Optional: run 'toly setup shell' to enable provider wrappers."
 
 # Print final version.
 "${INSTALL_DIR}/${BIN_NAME}" --version

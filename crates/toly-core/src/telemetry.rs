@@ -48,6 +48,30 @@ const BRT_MIN_POST_COMPACT_TOKENS: u64 = 8_000;
 pub const DEFAULT_BRT_PAYBACK_TURNS: u64 = 8;
 /// One million tokens, used for USD/MTok conversion.
 const TOKENS_PER_MTOK: f64 = 1_000_000.0;
+/// Minimum observed turns before user-facing compaction advice can fire.
+pub const ADVICE_MIN_TURNS: u64 = 3;
+/// Minimum removable context tokens above the observed fixed floor for compaction advice.
+pub const ADVICE_MIN_REMOVABLE_TOKENS: u64 = 24_000;
+/// Minimum removable share (`25%`) of live context above the observed fixed floor.
+pub const ADVICE_MIN_REMOVABLE_PCT: u64 = 25;
+/// Minimum observed cache-hit percentage (`50%`) required to trust warm-cache payback assumptions.
+pub const ADVICE_MIN_WARM_CACHE_HIT_PCT: f64 = 50.0;
+/// Minimum payback horizon in turns required before recommending compaction.
+pub const ADVICE_MIN_PAYBACK_HORIZON_TURNS: u64 = 2;
+/// Maximum break-even turns allowed for non-speculative user-facing compaction advice.
+pub const ADVICE_MAX_BREAK_EVEN_TURNS: f64 = 12.0;
+/// Maximum share of `payback_turns` spent merely breaking even (`65%`).
+pub const ADVICE_MAX_BREAK_EVEN_HORIZON_RATIO: f64 = 0.65;
+/// Safety multiplier over the raw BRT margin to filter marginal recommendations.
+pub const ADVICE_MARGIN_MULTIPLIER: f64 = 1.5;
+/// Floor on net equivalent-token savings for warm-cache compaction advice.
+pub const ADVICE_WARM_MIN_SAVINGS_EQ: f64 = 15_000.0;
+/// Floor on net equivalent-token savings for cold-cache compaction advice.
+pub const ADVICE_COLD_MIN_SAVINGS_EQ: f64 = 8_000.0;
+/// Minimum net savings ratio (`10%`) relative to the baseline horizon cost.
+pub const ADVICE_MIN_SAVINGS_RATIO: f64 = 0.10;
+/// Percentage denominator used for integer percentage comparisons.
+const PERCENT_DENOMINATOR: u64 = 100;
 
 /// Compaction policy mode for interactive and staged sessions.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -607,6 +631,122 @@ impl SessionTelemetrySummary {
         let cfg = BrtConfig::from_profile(profile, ctx.context_tokens);
         self.evaluate_brt(now, profile.payback_turns, &cfg)
     }
+
+    /// Evaluates conservative user-facing compaction advice for status bars and summaries.
+    ///
+    /// Suppresses marginal, insufficient-evidence, and speculative-payback cases so default
+    /// status bars only surface clearly actionable advice.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)]
+    pub fn evaluate_compaction_advice(
+        &self,
+        now: DateTime<Utc>,
+        profile: &ModelTelemetryProfile,
+    ) -> Option<CompactionAdvice> {
+        let ctx = self.latest_context?;
+        let raw_decision = self.evaluate_brt_with_profile(now, profile)?;
+        let CompactionDecision::Compact {
+            expected_delta_units,
+            break_even_turns,
+            cache_cold,
+        } = raw_decision
+        else {
+            let reason = match raw_decision {
+                CompactionDecision::Defer { reason, .. } => {
+                    CompactionAdviceSuppression::Deferred(reason)
+                }
+                CompactionDecision::Compact { .. } => unreachable!(),
+            };
+            return Some(CompactionAdvice::Suppress {
+                reason,
+                raw_decision,
+            });
+        };
+
+        let suppress = |reason| {
+            Some(CompactionAdvice::Suppress {
+                reason,
+                raw_decision,
+            })
+        };
+
+        if self.turns < ADVICE_MIN_TURNS {
+            return suppress(CompactionAdviceSuppression::InsufficientHistory);
+        }
+        let Some(observed_floor) = self.observed_fixed_floor_tokens() else {
+            return suppress(CompactionAdviceSuppression::InsufficientHistory);
+        };
+
+        let live = ctx.context_tokens;
+        let removable_tokens = live.saturating_sub(observed_floor);
+        if removable_tokens < ADVICE_MIN_REMOVABLE_TOKENS
+            || removable_tokens.saturating_mul(PERCENT_DENOMINATOR)
+                < live.saturating_mul(ADVICE_MIN_REMOVABLE_PCT)
+        {
+            return suppress(CompactionAdviceSuppression::InsufficientRemovableContext);
+        }
+
+        let calibrated_trigger = if cache_cold {
+            profile.cold_trigger_tokens
+        } else {
+            profile.warm_trigger_tokens
+        };
+        if calibrated_trigger.is_some_and(|trigger| live < trigger) {
+            return suppress(CompactionAdviceSuppression::BelowCalibratedTrigger);
+        }
+
+        if !cache_cold
+            && self
+                .usage
+                .cache_hit_percent()
+                .is_none_or(|hit| hit < ADVICE_MIN_WARM_CACHE_HIT_PCT)
+        {
+            return suppress(CompactionAdviceSuppression::UnreliableCacheHitRate);
+        }
+
+        let horizon_turns = profile.payback_turns as f64;
+        if !break_even_turns.is_finite()
+            || break_even_turns <= 0.0
+            || profile.payback_turns < ADVICE_MIN_PAYBACK_HORIZON_TURNS
+            || break_even_turns > ADVICE_MAX_BREAK_EVEN_TURNS
+            || break_even_turns > horizon_turns * ADVICE_MAX_BREAK_EVEN_HORIZON_RATIO
+            || break_even_turns > (self.turns as f64)
+        {
+            return suppress(CompactionAdviceSuppression::SpeculativePayback);
+        }
+
+        let cfg = BrtConfig::from_profile(profile, live);
+        let min_eq = if cache_cold {
+            (cfg.cold_min_savings_eq * ADVICE_MARGIN_MULTIPLIER).max(ADVICE_COLD_MIN_SAVINGS_EQ)
+        } else {
+            (cfg.warm_min_savings_eq * ADVICE_MARGIN_MULTIPLIER).max(ADVICE_WARM_MIN_SAVINGS_EQ)
+        };
+        let baseline_horizon_eq = (live as f64) * cfg.read_weight * horizon_turns
+            + if cache_cold {
+                (live as f64) * cfg.write_weight
+            } else {
+                0.0
+            };
+        let savings_ratio = if baseline_horizon_eq > 0.0 {
+            expected_delta_units / baseline_horizon_eq
+        } else {
+            0.0
+        };
+        if !expected_delta_units.is_finite()
+            || expected_delta_units < min_eq
+            || savings_ratio < ADVICE_MIN_SAVINGS_RATIO
+        {
+            return suppress(CompactionAdviceSuppression::MarginalSavings);
+        }
+
+        Some(CompactionAdvice::Compact {
+            expected_delta_units,
+            estimated_savings_usd: raw_decision.estimated_savings_usd(profile),
+            break_even_turns,
+            cache_cold,
+            removable_tokens,
+        })
+    }
 }
 
 /// Canonical provider/model telemetry, cache, and pricing profile.
@@ -917,6 +1057,19 @@ impl CompactionDecision {
                 Some((*expected_delta_units * profile.input_usd_per_mtok) / TOKENS_PER_MTOK)
             }
             _ => None,
+        }
+    }
+
+    /// Break-even turns estimated by BRT, if computed.
+    #[must_use]
+    pub const fn break_even_turns(&self) -> Option<f64> {
+        match self {
+            Self::Compact {
+                break_even_turns, ..
+            } => Some(*break_even_turns),
+            Self::Defer {
+                break_even_turns, ..
+            } => *break_even_turns,
         }
     }
 }
@@ -1419,6 +1572,63 @@ pub enum CompactionDecision {
         expected_delta_units: f64,
         break_even_turns: Option<f64>,
         cache_cold: bool,
+    },
+}
+
+/// Why conservative status-bar compaction advice was suppressed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CompactionAdviceSuppression {
+    /// Raw BRT itself deferred compaction.
+    Deferred(DeferReason),
+    /// Too few turns or missing turn history to establish session floor and continuation trend.
+    InsufficientHistory,
+    /// Not enough removable context above the observed fixed prompt floor.
+    InsufficientRemovableContext,
+    /// Live context is still below the calibrated trigger threshold for this model.
+    BelowCalibratedTrigger,
+    /// Observed warm cache hit ratio is too low to trust warm-cache payback assumptions.
+    UnreliableCacheHitRate,
+    /// Estimated savings are marginal relative to conservative absolute or relative floors.
+    MarginalSavings,
+    /// Required break-even turns are non-finite, too high, or speculative for this session.
+    SpeculativePayback,
+}
+
+impl CompactionAdviceSuppression {
+    /// Plain-language diagnostic label explaining why advice was suppressed.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Deferred(DeferReason::ContextTooSmall) => "context too small",
+            Self::Deferred(DeferReason::BelowMargin) => "below margin",
+            Self::Deferred(DeferReason::UnsafeOrMissingMetrics) => "missing cache metrics",
+            Self::Deferred(DeferReason::MissingLosslessFallback) => "no lossless fallback",
+            Self::InsufficientHistory => "insufficient history",
+            Self::InsufficientRemovableContext => "low removable context",
+            Self::BelowCalibratedTrigger => "below calibrated trigger",
+            Self::UnreliableCacheHitRate => "low cache hit rate",
+            Self::MarginalSavings => "marginal savings",
+            Self::SpeculativePayback => "speculative payback",
+        }
+    }
+}
+
+/// Conservative compaction advice evaluated for user-facing status bars.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum CompactionAdvice {
+    /// Actionable advice backed by conservative evidence.
+    Compact {
+        expected_delta_units: f64,
+        estimated_savings_usd: Option<f64>,
+        break_even_turns: f64,
+        cache_cold: bool,
+        removable_tokens: u64,
+    },
+    /// Suppressed so default status bars stay quiet unless diagnostics are explicitly opted in.
+    Suppress {
+        reason: CompactionAdviceSuppression,
+        raw_decision: CompactionDecision,
     },
 }
 
@@ -1990,6 +2200,174 @@ mod tests {
             sim.savings_pct_at_end >= -5.0,
             "must not blow up cumulative cost: savings_pct={:.1}%",
             sim.savings_pct_at_end
+        );
+    }
+
+    fn build_session_with_turns(
+        now: DateTime<Utc>,
+        idle_secs: i64,
+        contexts: &[u64],
+        cache_hit_pct: u64,
+        context_window: u64,
+    ) -> SessionTelemetrySummary {
+        let mut summary = SessionTelemetrySummary {
+            session_id: "ses-advice".to_owned(),
+            ..SessionTelemetrySummary::default()
+        };
+        let total_turns = contexts.len();
+        for (idx, &ctx) in contexts.iter().enumerate() {
+            let delta = i64::try_from(total_turns - 1 - idx).unwrap_or(i64::MAX);
+            let offset = idle_secs + delta * 30;
+            let cache_read = ctx.saturating_mul(cache_hit_pct) / 100;
+            let uncached_input = ctx.saturating_sub(cache_read).max(1_000);
+            summary.record_turn(
+                Some(now - chrono::TimeDelta::seconds(offset)),
+                TokenUsage {
+                    uncached_input,
+                    cache_read,
+                    output: 500,
+                    ..TokenUsage::default()
+                },
+                Some(ContextOccupancy {
+                    context_tokens: ctx,
+                    context_window: Some(context_window),
+                }),
+            );
+        }
+        summary
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn compaction_advice_suppresses_insufficient_marginal_and_speculative_cases() {
+        let now = Utc::now();
+        let profile = ModelTelemetryProfile {
+            context_window: 200_000,
+            cache_ttl_secs: 300,
+            read_weight: 0.10,
+            write_weight: 1.00,
+            output_weight: 5.0,
+            input_usd_per_mtok: 2.0,
+            warm_min_savings_eq: 10_000.0,
+            cold_min_savings_eq: 2_000.0,
+            payback_turns: 10,
+            ..ModelTelemetryProfile::default()
+        };
+
+        // 1. Single-turn session has insufficient history even when cold and large.
+        let one_turn = build_session_with_turns(now, 600, &[140_000], 90, 200_000);
+        assert!(matches!(
+            one_turn.evaluate_compaction_advice(now, &profile),
+            Some(CompactionAdvice::Suppress {
+                reason: CompactionAdviceSuppression::InsufficientHistory,
+                ..
+            })
+        ));
+
+        // 2. Low removable context above observed floor is suppressed.
+        let low_removable =
+            build_session_with_turns(now, 600, &[120_000, 125_000, 130_000, 135_000], 90, 200_000);
+        assert!(matches!(
+            low_removable.evaluate_compaction_advice(now, &profile),
+            Some(CompactionAdvice::Suppress {
+                reason: CompactionAdviceSuppression::InsufficientRemovableContext
+                    | CompactionAdviceSuppression::Deferred(_),
+                ..
+            })
+        ));
+
+        // 3. Unreliable warm cache hit rate is suppressed.
+        let low_hit = build_session_with_turns(
+            now,
+            30,
+            &[20_000, 70_000, 120_000, 170_000, 190_000],
+            30,
+            200_000,
+        );
+        assert!(matches!(
+            low_hit.evaluate_compaction_advice(now, &profile),
+            Some(CompactionAdvice::Suppress {
+                reason: CompactionAdviceSuppression::UnreliableCacheHitRate,
+                ..
+            })
+        ));
+
+        // 4. Below calibrated trigger is suppressed.
+        let calibrated = ModelTelemetryProfile {
+            warm_trigger_tokens: Some(195_000),
+            ..profile
+        };
+        let below_trigger = build_session_with_turns(
+            now,
+            30,
+            &[20_000, 70_000, 120_000, 150_000, 180_000],
+            90,
+            200_000,
+        );
+        assert!(matches!(
+            below_trigger.evaluate_compaction_advice(now, &calibrated),
+            Some(CompactionAdvice::Suppress {
+                reason: CompactionAdviceSuppression::BelowCalibratedTrigger,
+                ..
+            })
+        ));
+
+        // 5. Speculative payback: break-even exceeds observed turns (3 turns < ~4.2 break-even).
+        let short_session =
+            build_session_with_turns(now, 30, &[20_000, 100_000, 180_000], 90, 200_000);
+        assert!(matches!(
+            short_session.evaluate_compaction_advice(now, &profile),
+            Some(CompactionAdvice::Suppress {
+                reason: CompactionAdviceSuppression::SpeculativePayback,
+                ..
+            })
+        ));
+
+        // 6. Marginal savings: warm margin barely cleared above raw BRT but below conservative 1.5x floor.
+        let marginal_profile = ModelTelemetryProfile {
+            warm_min_savings_eq: 80_000.0,
+            ..profile
+        };
+        let marginal_session = build_session_with_turns(
+            now,
+            30,
+            &[20_000, 60_000, 100_000, 140_000, 180_000, 190_000],
+            90,
+            200_000,
+        );
+        let marginal_advice = marginal_session.evaluate_compaction_advice(now, &marginal_profile);
+        assert!(
+            matches!(
+                marginal_advice,
+                Some(CompactionAdvice::Suppress {
+                    reason: CompactionAdviceSuppression::MarginalSavings
+                        | CompactionAdviceSuppression::Deferred(_),
+                    ..
+                })
+            ),
+            "expected MarginalSavings or Deferred, got {marginal_advice:?}"
+        );
+
+        // 7. Strong conservative evidence emits actionable Compact advice.
+        let strong = build_session_with_turns(
+            now,
+            30,
+            &[20_000, 60_000, 100_000, 140_000, 180_000, 190_000],
+            90,
+            200_000,
+        );
+        let advice = strong
+            .evaluate_compaction_advice(now, &profile)
+            .expect("advice");
+        assert!(
+            matches!(
+                advice,
+                CompactionAdvice::Compact {
+                    cache_cold: false,
+                    ..
+                }
+            ),
+            "expected conservative Compact, got {advice:?}"
         );
     }
 }

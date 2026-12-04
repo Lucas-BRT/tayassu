@@ -1,24 +1,24 @@
 ╭ toly ─────────────────────────────────────────────────────────────── 2 ready ╮
 │                                                                              │
-│        ╭────────────────────────────────────────────────────────────╮        │
+│        ╭ Commands ──────────────────────────────────────────────────╮        │
 │        │> /_                                                        │        │
 │        ╰────────────────────────────────────────────────────────────╯        │
 │ > /run                          Route to the best account and run its CLI    │
 │   /sessions                     List and resume saved or active sessions     │
 │   /resume                       Resume a saved or active session             │
-│   /accounts                     Quotas, cooldowns and sessions               │
-│   /add                          Register an account and log in               │
-│   /import                       Copy credentials from installed CLIs         │
-│   /login                        Authenticate an existing account             │
+│   /accounts                     Quotas, cooldowns, logins and profiles       │
+│   /add                          Create an isolated profile and log in        │
+│   /import                       Copy installed CLI logins into profiles      │
+│   /login                        Authenticate or re-login an account          │
 │   /probe                        Refresh quota windows                        │
-│   /routing                      Project pins and policy                      │
+│   /routing                      Project pins, chains and selection policy    │
 │   /doctor                       Check binaries, profiles and permissions     │
-│   /settings                     Preferences                                  │
-│   /setup                        Background probe and shell integration       │
-│   /update                       Update toly or provider CLIs                 │
+│   /settings                     Preferences, theme, mascot and autocompact   │
+│   /setup                        Background probe timer and shell setup       │
+│   /update                       Update toly and installed provider CLIs      │
 │   /help                         Keys of this screen                          │
-│   /quit                         Leave toly                                   │
+│   ↓ 3 more                                                                   │
 │ ~/Projects/demo, main, policy most-quota (project)                           │
 │──────────────────────────────────────────────────────────────────────────────│
-│ up/down choose  enter open  tab complete  esc close                          │
+│ ↑↓ choose  enter filter  tab complete  esc close                             │
 ╰──────────────────────────────────────────────────────────────────────────────╯

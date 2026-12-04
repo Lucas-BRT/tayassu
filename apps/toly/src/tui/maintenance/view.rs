@@ -1,9 +1,10 @@
-//! Drawing the update and uninstall screen inside the 80x24 minimum.
+//! Drawing the maintenance screen inside the 80x24 minimum.
 
-use super::{Item, MaintenanceState, Search};
+use super::{Item, MaintenanceState, Mode, Search, SetupItem};
+use crate::ops::setup::TIMER_INTERVAL_PRESETS;
 use crate::ops::uninstall::UninstallPlan;
 use crate::tui::theme::Theme;
-use crate::tui::view::{choice_line, panel, render_footer, render_keys};
+use crate::tui::view::{choice_line, panel, render_footer, render_keys, wrapped_line_count};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::text::Line;
@@ -17,7 +18,8 @@ const BOTTOM_ROWS: u16 = 2;
 /// Every key of the screen.
 const KEYS: &[(&str, &str)] = &[
     ("j k, arrows", "select a line, or scroll"),
-    ("enter", "do the selected line"),
+    ("PgUp PgDn", "page through uninstall preview"),
+    ("enter", "open or run the selected action"),
     ("? or esc", "close this help"),
     ("q or esc", "back"),
     ("ctrl+c", "quit"),
@@ -33,8 +35,15 @@ pub(in crate::tui) struct MaintenanceFrame<'a> {
 
 impl MaintenanceFrame<'_> {
     pub(in crate::tui) fn render(&self, frame: &mut Frame<'_>, area: Rect) {
-        let block = panel(" Update and uninstall ".to_owned(), true, self.theme)
-            .border_style(self.theme.line());
+        let title = match &self.state.mode {
+            Mode::Menu | Mode::ConfirmTolyUpdate { .. } => " Maintenance ",
+            Mode::Providers { .. } => " Maintenance · Provider CLI updates ",
+            Mode::Setup { .. } | Mode::TimerInterval { .. } => {
+                " Maintenance · Background timer & shell setup "
+            }
+            Mode::UninstallPlan { .. } => " Maintenance · Uninstall preview (read-only) ",
+        };
+        let block = panel(title.to_owned(), true, self.theme).border_style(self.theme.line());
         let inner = block.inner(area);
         frame.render_widget(block, area);
         let [body, notice, bottom] = Layout::vertical([
@@ -51,38 +60,63 @@ impl MaintenanceFrame<'_> {
                 area.height,
             )
         };
-        let (paragraph, keys): (_, &[(&str, &str)]) =
-            if let Some((tag, update)) = &self.state.confirmation {
-                (
-                    Paragraph::new(self.confirmation_lines(tag, *update)),
-                    &[
-                        ("j/k", "choose"),
-                        ("enter", "select"),
-                        ("?", "help"),
-                        ("esc", "cancel"),
-                    ],
-                )
-            } else if let Some(plan) = &self.state.plan {
+        let body_area = padded(body);
+        let (paragraph, keys): (_, &[(&str, &str)]) = match &self.state.mode {
+            Mode::ConfirmTolyUpdate { tag, confirm } => (
+                Paragraph::new(self.confirmation_lines(tag, *confirm)).wrap(Wrap { trim: false }),
+                &[
+                    ("j/k", "choose"),
+                    ("enter", "select"),
+                    ("?", "help"),
+                    ("esc", "cancel"),
+                ],
+            ),
+            Mode::Providers { cursor } => (
+                Paragraph::new(self.provider_lines(*cursor)).wrap(Wrap { trim: false }),
+                &[
+                    ("j/k", "select"),
+                    ("enter", "update"),
+                    ("?", "help"),
+                    ("esc", "back"),
+                ],
+            ),
+            Mode::Setup { cursor } => (
+                Paragraph::new(self.setup_lines(*cursor)).wrap(Wrap { trim: false }),
+                &[
+                    ("j/k", "select"),
+                    ("enter", "run"),
+                    ("?", "help"),
+                    ("esc", "back"),
+                ],
+            ),
+            Mode::TimerInterval { cursor } => (
+                Paragraph::new(self.timer_interval_lines(*cursor)).wrap(Wrap { trim: false }),
+                &[
+                    ("j/k", "choose"),
+                    ("enter", "install"),
+                    ("?", "help"),
+                    ("esc", "cancel"),
+                ],
+            ),
+            Mode::UninstallPlan { plan, scroll } => {
                 let lines = self.plan_lines(plan);
-                let inner = padded(body);
-                let wrap_w = usize::from(inner.width.max(1));
-                let total_rows: usize = lines
-                    .iter()
-                    .map(|line| line.width().max(1).div_ceil(wrap_w))
-                    .sum();
-                let last = total_rows.saturating_sub(usize::from(inner.height));
-                let scroll = u16::try_from(self.state.scroll.min(last)).unwrap_or(u16::MAX);
+                let total_rows = wrapped_line_count(&lines, body_area.width);
+                let last = total_rows.saturating_sub(usize::from(body_area.height));
+                self.state.plan_max_scroll.set(Some(last));
+                let clamped = u16::try_from((*scroll).min(last)).unwrap_or(u16::MAX);
                 (
-                    Paragraph::new(lines).scroll((scroll, 0)),
+                    Paragraph::new(lines)
+                        .wrap(Wrap { trim: false })
+                        .scroll((clamped, 0)),
                     &[("j/k", "scroll"), ("?", "help"), ("esc", "back")],
                 )
-            } else {
-                (
-                    Paragraph::new(self.menu_lines()),
-                    &[("enter", "select"), ("?", "help"), ("esc", "back")],
-                )
-            };
-        frame.render_widget(paragraph.wrap(Wrap { trim: false }), padded(body));
+            }
+            Mode::Menu => (
+                Paragraph::new(self.menu_lines()).wrap(Wrap { trim: false }),
+                &[("enter", "select"), ("?", "help"), ("esc", "back")],
+            ),
+        };
+        frame.render_widget(paragraph, body_area);
         if let Some(text) = &self.state.notice {
             let paragraph = Paragraph::new(Line::styled(text.clone(), self.theme.ink()))
                 .wrap(Wrap { trim: true });
@@ -107,6 +141,19 @@ impl MaintenanceFrame<'_> {
             Line::raw(status),
             Line::raw(""),
         ];
+        let updatable = self.state.updatable_provider_count();
+        let total_providers = self.state.provider_targets.len();
+        let provider_detail = if total_providers == 0 {
+            "none found".to_owned()
+        } else if updatable == 0 {
+            format!("{total_providers} found, update via package manager")
+        } else {
+            format!("{updatable} updatable")
+        };
+        let setup_detail = self.state.setup_status.as_ref().map_or_else(
+            || "inspect".to_owned(),
+            |s| format!("timer {}", s.timer_summary()),
+        );
         lines.extend(
             self.state
                 .items()
@@ -114,21 +161,130 @@ impl MaintenanceFrame<'_> {
                 .enumerate()
                 .map(|(at, item)| {
                     let label = match item {
-                        Item::Check => "look for a newer release",
-                        Item::Update => "update now (asks to confirm)",
-                        Item::Uninstall => "see what uninstall would remove",
+                        Item::Check => "look for a newer release".to_owned(),
+                        Item::Update => "update now (asks to confirm)".to_owned(),
+                        Item::Providers => {
+                            format!("update provider CLIs ({provider_detail})")
+                        }
+                        Item::Setup => {
+                            format!("background probe timer & shell setup ({setup_detail})")
+                        }
+                        Item::Uninstall => {
+                            "preview what uninstall would remove (read-only)".to_owned()
+                        }
                     };
-                    choice_line(self.theme, at == self.state.line, label)
+                    choice_line(self.theme, at == self.state.line, &label)
                 }),
         );
         lines.extend([
             Line::raw(""),
-            Line::styled("to uninstall:  toly uninstall", self.theme.muted()),
             Line::styled(
-                "to update the agent CLIs:  toly providers update",
+                "To actually remove toly, run `toly uninstall` in a terminal.",
                 self.theme.muted(),
             ),
         ]);
+        lines
+    }
+
+    fn provider_lines(&self, cursor: usize) -> Vec<Line<'static>> {
+        let mut lines = vec![
+            Line::styled("Installed provider CLIs", self.theme.heading()),
+            Line::styled(
+                "Runs each CLI's native self-updater using your real host HOME.",
+                self.theme.muted(),
+            ),
+            Line::raw(""),
+        ];
+        if self.state.provider_targets.is_empty() {
+            lines.push(Line::styled(
+                "No installed AI CLI agents found in PATH or account overrides.",
+                self.theme.muted(),
+            ));
+            return lines;
+        }
+        let updatable = self.state.updatable_provider_count();
+        let mut row_idx = 0usize;
+        if updatable > 0 {
+            lines.push(choice_line(
+                self.theme,
+                cursor == row_idx,
+                &format!("Update all updatable CLIs ({updatable})"),
+            ));
+            row_idx += 1;
+        }
+        for target in &self.state.provider_targets {
+            let label = match target.command_preview() {
+                Some(preview) => format!("{:<10} {preview}", target.provider.as_str()),
+                None => format!(
+                    "{:<10} no built-in updater (update via package manager)",
+                    target.provider.as_str()
+                ),
+            };
+            lines.push(choice_line(self.theme, cursor == row_idx, &label));
+            row_idx += 1;
+        }
+        lines
+    }
+
+    fn setup_lines(&self, cursor: usize) -> Vec<Line<'static>> {
+        let mut lines = vec![
+            Line::styled(
+                "Background probing & shell integration",
+                self.theme.heading(),
+            ),
+            Line::styled(
+                "Systemd timer probes quotas while toly dash is closed (Settings > quota is dashboard-only).",
+                self.theme.muted(),
+            ),
+            Line::raw(""),
+        ];
+        if let Some(status) = &self.state.setup_status {
+            lines.push(Line::raw(format!(
+                "  Background timer:  {}",
+                status.timer_summary()
+            )));
+            lines.push(Line::raw(format!(
+                "  Shell wrappers:    {}",
+                status.shell_summary()
+            )));
+            lines.push(Line::raw(format!(
+                "  Shell completion:  {}",
+                status.completion_summary()
+            )));
+            lines.push(Line::raw(""));
+        }
+        for (idx, item) in SetupItem::ALL.into_iter().enumerate() {
+            lines.push(choice_line(self.theme, idx == cursor, item.label()));
+        }
+        lines
+    }
+
+    fn timer_interval_lines(&self, cursor: usize) -> Vec<Line<'static>> {
+        let current = self
+            .state
+            .setup_status
+            .as_ref()
+            .and_then(|status| status.systemd_interval);
+        let mut lines = vec![
+            Line::styled("Background probe timer interval", self.theme.heading()),
+            Line::styled(
+                "How often systemd --user runs `toly probe --notify` while toly dash is closed.",
+                self.theme.muted(),
+            ),
+            Line::raw(""),
+        ];
+        for (idx, interval) in TIMER_INTERVAL_PRESETS.into_iter().enumerate() {
+            let now = if current == Some(interval) {
+                "  (now)"
+            } else {
+                ""
+            };
+            lines.push(choice_line(
+                self.theme,
+                idx == cursor,
+                &format!("every {interval} min{now}"),
+            ));
+        }
         lines
     }
 
@@ -167,7 +323,7 @@ impl MaintenanceFrame<'_> {
         lines.extend(listed(&plan.purge_also, "nothing more"));
         lines.push(Line::raw(""));
         lines.push(Line::styled(
-            "Nothing was removed. This screen never removes anything.",
+            "Nothing was removed. This screen never removes anything; run `toly uninstall` in a terminal.",
             self.theme.muted(),
         ));
         lines

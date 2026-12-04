@@ -1,12 +1,13 @@
 //! Drawing the home inside the 80x24 minimum.
 
 use super::HomeState;
-use super::herd::{self, HERD_ROWS, Herd};
-use super::model::{Entry, HomeModel};
+use super::herd::{self, HERD_ROWS, Herd, state_style};
+use super::model::{AlertLevel, Entry, HomeModel};
 use crate::tui::theme::Theme;
 use crate::tui::view::{render_keys, stage};
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
+use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Paragraph, Wrap};
 use std::time::Duration;
@@ -24,17 +25,19 @@ const NOTICE_ROWS: u16 = 2;
 const STAGE_ROWS: u16 = 19;
 /// Rows of the project line, the rule above the footer and the footer.
 const BOTTOM_ROWS: u16 = 3;
+/// Minimum rows needed before drawing top/bottom scroll indicators.
+const MIN_INDICATOR_ROWS: usize = 3;
 
 /// Every key of the home.
 const HELP_KEYS: &[(&str, &str)] = &[
-    ("up down, j k", "choose"),
-    ("enter", "do the selected line"),
-    ("o", "run options"),
+    ("up down, j k", "choose an action"),
+    ("enter", "do the selected action"),
     ("left right, h l", "select an account"),
-    ("/", "commands"),
-    ("any text", "search accounts and actions"),
-    ("tab", "focus the prompt, complete a command"),
-    ("esc", "clear; back to the recommendation"),
+    ("tab", "search accounts, actions and commands"),
+    ("/", "command palette (tab completes)"),
+    ("a / i", "add account / import installed CLIs"),
+    ("o / r", "run options / probe quotas"),
+    ("esc", "close search; back to recommendation"),
     ("? / q / esc", "close this help"),
     ("ctrl+c", "quit"),
 ];
@@ -120,15 +123,24 @@ impl HomeFrame<'_> {
             Constraint::Min(0),
         ])
         .areas(area);
-        let balloon_text = self
-            .model
-            .herd
-            .get(self.state.member(self.model))
-            .and_then(|member| member.balloon.as_deref())
-            .or(self.model.alert.as_deref());
-        if let Some(text) = balloon_text {
-            let balloon = Line::styled(format!("( {text} )"), self.theme.accent());
-            frame.render_widget(Paragraph::new(balloon).centered(), alert);
+        let selected = self.state.member(self.model);
+        if let Some((level, text)) = self.model.banner(selected, self.state.account.is_some()) {
+            let (formatted, style) = match level {
+                AlertLevel::Danger => (
+                    format!("! {text}"),
+                    self.theme.danger().add_modifier(Modifier::BOLD),
+                ),
+                AlertLevel::Warn => (
+                    format!("! {text}"),
+                    self.theme.warn().add_modifier(Modifier::BOLD),
+                ),
+                AlertLevel::Notice => (format!("( {text} )"), self.theme.accent()),
+                AlertLevel::Info => (format!("( {text} )"), self.theme.muted()),
+            };
+            frame.render_widget(
+                Paragraph::new(Line::styled(formatted, style)).centered(),
+                alert,
+            );
         }
         self.herd().render(sprites, self.theme, frame.buffer_mut());
         self.render_detail(frame, detail);
@@ -156,29 +168,50 @@ impl HomeFrame<'_> {
         }
     }
 
-    /// The selected account, between arrows that say which way more pages are.
+    /// The selected account, emphasized and framed by page navigation arrows when paged.
     fn render_detail(&self, frame: &mut Frame<'_>, area: Rect) {
-        let Some(member) = self.model.herd.get(self.state.member(self.model)) else {
+        let selected = self.state.member(self.model);
+        let Some(member) = self.model.herd.get(selected) else {
             return;
         };
+        let total_pages = herd::pages(self.model.herd.len());
         let page = self.state.scroll.page();
-        let before = if page > 0 { "< " } else { "  " };
-        let after = if page + 1 < herd::pages(self.model.herd.len()) {
-            " >"
-        } else {
-            "  "
-        };
-        let line = Line::from(vec![
-            Span::styled(before, self.theme.heading()),
-            Span::styled(member.detail.clone(), self.theme.ink()),
-            Span::styled(after, self.theme.heading()),
-        ]);
-        frame.render_widget(Paragraph::new(line).centered(), area);
+        let before = if page > 0 { "< " } else { "" };
+        let after = if page + 1 < total_pages { " >" } else { "" };
+        let mut spans = Vec::new();
+        if !before.is_empty() {
+            spans.push(Span::styled(before, self.theme.heading()));
+        }
+        spans.push(Span::styled(member.id.to_string(), self.theme.heading()));
+        spans.push(Span::styled(" | ", self.theme.muted()));
+        spans.push(Span::styled(
+            member.provider.to_string(),
+            self.theme.muted(),
+        ));
+        spans.push(Span::styled(" | ", self.theme.muted()));
+        spans.push(Span::styled(
+            member.state,
+            state_style(member.state, self.theme),
+        ));
+        if let Some(extra) = &member.detail_extra {
+            spans.push(Span::styled(" | ", self.theme.muted()));
+            spans.push(Span::styled(extra.clone(), self.theme.ink()));
+        }
+        if total_pages > 1 {
+            spans.push(Span::styled(
+                format!("  [{}/{}]", page + 1, total_pages),
+                self.theme.muted(),
+            ));
+        }
+        if !after.is_empty() {
+            spans.push(Span::styled(after, self.theme.heading()));
+        }
+        frame.render_widget(Paragraph::new(Line::from(spans)).centered(), area);
     }
 
     fn render_prompt(&self, frame: &mut Frame<'_>, area: Rect) {
         let boxed = indented(area);
-        let block = Block::default()
+        let mut block = Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
             .border_style(if self.state.typing {
@@ -186,16 +219,40 @@ impl HomeFrame<'_> {
             } else {
                 self.theme.line()
             });
+        if self.state.typing {
+            let label = if self.state.query.starts_with('/') {
+                " Commands "
+            } else {
+                " Search "
+            };
+            block = block.title(Span::styled(label, self.theme.heading()));
+        }
         let text = if self.state.typing {
-            Line::raw(format!("> {}_", self.state.query))
+            Line::styled(
+                format!("> {}_", self.state.query),
+                self.theme.ink().add_modifier(Modifier::BOLD),
+            )
         } else {
-            Line::styled("> type to search, / for commands", self.theme.muted())
+            Line::styled("> press Tab to search, / for commands", self.theme.muted())
         };
         frame.render_widget(Paragraph::new(text).block(block), boxed);
     }
 
-    /// Draws `entries`, with section names when `sections`, keeping the selection in view.
+    /// Draws `entries`, with section names when `sections`, keeping the selection in view and
+    /// indicating when more rows exist above or below so no action is silently clipped.
     fn render_lines(&self, frame: &mut Frame<'_>, area: Rect, entries: &[&Entry], sections: bool) {
+        // Search results use the whole width; suggestions line up with the prompt.
+        let list_area = if self.state.typing {
+            Rect::new(
+                area.x + 1,
+                area.y,
+                area.width.saturating_sub(1),
+                area.height,
+            )
+        } else {
+            indented(area)
+        };
+        let list_width = usize::from(list_area.width);
         let mut lines = Vec::new();
         let mut selected_row = 0;
         let mut section = "";
@@ -210,31 +267,26 @@ impl HomeFrame<'_> {
             }
             let marker = if selected { "> " } else { "  " };
             let label: String = entry.label.chars().take(LABEL_WIDTH).collect();
-            let line = Line::from(vec![
-                Span::raw(format!("{marker}{label:<LABEL_WIDTH$} ")),
-                Span::styled(entry.detail.clone(), self.theme.muted()),
-            ]);
-            lines.push(if selected {
-                line.style(self.theme.selected())
+            let prefix = format!("{marker}{label:<LABEL_WIDTH$} ");
+            let detail_room = list_width.saturating_sub(prefix.chars().count());
+            let detail = truncate(&entry.detail, detail_room);
+            if selected {
+                let text = format!("{prefix}{detail}");
+                let pad = list_width.saturating_sub(text.chars().count());
+                lines.push(Line::styled(
+                    format!("{text}{}", " ".repeat(pad)),
+                    self.theme.selected(),
+                ));
             } else {
-                line
-            });
+                lines.push(Line::from(vec![
+                    Span::raw(prefix),
+                    Span::styled(detail, self.theme.muted()),
+                ]));
+            }
         }
-        let rows = usize::from(area.height);
-        let skipped = (selected_row + 1).saturating_sub(rows);
-        let shown: Vec<_> = lines.into_iter().skip(skipped).collect();
-        // Search results use the whole width; suggestions line up with the prompt.
-        let area = if self.state.typing {
-            Rect::new(
-                area.x + 1,
-                area.y,
-                area.width.saturating_sub(1),
-                area.height,
-            )
-        } else {
-            indented(area)
-        };
-        frame.render_widget(Paragraph::new(shown), area);
+        let rows = usize::from(list_area.height);
+        let shown = windowed_lines(lines, selected_row, rows, self.theme);
+        frame.render_widget(Paragraph::new(shown), list_area);
     }
 
     fn render_notice(&self, frame: &mut Frame<'_>, area: Rect) {
@@ -272,24 +324,28 @@ impl HomeFrame<'_> {
                 .border_style(self.theme.line()),
             rule,
         );
-        let mut keys = vec![("up/down", "choose")];
+        let enter_verb = self
+            .state
+            .lines(self.model)
+            .get(self.state.selected)
+            .map_or("open", |entry| entry.action.enter_label());
+        let mut keys = vec![("↑↓", "choose")];
         if self.state.typing {
-            keys.push(("enter", "open"));
+            keys.push(("enter", enter_verb));
             if self.state.query.starts_with('/') {
                 keys.push(("tab", "complete"));
             }
             keys.push(("esc", "close"));
         } else {
-            // The prompt names the commands, and the help how to quit.
             let several = self.model.herd.len() > 1;
             if several {
-                keys.push(("left/right", "account"));
+                keys.push(("←→", "account"));
             }
-            keys.extend([("enter", "run"), ("o", "options")]);
-            if !several {
-                keys.push(("/", "commands"));
+            keys.push(("enter", enter_verb));
+            if !self.model.herd.is_empty() {
+                keys.push(("o", "opts"));
             }
-            keys.push(("?", "help"));
+            keys.extend([("a", "add"), ("i", "import"), ("/", "cmd"), ("?", "help")]);
             if !several {
                 keys.push(("ctrl+c", "quit"));
             }
@@ -304,6 +360,59 @@ impl HomeFrame<'_> {
             })
             .collect();
         frame.render_widget(Paragraph::new(Line::from(spans)), footer);
+    }
+}
+
+/// Slices `lines` to fit in `rows`, keeping `selected_row` visible and showing how many lines
+/// lie above or below when clipped.
+fn windowed_lines(
+    lines: Vec<Line<'static>>,
+    selected_row: usize,
+    rows: usize,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    let total = lines.len();
+    if rows == 0 || total <= rows {
+        return lines;
+    }
+    if rows < MIN_INDICATOR_ROWS {
+        let skipped = (selected_row + 1).saturating_sub(rows);
+        return lines.into_iter().skip(skipped).take(rows).collect();
+    }
+    let edge_cap = rows - 1;
+    let mut out = Vec::with_capacity(rows);
+    if selected_row < edge_cap {
+        out.extend(lines.into_iter().take(edge_cap));
+        let below = total - edge_cap;
+        out.push(Line::styled(format!("  ↓ {below} more"), theme.muted()));
+    } else if selected_row >= total - edge_cap {
+        let start = total - edge_cap;
+        out.push(Line::styled(format!("  ↑ {start} above"), theme.muted()));
+        out.extend(lines.into_iter().skip(start));
+    } else {
+        let content = rows - 2;
+        let start = (selected_row + 1).saturating_sub(content);
+        let end = start + content;
+        out.push(Line::styled(format!("  ↑ {start} above"), theme.muted()));
+        out.extend(lines.into_iter().skip(start).take(content));
+        out.push(Line::styled(
+            format!("  ↓ {} more", total - end),
+            theme.muted(),
+        ));
+    }
+    out
+}
+
+fn truncate(text: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    if text.chars().count() > max_chars && max_chars > 1 {
+        let mut out: String = text.chars().take(max_chars - 1).collect();
+        out.push('\u{2026}');
+        out
+    } else {
+        text.chars().take(max_chars).collect()
     }
 }
 

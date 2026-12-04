@@ -3,7 +3,10 @@
 use super::editor::ChainEditor;
 use super::{Chooser, RoutingState, RoutingView, Setting, Tab};
 use crate::tui::theme::Theme;
-use crate::tui::view::{choice_line, panel, render_footer, render_keys};
+use crate::tui::view::{
+    choice_line, padded, panel, policy_description, render_footer, render_keys, scroll_offset,
+    truncate_start,
+};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::text::{Line, Span};
@@ -15,17 +18,22 @@ const NOTICE_ROWS: u16 = 2;
 const BOTTOM_ROWS: u16 = 2;
 /// Columns of the name of a setting.
 const NAME_WIDTH: usize = 18;
-/// Stands for the start of a path that does not fit.
-const CUT: &str = "...";
 /// Columns of the name of a chain.
 const CHAIN_WIDTH: usize = 16;
+/// Maximum columns shown for the chain name text field.
+const CHAIN_NAME_INPUT_WIDTH: usize = 36;
+/// Reserved header/footer rows inside the chains tab list.
+const CHAIN_LIST_CHROME_ROWS: usize = 4;
+/// Reserved header rows inside the chooser list.
+const CHOOSER_CHROME_ROWS: usize = 3;
 
 /// Every key of the screen.
 const KEYS: &[(&str, &str)] = &[
-    ("tab, arrows", "switch between settings and chains"),
+    ("tab, h/l, arrows", "switch between settings and chains"),
     ("j k, arrows", "select a line"),
-    ("enter", "change a setting, edit a chain"),
-    ("n d", "new chain, delete a chain"),
+    ("home / end", "jump to first / last row"),
+    ("enter", "edit selected setting or custom chain"),
+    ("n / d", "new global chain / delete custom chain"),
     ("? or esc", "close this help"),
     ("q or esc", "back"),
     ("ctrl+c", "quit"),
@@ -50,14 +58,6 @@ impl RoutingFrame<'_> {
             Constraint::Length(BOTTOM_ROWS),
         ])
         .areas(inner);
-        let padded = |area: Rect| {
-            Rect::new(
-                area.x + 2,
-                area.y,
-                area.width.saturating_sub(3),
-                area.height,
-            )
-        };
         frame.render_widget(Paragraph::new(self.tab_line()), padded(tabs));
         let lines = match &self.state.view {
             None => Vec::new(),
@@ -65,7 +65,12 @@ impl RoutingFrame<'_> {
                 self.overlay_lines(view, usize::from(body.height))
             }
             Some(view) => match (&self.state.chooser, self.state.tab) {
-                (Some(chooser), _) => self.chooser_lines(view, chooser, usize::from(body.height)),
+                (Some(chooser), _) => self.chooser_lines(
+                    view,
+                    chooser,
+                    usize::from(body.height),
+                    usize::from(padded(body).width),
+                ),
                 (None, Tab::Settings) => self.setting_lines(view, usize::from(padded(body).width)),
                 (None, Tab::Chains) => self.chain_lines(view, usize::from(body.height)),
             },
@@ -100,19 +105,19 @@ impl RoutingFrame<'_> {
     fn setting_lines(&self, view: &RoutingView, width: usize) -> Vec<Line<'static>> {
         let named = |name: &str, path: &str| {
             let room = width.saturating_sub(name.len());
-            format!("{name}{}", ending(path, room))
+            format!("{name}{}", truncate_start(path, room))
         };
         let mut lines = vec![
             Line::styled(
-                named("this project  ", &view.directory),
+                named("PROJECT (this folder)  ", &view.directory),
                 self.theme.heading(),
             ),
             Line::styled(
                 named(
                     if view.file_exists {
-                        "file  "
+                        "writes .toly.toml: "
                     } else {
-                        "a change creates  "
+                        "creates .toly.toml: "
                     },
                     &view.file,
                 ),
@@ -122,7 +127,10 @@ impl RoutingFrame<'_> {
         for (at, setting) in view.settings().into_iter().enumerate() {
             if setting == Setting::GlobalPolicy {
                 lines.push(Line::raw(""));
-                lines.push(Line::styled("every project", self.theme.heading()));
+                lines.push(Line::styled(
+                    "GLOBAL (every project · config.toml)",
+                    self.theme.heading(),
+                ));
             }
             let (name, value) = described(view, setting);
             lines.push(choice_line(
@@ -134,40 +142,51 @@ impl RoutingFrame<'_> {
         if view.file_exists {
             lines.push(Line::raw(""));
             lines.push(Line::styled(
-                "A project change rewrites the file, so its comments are lost.",
+                "Project edits rewrite .toly.toml; comments in it are not kept.",
                 self.theme.muted(),
             ));
         }
         lines
     }
 
-    /// The chains around the selected one, as many as `rows` hold with the note.
+    /// The chains around the selected one, as many as `rows` hold with the header and note.
     fn chain_lines(&self, view: &RoutingView, rows: usize) -> Vec<Line<'static>> {
-        let shown = rows.saturating_sub(2).max(1);
-        let first = self.state.chain.saturating_sub(shown - 1);
-        let mut lines: Vec<_> = view
-            .chains
-            .iter()
-            .enumerate()
-            .skip(first)
-            .take(shown)
-            .map(|(at, chain)| {
-                let built_in = if chain.built_in { "built in: " } else { "" };
-                let targets = if chain.targets.is_empty() {
-                    "no enabled account".to_owned()
-                } else {
-                    chain.targets.join(", ")
-                };
-                choice_line(
-                    self.theme,
-                    at == self.state.chain,
-                    &format!("{:<CHAIN_WIDTH$}{built_in}{targets}", chain.name),
-                )
-            })
-            .collect();
+        let shown = rows.saturating_sub(CHAIN_LIST_CHROME_ROWS).max(1);
+        let first = scroll_offset(self.state.chain, shown);
+        let mut lines = vec![
+            Line::styled(
+                "GLOBAL (every project · config.toml fallback_chains)",
+                self.theme.heading(),
+            ),
+            Line::raw(""),
+        ];
+        lines.extend(
+            view.chains
+                .iter()
+                .enumerate()
+                .skip(first)
+                .take(shown)
+                .map(|(at, chain)| {
+                    let built_in = if chain.built_in {
+                        "built-in (read-only): "
+                    } else {
+                        ""
+                    };
+                    let targets = if chain.targets.is_empty() {
+                        "no enabled account".to_owned()
+                    } else {
+                        chain.targets.join(", ")
+                    };
+                    choice_line(
+                        self.theme,
+                        at == self.state.chain,
+                        &format!("{:<CHAIN_WIDTH$}{built_in}{targets}", chain.name),
+                    )
+                }),
+        );
         lines.push(Line::raw(""));
         lines.push(Line::styled(
-            "Your own chains are kept in config.toml, under fallback_chains.",
+            "Custom chain edits write global config.toml and affect every project.",
             self.theme.muted(),
         ));
         lines
@@ -182,7 +201,10 @@ impl RoutingFrame<'_> {
             return Vec::new();
         };
         let mut lines = vec![
-            Line::styled(format!("Delete chain: {name}"), self.theme.heading()),
+            Line::styled(
+                format!("Delete global chain: {name}  (config.toml)"),
+                self.theme.heading(),
+            ),
             Line::raw(""),
         ];
         if view.project_chain.as_ref() == Some(name) {
@@ -192,46 +214,67 @@ impl RoutingFrame<'_> {
             ));
         }
         lines.push(Line::styled(
-            "Other projects that name it are not checked.",
+            "Removes this chain from global config.toml; other projects using it are not checked.",
             self.theme.muted(),
         ));
         lines.push(Line::raw(""));
         lines.push(choice_line(self.theme, !delete, "Cancel"));
-        lines.push(choice_line(self.theme, *delete, "Delete the chain"));
+        lines.push(choice_line(
+            self.theme,
+            *delete,
+            "Delete global chain from config.toml",
+        ));
         lines
     }
 
     fn editor_lines(&self, editor: &ChainEditor, rows: usize) -> Vec<Line<'static>> {
-        let title = if editor.new { "New chain" } else { "Chain" };
+        let title = if editor.new {
+            "New global chain (config.toml)"
+        } else {
+            "Edit global chain (config.toml)"
+        };
         if editor.naming {
+            let shown = editor.name.visible_window(CHAIN_NAME_INPUT_WIDTH, true);
             return vec![
                 Line::styled(title, self.theme.heading()),
+                Line::styled(
+                    "Global edit: saved under fallback_chains in config.toml.",
+                    self.theme.muted(),
+                ),
                 Line::raw(""),
-                Line::raw(format!("name  [{}_]", editor.name)).style(self.theme.selected()),
+                Line::raw(format!("name  [{shown}]")).style(self.theme.selected()),
             ];
         }
         let mut lines = vec![
-            Line::styled(format!("{title}: {}", editor.name), self.theme.heading()),
+            Line::styled(
+                format!("{title}: {}", editor.name.as_str()),
+                self.theme.heading(),
+            ),
             Line::raw(""),
         ];
         let shown = rows.saturating_sub(lines.len()).max(1);
-        let first = |cursor: usize| cursor.saturating_sub(shown - 1);
         if let Some(cursor) = editor.adding {
-            lines[1] = Line::styled("Add a target", self.theme.muted());
-            let addable = editor.addable().into_iter().enumerate();
+            lines[1] = Line::styled("Add a target (global chain)", self.theme.muted());
+            let first = scroll_offset(cursor, shown);
             lines.extend(
-                addable
-                    .skip(first(cursor))
+                editor
+                    .addable()
+                    .into_iter()
+                    .enumerate()
+                    .skip(first)
                     .take(shown)
                     .map(|(at, target)| choice_line(self.theme, at == cursor, target)),
             );
         } else if editor.targets.is_empty() {
             lines.push(Line::raw("No target yet. Press a to add one."));
         } else {
-            let targets = editor.targets.iter().enumerate();
+            let first = scroll_offset(editor.cursor, shown);
             lines.extend(
-                targets
-                    .skip(first(editor.cursor))
+                editor
+                    .targets
+                    .iter()
+                    .enumerate()
+                    .skip(first)
                     .take(shown)
                     .map(|(at, target)| {
                         choice_line(
@@ -251,17 +294,31 @@ impl RoutingFrame<'_> {
         view: &RoutingView,
         chooser: &Chooser,
         rows: usize,
+        width: usize,
     ) -> Vec<Line<'static>> {
-        let shown = rows.saturating_sub(2).max(1);
-        let first = chooser.cursor.saturating_sub(shown - 1);
+        let shown = rows.saturating_sub(CHOOSER_CHROME_ROWS).max(1);
+        let first = scroll_offset(chooser.cursor, shown);
         let (name, _) = described(view, chooser.setting);
-        let scope = if chooser.setting == Setting::GlobalPolicy {
-            "every project"
+        let (scope_heading, target_note) = if chooser.setting.is_global() {
+            (
+                format!("{name} · GLOBAL (every project)"),
+                "Global edit: writes config.toml for every project.".to_owned(),
+            )
         } else {
-            "this project"
+            let verb = if view.file_exists {
+                "Project edit: writes "
+            } else {
+                "Project edit: creates "
+            };
+            let room = width.saturating_sub(verb.len());
+            (
+                format!("{name} · PROJECT (this folder)"),
+                format!("{verb}{}", truncate_start(&view.file, room)),
+            )
         };
         let mut lines = vec![
-            Line::styled(format!("{name} for {scope}"), self.theme.heading()),
+            Line::styled(scope_heading, self.theme.heading()),
+            Line::styled(target_note, self.theme.muted()),
             Line::raw(""),
         ];
         let visible = chooser.choices.iter().enumerate().skip(first).take(shown);
@@ -275,7 +332,12 @@ impl RoutingFrame<'_> {
     fn render_footer(&self, frame: &mut Frame<'_>, area: Rect) {
         let editor_keys = self.state.editor.as_ref().map(|editor| {
             let keys: &[(&str, &str)] = if editor.naming {
-                &[("enter", "next"), ("esc", "discard")]
+                &[
+                    ("type", "name"),
+                    ("ctrl+u", "clear"),
+                    ("enter", "next"),
+                    ("esc", "discard"),
+                ]
             } else if editor.adding.is_some() {
                 &[("j/k", "choose"), ("enter", "add"), ("esc", "cancel")]
             } else {
@@ -283,7 +345,7 @@ impl RoutingFrame<'_> {
                     ("a", "add"),
                     ("d", "remove"),
                     ("K/J", "move"),
-                    ("enter", "save"),
+                    ("enter", "save global"),
                     ("esc", "discard"),
                 ]
             };
@@ -291,10 +353,30 @@ impl RoutingFrame<'_> {
         });
         let keys: &[(&str, &str)] = if let Some(keys) = editor_keys {
             keys
-        } else if self.state.deletion.is_some() {
-            &[("j/k", "choose"), ("enter", "select"), ("esc", "cancel")]
-        } else if self.state.chooser.is_some() {
-            &[("j/k", "choose"), ("enter", "save"), ("esc", "cancel")]
+        } else if let Some((_, delete)) = self.state.deletion {
+            if delete {
+                &[
+                    ("j/k", "choose"),
+                    ("enter", "delete global"),
+                    ("esc", "cancel"),
+                ]
+            } else {
+                &[("j/k", "choose"), ("enter", "cancel"), ("esc", "cancel")]
+            }
+        } else if let Some(chooser) = &self.state.chooser {
+            if chooser.setting.is_global() {
+                &[
+                    ("j/k", "choose"),
+                    ("enter", "save global"),
+                    ("esc", "cancel"),
+                ]
+            } else {
+                &[
+                    ("j/k", "choose"),
+                    ("enter", "save project"),
+                    ("esc", "cancel"),
+                ]
+            }
         } else if self.state.tab == Tab::Settings {
             &[
                 ("tab", "chains"),
@@ -306,7 +388,7 @@ impl RoutingFrame<'_> {
             &[
                 ("tab", "settings"),
                 ("enter", "edit"),
-                ("n", "new"),
+                ("n", "new global"),
                 ("d", "delete"),
                 ("?", "help"),
                 ("esc", "back"),
@@ -316,25 +398,14 @@ impl RoutingFrame<'_> {
     }
 }
 
-/// `path` in `width` columns: its end, which says the most, with dots for the rest.
-fn ending(path: &str, width: usize) -> String {
-    let length = path.chars().count();
-    if length <= width {
-        return path.to_owned();
-    }
-    let kept = width.saturating_sub(CUT.len());
-    let tail: String = path.chars().skip(length - kept.min(length)).collect();
-    format!("{CUT}{tail}")
-}
-
 /// The name of a setting and the value it has now.
 fn described(view: &RoutingView, setting: Setting) -> (String, String) {
     match setting {
         Setting::ProjectPolicy => (
             "policy".to_owned(),
             view.project_policy.map_or_else(
-                || format!("{}  (global)", view.global_policy),
-                |policy| format!("{policy}  (project)"),
+                || format!("{}  (from global)", view.global_policy),
+                |policy| format!("{policy}  (project override)"),
             ),
         ),
         Setting::ProjectChain => (
@@ -356,6 +427,13 @@ fn described(view: &RoutingView, setting: Setting) -> (String, String) {
                     )
                 })
         }
-        Setting::GlobalPolicy => ("global policy".to_owned(), view.global_policy.to_string()),
+        Setting::GlobalPolicy => (
+            "global policy".to_owned(),
+            format!(
+                "{} — {}",
+                view.global_policy,
+                policy_description(view.global_policy)
+            ),
+        ),
     }
 }

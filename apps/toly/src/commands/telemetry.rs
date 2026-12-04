@@ -3,7 +3,7 @@
 use crate::app::{App, Execute};
 use crate::ops::autocompact::{
     CALIBRATION_SCAN_SESSIONS, CalibrationApplyOutcome, CalibrationBatchReport, apply_calibration,
-    calibrate_all,
+    calibrate_all, validate_calibration_account,
 };
 use crate::ops::telemetry::{collect_telemetry, default_max_sessions};
 use anyhow::Result;
@@ -673,6 +673,7 @@ fn render_grouped_report(
 }
 
 fn run_calibration(cmd: &Telemetry, app: &mut App, out: &mut dyn Write) -> Result<()> {
+    validate_calibration_account(&app.config, cmd.account.as_ref())?;
     let preset = cmd.preset.unwrap_or(app.config.autocompact.preset);
     let scan_limit = cmd.limit.max(CALIBRATION_SCAN_SESSIONS);
     let report = calibrate_all(

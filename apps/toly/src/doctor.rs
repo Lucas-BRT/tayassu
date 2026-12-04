@@ -4,7 +4,7 @@ use std::io::{self, Write};
 use std::path::Path;
 use toly_core::AccountConfig;
 use toly_providers::{AdapterRegistry, HostDiscovery};
-use toly_store::XdgPaths;
+use toly_store::{AppConfig, RuntimeState, TelemetryStore, XdgPaths};
 
 /// Sensitive credential paths (relative to `state_root`) checked for overly permissive Unix modes.
 const SENSITIVE_CRED_FILES: &[&str] = &[
@@ -26,6 +26,12 @@ const NEW_PROFILE_ADVICE: &str =
     "toly creates it when the account is next probed, run or signed in.";
 const ORPHAN_ADVICE: &str =
     "It may hold a login. Keep it, or delete it yourself once you are sure.";
+const CORRUPTED_CONFIG_ADVICE: &str =
+    "Fix the syntax error in config.toml or restore a backup before running other commands.";
+const CORRUPTED_STATE_ADVICE: &str = "Back up or remove the corrupted state.json after closing any active sessions; toly will recreate it.";
+const CORRUPTED_TELEMETRY_ADVICE: &str =
+    "Back up or remove the corrupted telemetry.json; toly will rebuild it from session logs.";
+const PENDING_LEDGER_ADVICE: &str = "Run `toly telemetry` or `toly probe` once telemetry-ledger/ is writable to flush pending entries.";
 
 /// Warning for accounts created before login separation was the default.
 const LEGACY_SHARING_WARNING: &str = "created without `sharing = \"allowlist\"`: it may use or overwrite logins from your real home; nothing changes until you recreate it (see docs/safety.md)";
@@ -66,6 +72,31 @@ pub struct DoctorReport {
 }
 
 impl DoctorReport {
+    /// Loads `config.toml` leniently and runs health diagnostics across accounts and storage files.
+    ///
+    /// Keeps `toly doctor` usable when `config.toml`, `state.json`, or `telemetry.json` is
+    /// corrupted so the operator gets a full diagnostic report instead of a startup crash.
+    #[must_use]
+    pub fn run_diagnostic(paths: &XdgPaths) -> (Option<AppConfig>, Self) {
+        match AppConfig::load(&paths.config_file) {
+            Ok(config) => {
+                let report = Self::run(&config.accounts, paths);
+                (Some(config), report)
+            }
+            Err(err) => {
+                let mut report = Self::default();
+                report.push(
+                    CheckLevel::Error,
+                    "config",
+                    format!("failed to load {}: {err}", paths.config_file.display()),
+                );
+                report.advise(CORRUPTED_CONFIG_ADVICE);
+                check_storage_files(paths, &mut report);
+                (None, report)
+            }
+        }
+    }
+
     /// Runs health diagnostics across `accounts` and `paths`.
     #[must_use]
     pub fn run(accounts: &[AccountConfig], paths: &XdgPaths) -> Self {
@@ -78,7 +109,6 @@ impl DoctorReport {
                 "config",
                 "no accounts configured; run `toly import` or `toly add`",
             );
-            return report;
         }
 
         for account in accounts {
@@ -151,6 +181,7 @@ impl DoctorReport {
         }
 
         check_orphaned_profiles(accounts, &paths.profiles_dir, &mut report);
+        check_storage_files(paths, &mut report);
 
         report
     }
@@ -233,6 +264,41 @@ fn check_credential_permissions(state_root: &Path, subject: &str, report: &mut D
 
 #[cfg(not(unix))]
 fn check_credential_permissions(_state_root: &Path, _subject: &str, _report: &mut DoctorReport) {}
+
+fn check_storage_files(paths: &XdgPaths, report: &mut DoctorReport) {
+    if let Err(err) = RuntimeState::load(&paths.state_file) {
+        report.push(
+            CheckLevel::Error,
+            "state",
+            format!("failed to load {}: {err}", paths.state_file.display()),
+        );
+        report.advise(CORRUPTED_STATE_ADVICE);
+    }
+
+    match TelemetryStore::load(&paths.telemetry_file) {
+        Ok(store) => {
+            if !store.pending_ledger_entries.is_empty() {
+                report.push(
+                    CheckLevel::Warn,
+                    "ledger",
+                    format!(
+                        "{} telemetry ledger entry/entries awaiting recovery flush",
+                        store.pending_ledger_entries.len()
+                    ),
+                );
+                report.advise(PENDING_LEDGER_ADVICE);
+            }
+        }
+        Err(err) => {
+            report.push(
+                CheckLevel::Error,
+                "telemetry",
+                format!("failed to load {}: {err}", paths.telemetry_file.display()),
+            );
+            report.advise(CORRUPTED_TELEMETRY_ADVICE);
+        }
+    }
+}
 
 fn check_orphaned_profiles(
     accounts: &[AccountConfig],

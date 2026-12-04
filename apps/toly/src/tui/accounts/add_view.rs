@@ -32,16 +32,16 @@ impl AccountsFrame<'_> {
             });
         }
         lines.push(Line::raw(""));
-        lines.extend(
-            hint(form.selected_row())
-                .map(|hint| Line::styled(format!("  {hint}"), self.theme.muted())),
-        );
+        lines.push(Line::styled(
+            format!("  {}", hint(form.selected_row())),
+            self.theme.muted(),
+        ));
         if let Some(limit) = provider_limit(form.provider) {
             lines.push(Line::styled(format!("  limit: {limit}"), self.theme.warn()));
         }
         if form.saved_login() {
             lines.push(Line::styled(
-                "  A login saved by an earlier account has this name.",
+                "  An earlier toly profile with this name still holds a saved login.",
                 self.theme.danger(),
             ));
         }
@@ -82,44 +82,53 @@ fn field_value(form: &AddForm, row: Row, here: bool, width: usize) -> String {
                 _ => typed(&form.name, ""),
             }
         }
-        Row::Binary => typed(&form.binary, "the provider's own"),
+        Row::Binary => typed(&form.binary, "default provider CLI"),
         Row::SavedLogin => match form.old_login {
-            OldLogin::Keep => "keep it (choose another name)",
-            OldLogin::Delete => "delete it",
+            OldLogin::Keep => "keep existing (pick another name)",
+            OldLogin::Delete => "replace saved profile login",
         }
         .to_owned(),
-        Row::LogIn => if form.log_in { "after adding" } else { "later" }.to_owned(),
+        Row::LogIn => if form.log_in {
+            "now (leaves toly to run provider login)"
+        } else {
+            "later (register only, sign in from Accounts)"
+        }
+        .to_owned(),
         Row::Tools => tools_value(form).to_owned(),
         Row::Advanced => if form.advanced {
             "shown"
         } else {
-            "label, priority and more"
+            "hidden (label, priority, binary, sharing)"
         }
         .to_owned(),
         Row::Label => typed(&form.label, "provider and name"),
         Row::Priority => typed(&form.priority, ""),
-        Row::Share => typed(&form.share, "nothing more"),
+        Row::Share => typed(&form.share, "nothing extra"),
     }
 }
 
 fn tools_value(form: &AddForm) -> &'static str {
     match form.provider {
-        _ if !form.isolate_tools => "shared (default)",
+        _ if !form.isolate_tools => "shared with real home (login still isolated)",
         ProviderKind::Claude | ProviderKind::Codex | ProviderKind::Copilot => {
-            "isolated: only gh is separated"
+            "isolated: provider login and gh are separate"
         }
-        _ => "isolated: only skills and settings are shared",
+        _ => "isolated: share only skills and settings",
     }
 }
 
 /// How to fill in the selected line.
-const fn hint(row: Row) -> Option<&'static str> {
+const fn hint(row: Row) -> &'static str {
     match row {
-        Row::Provider | Row::LogIn | Row::Tools => Some("space or arrows change it"),
-        Row::Advanced => Some("space shows or hides these"),
-        Row::SavedLogin => Some("adding under this name needs the old login deleted"),
-        Row::Share => Some("paths from your home to link, comma separated, never a login"),
-        Row::Priority => Some("a lower priority is preferred first"),
-        Row::Name | Row::Binary | Row::Label => None,
+        Row::Provider => "space or arrows choose provider",
+        Row::Name => "leave blank for default id; each account gets its own profile",
+        Row::LogIn => "space or arrows toggle; signing in opens the provider's login flow",
+        Row::Tools => "provider login is always isolated; this controls other home tools",
+        Row::Advanced => "space or arrows show or hide advanced fields",
+        Row::SavedLogin => "choose another name, or switch to replace the old profile login",
+        Row::Share => "extra home paths to symlink, comma-separated (never logins)",
+        Row::Priority => "a lower priority is preferred first",
+        Row::Binary => "optional custom CLI path or binary name",
+        Row::Label => "optional human-friendly label",
     }
 }

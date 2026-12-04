@@ -1,7 +1,7 @@
 //! Editing one chain: its targets in order, and the name of a new one.
 
-use super::stepped;
-use crossterm::event::KeyCode;
+use crate::tui::view::{TextInput, TextKeyOutcome, stepped};
+use crossterm::event::{KeyCode, KeyModifiers};
 use toly_core::ChainName;
 
 /// What a key did to the editor.
@@ -23,7 +23,7 @@ pub(super) enum Edited {
 #[derive(Debug, Clone)]
 pub(super) struct ChainEditor {
     /// The name as typed; a [`ChainName`] once it is accepted.
-    pub(super) name: String,
+    pub(super) name: TextInput,
     pub(super) new: bool,
     /// The name of a new chain is still being typed.
     pub(super) naming: bool,
@@ -41,7 +41,7 @@ impl ChainEditor {
     /// The editor of a chain that exists.
     pub(super) fn of(name: String, targets: Vec<String>, known: Vec<String>) -> Self {
         Self {
-            name,
+            name: TextInput::from_text(name),
             new: false,
             naming: false,
             targets,
@@ -71,9 +71,12 @@ impl ChainEditor {
             .collect()
     }
 
-    pub(super) fn handle_key(&mut self, code: KeyCode) -> Edited {
+    pub(super) fn handle_key(&mut self, code: KeyCode, modifiers: KeyModifiers) -> Edited {
         if self.naming {
-            return self.handle_name_key(code);
+            return self.handle_name_key(code, modifiers);
+        }
+        if modifiers.contains(KeyModifiers::CONTROL) {
+            return Edited::Open;
         }
         if let Some(cursor) = self.adding {
             self.handle_adding_key(code, cursor);
@@ -82,6 +85,8 @@ impl ChainEditor {
         let count = self.targets.len();
         match code {
             KeyCode::Esc | KeyCode::Char('q') => return Edited::Discarded,
+            KeyCode::Home => self.cursor = 0,
+            KeyCode::End => self.cursor = count.saturating_sub(1),
             KeyCode::Down | KeyCode::Char('j') => self.cursor = stepped(self.cursor, count, true),
             KeyCode::Up | KeyCode::Char('k') => self.cursor = stepped(self.cursor, count, false),
             KeyCode::Char('J') if self.cursor + 1 < count => {
@@ -108,32 +113,31 @@ impl ChainEditor {
         Edited::Open
     }
 
-    fn handle_name_key(&mut self, code: KeyCode) -> Edited {
-        match code {
-            KeyCode::Esc => return Edited::Discarded,
-            KeyCode::Backspace => {
-                self.name.pop();
-            }
-            KeyCode::Char(letter) => self.name.push(letter),
-            KeyCode::Enter => {
-                let Ok(name) = ChainName::for_new_chain(&self.name) else {
-                    return Edited::Refused(
-                        "A name has up to 32 letters, digits, hyphens or underscores.",
-                    );
-                };
-                if self.taken.contains(&name) {
-                    return Edited::Refused("A chain already has that name.");
-                }
-                self.naming = false;
-            }
-            _ => {}
+    fn handle_name_key(&mut self, code: KeyCode, modifiers: KeyModifiers) -> Edited {
+        if code == KeyCode::Esc {
+            return Edited::Discarded;
         }
+        if code == KeyCode::Enter {
+            let Ok(name) = ChainName::for_new_chain(self.name.as_str()) else {
+                return Edited::Refused(
+                    "A name has up to 32 letters, digits, hyphens or underscores.",
+                );
+            };
+            if self.taken.contains(&name) {
+                return Edited::Refused("A chain already has that name.");
+            }
+            self.naming = false;
+            return Edited::Open;
+        }
+        let _ = self.name.handle_key(code, modifiers) != TextKeyOutcome::Ignored;
         Edited::Open
     }
 
     fn handle_adding_key(&mut self, code: KeyCode, cursor: usize) {
         let count = self.addable().len();
         match code {
+            KeyCode::Home => self.adding = Some(0),
+            KeyCode::End => self.adding = Some(count.saturating_sub(1)),
             KeyCode::Down | KeyCode::Char('j') => self.adding = Some(stepped(cursor, count, true)),
             KeyCode::Up | KeyCode::Char('k') => self.adding = Some(stepped(cursor, count, false)),
             KeyCode::Esc | KeyCode::Char('q') => self.adding = None,
@@ -154,7 +158,7 @@ impl ChainEditor {
         if self.targets.is_empty() {
             return Edited::Refused("A chain needs a target. Add one, or press esc to discard.");
         }
-        let Ok(name) = self.name.parse() else {
+        let Ok(name) = self.name.as_str().parse() else {
             return Edited::Refused("That cannot be the name of a chain.");
         };
         Edited::Save {

@@ -142,31 +142,13 @@ pub(crate) fn set_enabled(
     })
 }
 
-/// Drops the account from `config.toml` and `state.json` unless a session is live.
-///
-/// Must run under `config.lock`. The state lock is held from the session check until
-/// the configuration is saved, which is what `SessionGuard::acquire` relies on.
-fn unregister(app: &mut App, id: &AccountId) -> Result<AccountConfig> {
-    let account = app.account(id)?.clone();
-    let state_file = app.paths.state_file.clone();
-    let (state, outcome) = RuntimeState::update_locked(&state_file, |state| {
-        if state.status_for(id).is_some()
-            && let Some(active) = ActiveSessions::prune(state.status_for_mut(id))
-        {
-            bail!("{active}; close them before removing it");
-        }
-        app.config.remove_account(id, Coat::shade_count);
-        app.save_config()?;
-        state.remove_account(id);
-        Ok(())
-    })
-    .with_context(|| format!("failed to save {}", state_file.display()))?;
-    outcome?;
-    app.state = state;
-    Ok(account)
-}
-
 /// Removes `id`, deleting its profile directory too with `purge`.
+///
+/// Holds both `config.lock` and `state.lock` from the live-session check through config/state
+/// removal so `SessionGuard::acquire` cannot start a session meanwhile. When `purge` is set, the
+/// profile directory is deleted before unregistering the account from `config.toml` and
+/// `state.json`, so a failed directory deletion leaves the account registered and `rm --purge`
+/// safely retryable.
 pub(crate) fn remove(
     app: &mut App,
     id: &AccountId,
@@ -175,11 +157,19 @@ pub(crate) fn remove(
 ) -> Result<()> {
     // `config.lock` is held through the purge so `add` cannot reuse the profile meanwhile.
     app.with_current_config(|locked| {
-        let account = unregister(locked, id)?;
+        let account = locked.account(id)?.clone();
         let adapter = AdapterRegistry.adapter_for(account.provider);
         let profile = adapter.build_environment(&account, &locked.paths.profiles_dir);
-        if purge {
-            if let Err(err) = fs::remove_dir_all(&profile.profile_dir)
+        let state_file = locked.paths.state_file.clone();
+
+        let (state, outcome) = RuntimeState::update_locked(&state_file, |state| {
+            if state.status_for(id).is_some()
+                && let Some(active) = ActiveSessions::prune(state.status_for_mut(id))
+            {
+                bail!("{active}; close them before removing it");
+            }
+            if purge
+                && let Err(err) = fs::remove_dir_all(&profile.profile_dir)
                 && err.kind() != ErrorKind::NotFound
             {
                 return Err(err).with_context(|| {
@@ -189,6 +179,22 @@ pub(crate) fn remove(
                     )
                 });
             }
+            let mut next_config = locked.config.clone();
+            next_config.remove_account(id, Coat::shade_count);
+            next_config
+                .save_atomic(&locked.paths.config_file)
+                .with_context(|| {
+                    format!("failed to save {}", locked.paths.config_file.display())
+                })?;
+            locked.config = next_config;
+            state.remove_account(id);
+            Ok(())
+        })
+        .with_context(|| format!("failed to save {}", state_file.display()))?;
+        outcome?;
+        locked.state = state;
+
+        if purge {
             writeln!(
                 out,
                 "Removed account '{id}' from config and deleted {}",

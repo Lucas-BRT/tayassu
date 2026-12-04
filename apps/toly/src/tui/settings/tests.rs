@@ -54,7 +54,9 @@ fn each_tab_shows_its_settings_and_their_values() {
     shows(
         &state,
         &[
-            "> auto refresh on",
+            "> dashboard refresh on",
+            "dashboard only",
+            "/setup",
             "claude every 10 min",
             "codex every 5 min",
         ],
@@ -69,9 +71,13 @@ fn each_tab_shows_its_settings_and_their_values() {
             "color mascot",
             "show reset off",
             "show telemetry off",
-            "telemetry metrics compact",
+            "telemetry detail compact",
         ],
     );
+    for _ in 0..12 {
+        press(&mut state, KeyCode::Down);
+    }
+    shows(&state, &["advanced ▸ show"]);
     press(&mut state, KeyCode::Tab);
     shows(
         &state,
@@ -115,9 +121,15 @@ fn only_another_value_is_saved_and_it_reaches_the_configuration() {
     PreferenceChange::StatuslineColor(StatuslineColor::Theme).apply(&mut config);
     PreferenceChange::StatuslineShowReset(true).apply(&mut config);
     PreferenceChange::StatuslineTelemetry(true).apply(&mut config);
+    PreferenceChange::StatuslineCompactDiagnostics(true).apply(&mut config);
+    PreferenceChange::StatuslineCompactSavings(true).apply(&mut config);
+    PreferenceChange::StatuslineCompactBreakEven(true).apply(&mut config);
     PreferenceChange::StatuslineProvider(ProviderKind::Codex, false).apply(&mut config);
     let effective = config.effective_statusline();
     assert_eq!(effective.direction, StatuslineDirection::Used);
+    assert!(effective.show_compact_diagnostics);
+    assert!(effective.show_compact_savings);
+    assert!(effective.show_compact_break_even);
     assert_eq!(effective.style, StatuslineStyle::Ascii);
     assert_eq!(effective.color, StatuslineColor::Theme);
     assert!(effective.show_reset);
@@ -178,12 +190,12 @@ fn autocompact_tab_shows_live_brt_preview_panel() {
     shows(
         &state,
         &[
-            "BRT Forecast Preview",
+            "Compaction Forecast Preview",
             "claude-opus-5-5",
-            "crossover",
-            "save ",
+            "break-even",
+            "est. save ",
             "compacts ",
-            "Cumulative cost",
+            "Cum. est. cost",
             "t=0",
             "t=40",
         ],
@@ -515,11 +527,30 @@ fn autocompact_preset_saves_and_calibrate_button_emits_effect() {
         toly_core::AutocompactPreset::Focus
     );
 
-    // Refresh preferences, skip calibration & calibration interval, and trigger [auto-calibrate].
+    // Refresh preferences, skip calibration & calibration interval, and open [auto-calibrate] preview.
     state.show(Preferences::of(&config));
     press(&mut state, KeyCode::Down);
     press(&mut state, KeyCode::Down);
     press(&mut state, KeyCode::Down);
+    // Opening calibration shows unsaved preview first and defaults to Cancel.
+    assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
+    assert!(state.calibration_preview.is_some());
+    shows(
+        &state,
+        &[
+            "Calibration Preview (unsaved)",
+            "Preset: focus",
+            "> Cancel",
+            "Save calibration",
+        ],
+    );
+    // Enter on Cancel saves nothing.
+    assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
+    assert!(state.calibration_preview.is_none());
+
+    // Re-open, switch to Save calibration, and confirm.
+    assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
+    press(&mut state, KeyCode::Tab);
     assert_eq!(
         press(&mut state, KeyCode::Enter),
         SettingsEffect::CalibrateAutocompact(toly_core::AutocompactPreset::Focus)
@@ -683,11 +714,11 @@ fn autocompact_calibration_table_and_real_data_preview_render_observed_rates() {
         120,
         36,
         &[
-            "BRT Forecast Preview",
-            "L_post 22k",
-            "4.2k/t",
-            "Live context L(t): Compact vs No compact",
-            "Cumulative cost (k eq): Compact vs No compact",
+            "Compaction Forecast Preview",
+            "floor 22k",
+            "4.2k/turn",
+            "Context size: Compact vs No compact",
+            "Cum. est. cost (k wt): Compact vs No compact",
         ],
         |frame| {
             SettingsFrame {
@@ -722,11 +753,11 @@ fn autocompact_view_preview_modal_opens_switches_views_and_closes() {
         120,
         36,
         &[
-            "BRT Forecast Preview",
+            "Compaction Forecast Preview",
             "[1: Context & Cumulative]",
             "── no compact",
-            "Live context L(t): Compact vs No compact",
-            "Cumulative cost (k eq): Compact vs No compact",
+            "Context size: Compact vs No compact",
+            "Cum. est. cost (k wt): Compact vs No compact",
         ],
         |frame| {
             SettingsFrame {
@@ -742,8 +773,8 @@ fn autocompact_view_preview_modal_opens_switches_views_and_closes() {
         120,
         36,
         &[
-            "[3: Per-turn cost]",
-            "Per-turn cost (k eq/turn): Compact vs No compact",
+            "[3: Per-turn est. cost]",
+            "Per-turn est. cost (k wt): Compact vs No compact",
         ],
         |frame| {
             SettingsFrame {
@@ -756,4 +787,265 @@ fn autocompact_view_preview_modal_opens_switches_views_and_closes() {
 
     assert_eq!(press(&mut state, KeyCode::Esc), SettingsEffect::None);
     assert!(!state.preview_modal);
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn calibration_preview_modal_explains_consequences_and_preserves_manual_overrides() {
+    use toly_core::{
+        AutocompactMode, AutocompactPreset, CalibrationConfidence, CalibrationRecommendation,
+        CounterfactualReplayResult, EmpiricalModelMetrics, ModelCalibrationReport,
+        ModelProfileOverride, ProviderKind, default_model_profile,
+    };
+
+    let mut config = AppConfig::default();
+    config.autocompact.models.insert(
+        "codex/gpt-5.3-codex".to_owned(),
+        ModelProfileOverride {
+            mode: Some(AutocompactMode::Observe),
+            auto_calibrated: false,
+            ..ModelProfileOverride::default()
+        },
+    );
+    let make_report =
+        |key: &str, provider: ProviderKind, model: &str, conf: CalibrationConfidence| {
+            ModelCalibrationReport {
+                model_key: key.to_owned(),
+                provider,
+                model: model.to_owned(),
+                preset: AutocompactPreset::Balanced,
+                confidence: conf,
+                recommendation: CalibrationRecommendation::Adaptive {
+                    warm_trigger_tokens: 90_000,
+                    cold_trigger_tokens: 60_000,
+                },
+                metrics: EmpiricalModelMetrics {
+                    clean_sessions: 4,
+                    clean_turns: 80,
+                    observed_compactions: 2,
+                    quota_burn_samples: 3,
+                    observed_context_window: Some(200_000),
+                    l0_median_tokens: Some(15_000),
+                    l_post_median_tokens: Some(20_000),
+                    effective_floor_tokens: 20_000,
+                    static_overhead_tokens: Some(10_000),
+                    growth_per_turn_median: 3_500.0,
+                    avg_output_tokens: 700.0,
+                    cold_miss_rate: 0.1,
+                    empirical_ttl_secs: Some(300),
+                    rebuild_fraction: 0.25,
+                    reread_surge_tokens: 2_000.0,
+                    summary_output_tokens: 1_200.0,
+                    quota_pct_per_mtok_eq: Some(1.0),
+                    effective_read_weight: 0.1,
+                    effective_write_weight: 1.25,
+                    effective_output_weight: 5.0,
+                    weights_refined_from_quota: true,
+                },
+                replay: CounterfactualReplayResult {
+                    replayed_sessions: 4,
+                    replayed_turns: 80,
+                    baseline_eq_tokens: 500_000.0,
+                    calibrated_eq_tokens: 430_000.0,
+                    savings_pct: 14.0,
+                    estimated_quota_pct_saved: Some(0.1),
+                    simulated_compactions: 2,
+                    dead_compactions: 0,
+                    avg_turns_per_cycle: 20.0,
+                },
+                base_profile: default_model_profile(provider, Some(model)),
+                calibrated_override: Some(ModelProfileOverride {
+                    warm_trigger_tokens: Some(90_000),
+                    cold_trigger_tokens: Some(60_000),
+                    auto_calibrated: true,
+                    ..ModelProfileOverride::default()
+                }),
+            }
+        };
+    let reports = vec![
+        make_report(
+            "claude/claude-opus-5-5",
+            ProviderKind::Claude,
+            "claude-opus-5-5",
+            CalibrationConfidence::High,
+        ),
+        make_report(
+            "codex/gpt-5.3-codex",
+            ProviderKind::Codex,
+            "gpt-5.3-codex",
+            CalibrationConfidence::Medium,
+        ),
+    ];
+
+    let prefs = Preferences::of(&config).with_calibration_reports(reports);
+    let consequences = prefs.preview_calibration();
+    assert_eq!(consequences.outcome.adaptive_models_applied, 1);
+    assert_eq!(consequences.outcome.manual_overrides_preserved, 1);
+    assert!(consequences.rows[0].summary.contains("-> adaptive"));
+    assert!(consequences.rows[1].preserved_manual);
+
+    let mut state = SettingsState::default();
+    state.open();
+    state.show(prefs);
+    press(&mut state, KeyCode::Tab);
+    press(&mut state, KeyCode::Tab);
+    press(&mut state, KeyCode::Tab);
+    let cal_idx = state
+        .visible_settings()
+        .iter()
+        .position(|s| *s == Setting::AutocompactCalibrate)
+        .expect("AutocompactCalibrate");
+    for _ in 0..cal_idx {
+        press(&mut state, KeyCode::Down);
+    }
+    press(&mut state, KeyCode::Enter);
+    let theme = Theme::default();
+    crate::tui::testing::assert_frame_invariants(
+        110,
+        30,
+        &[
+            "Calibration Preview (unsaved)",
+            "1 calibrated, 0 native, 0 stale cleared, 1 manual kept",
+            "claude/claude-opus-5-5",
+            "inherit -> adaptive (warm 90k / cold 60k)",
+            "codex/gpt-5.3-codex",
+            "manual override preserved",
+        ],
+        |frame| {
+            SettingsFrame {
+                state: &state,
+                theme: &theme,
+            }
+            .render(frame, frame.area());
+        },
+    );
+}
+
+proptest::proptest! {
+    #[test]
+    fn settings_autocompact_and_calibration_preview_invariants_hold(
+        actions in proptest::collection::vec(0u8..12, 1..40),
+        model_count in 0usize..8,
+        manual_mask in 0u8..=255u8,
+        width in 80u16..140,
+        height in 24u16..42,
+    ) {
+        use toly_core::{
+            AutocompactMode, AutocompactPreset, CalibrationConfidence, CalibrationRecommendation,
+            CounterfactualReplayResult, EmpiricalModelMetrics, ModelCalibrationReport,
+            ModelProfileOverride, ProviderKind, default_model_profile,
+        };
+
+        let mut config = AppConfig::default();
+        let mut reports = Vec::new();
+        for idx in 0..model_count {
+            let key = format!("claude/model-{idx}");
+            if (manual_mask >> idx) & 1 == 1 {
+                config.autocompact.models.insert(
+                    key.clone(),
+                    ModelProfileOverride {
+                        mode: Some(AutocompactMode::Observe),
+                        auto_calibrated: false,
+                        ..ModelProfileOverride::default()
+                    },
+                );
+            }
+            let conf = match idx % 3 {
+                0 => CalibrationConfidence::High,
+                1 => CalibrationConfidence::Medium,
+                _ => CalibrationConfidence::Low,
+            };
+            reports.push(ModelCalibrationReport {
+                model_key: key,
+                provider: ProviderKind::Claude,
+                model: format!("model-{idx}"),
+                preset: AutocompactPreset::Balanced,
+                confidence: conf,
+                recommendation: CalibrationRecommendation::Adaptive {
+                    warm_trigger_tokens: 80_000,
+                    cold_trigger_tokens: 55_000,
+                },
+                metrics: EmpiricalModelMetrics {
+                    clean_sessions: 3,
+                    clean_turns: 40,
+                    observed_compactions: 1,
+                    quota_burn_samples: 2,
+                    observed_context_window: Some(200_000),
+                    l0_median_tokens: Some(12_000),
+                    l_post_median_tokens: Some(18_000),
+                    effective_floor_tokens: 18_000,
+                    static_overhead_tokens: Some(8_000),
+                    growth_per_turn_median: 3_000.0,
+                    avg_output_tokens: 600.0,
+                    cold_miss_rate: 0.1,
+                    empirical_ttl_secs: Some(300),
+                    rebuild_fraction: 0.2,
+                    reread_surge_tokens: 1_500.0,
+                    summary_output_tokens: 1_000.0,
+                    quota_pct_per_mtok_eq: Some(1.0),
+                    effective_read_weight: 0.1,
+                    effective_write_weight: 1.25,
+                    effective_output_weight: 5.0,
+                    weights_refined_from_quota: true,
+                },
+                replay: CounterfactualReplayResult {
+                    replayed_sessions: 3,
+                    replayed_turns: 40,
+                    baseline_eq_tokens: 300_000.0,
+                    calibrated_eq_tokens: 260_000.0,
+                    savings_pct: 13.0,
+                    estimated_quota_pct_saved: Some(0.08),
+                    simulated_compactions: 1,
+                    dead_compactions: 0,
+                    avg_turns_per_cycle: 18.0,
+                },
+                base_profile: default_model_profile(ProviderKind::Claude, None),
+                calibrated_override: Some(ModelProfileOverride {
+                    warm_trigger_tokens: Some(80_000),
+                    cold_trigger_tokens: Some(55_000),
+                    auto_calibrated: true,
+                    ..ModelProfileOverride::default()
+                }),
+            });
+        }
+
+        let prefs = Preferences::of(&config).with_calibration_reports(reports);
+        let expected_manual = (0..model_count)
+            .filter(|idx| (manual_mask >> idx) & 1 == 1)
+            .count();
+        let preview = prefs.preview_calibration();
+        assert_eq!(preview.outcome.manual_overrides_preserved, expected_manual);
+
+        let mut state = SettingsState::default();
+        state.open();
+        state.show(prefs);
+        // Jump to Autocompact tab.
+        state.tab = Tab::Autocompact;
+
+        let theme = Theme::default();
+        for op in actions {
+            let key = match op {
+                0 => KeyCode::Down,
+                1 => KeyCode::Up,
+                2 => KeyCode::Tab,
+                3 => KeyCode::BackTab,
+                4 => KeyCode::Enter,
+                5 => KeyCode::Esc,
+                6 => KeyCode::Left,
+                7 => KeyCode::Right,
+                8 => KeyCode::PageDown,
+                9 => KeyCode::PageUp,
+                10 => KeyCode::Char('?'),
+                _ => KeyCode::Char('3'),
+            };
+            let _ = press(&mut state, key);
+            let _ = crate::tui::testing::assert_frame_invariants(width, height, &["Settings"], |frame| {
+                SettingsFrame {
+                    state: &state,
+                    theme: &theme,
+                }
+                .render(frame, frame.area());
+            });
+        }
+    }
 }

@@ -66,6 +66,11 @@ fn main() -> Result<()> {
     // Before anything is loaded or written, so that no empty setup is created next to the
     // old one.
     require_migrated_data(cli.command.as_ref())?;
+    // Run `doctor` without failing on corrupted `state.json` or `config.toml` so it can diagnose them.
+    if let Some(Command::Doctor(doctor)) = cli.command {
+        let paths = XdgPaths::from_env().context("failed to resolve XDG directories")?;
+        return doctor.run_standalone(&paths, &mut io::stdout());
+    }
     let mut app = App::load()?;
     let mut stdout = io::stdout();
 

@@ -92,14 +92,21 @@ impl AccountsFrame<'_> {
         ])
         .areas(area);
         frame.render_widget(Paragraph::new(self.counts()), counts);
-        let choices = format!(
-            " sort: {}   filter: {}   provider: {}",
+        let visible = self.state.visible(self.data);
+        let selected = self.state.selected_row(&visible);
+        let skipped = (selected + 1).saturating_sub(usize::from(VISIBLE_ROWS));
+        let mut choices = format!(
+            " sort: {}   filter: {}   provider: {}   (s/f/p · space on/off)",
             self.state.sort.label(),
             self.state.filter.label(),
             self.state
                 .provider_filter
                 .map_or("all", |kind| kind.as_str()),
         );
+        if visible.len() > usize::from(VISIBLE_ROWS) {
+            let end = (skipped + usize::from(VISIBLE_ROWS)).min(visible.len());
+            let _ = write!(choices, "  {}-{end}/{}", skipped + 1, visible.len());
+        }
         frame.render_widget(
             Paragraph::new(Line::styled(choices, self.theme.muted())),
             view,
@@ -124,9 +131,6 @@ impl AccountsFrame<'_> {
             heading,
         );
 
-        let visible = self.state.visible(self.data);
-        let selected = self.state.selected_row(&visible);
-        let skipped = (selected + 1).saturating_sub(usize::from(VISIBLE_ROWS));
         let lines: Vec<_> = visible
             .iter()
             .enumerate()
@@ -139,9 +143,9 @@ impl AccountsFrame<'_> {
             self.render_strip(frame, strip, account);
         } else {
             let nothing = if self.data.accounts.is_empty() {
-                " No accounts. Run: toly import"
+                " No accounts yet. Press i to import installed CLIs or a to add one."
             } else {
-                " No account matches. f and p change the filters."
+                " No account matches. Press f or p to change filters, or a/i to add."
             };
             frame.render_widget(Paragraph::new(nothing), strip);
         }
@@ -236,7 +240,7 @@ impl AccountsFrame<'_> {
         )];
         match self.data.state_of(account) {
             AccountState::AuthRequired => lines.push(Line::styled(
-                " Sign-in needed. Press l to log in.",
+                " Sign-in needed. Press l to run provider login (leaves toly).",
                 self.theme.warn(),
             )),
             AccountState::ProbeError => {

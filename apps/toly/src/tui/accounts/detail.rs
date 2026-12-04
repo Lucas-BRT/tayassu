@@ -46,16 +46,16 @@ fn size_text(size: FolderSize) -> String {
 /// What the profile of `account` takes from the real home, in words.
 pub(super) fn sharing_lines(account: &AccountConfig) -> Vec<String> {
     let mode = if account.sharing.is_legacy() {
-        "older account: shares as when it was added (see toly doctor)"
+        "legacy profile: keeps original home sharing (see /doctor)"
     } else if account.isolates_tools() {
         match account.provider {
             ProviderKind::Claude | ProviderKind::Codex | ProviderKind::Copilot => {
-                "isolated: only gh is separated, besides the provider login"
+                "isolated tools: provider login and gh are separate; rest shared"
             }
-            _ => "isolated: only skills and settings are shared",
+            _ => "isolated tools: separate profile; only skills and settings shared",
         }
     } else {
-        "default: everything is shared but the provider login"
+        "isolated login: provider login is separate; other tools shared"
     };
     let mut lines = vec![format!("sharing  {mode}")];
     lines.extend(provider_limit(account.provider).map(|limit| format!("limit    {limit}")));
@@ -66,11 +66,9 @@ pub(super) fn sharing_lines(account: &AccountConfig) -> Vec<String> {
 /// See "What is not separated" in docs/safety.md.
 pub(super) const fn provider_limit(provider: ProviderKind) -> Option<&'static str> {
     match provider {
-        ProviderKind::Copilot => Some("may start signed in through the shared gh login or keyring"),
-        ProviderKind::Agy => Some("uses the keyring unless it honours the file store setting"),
-        ProviderKind::Opencode => {
-            Some("its keyring use and some API key variables are not blocked")
-        }
+        ProviderKind::Copilot => Some("may inherit host gh login or system keyring"),
+        ProviderKind::Agy => Some("uses system keyring unless file-store setting is honoured"),
+        ProviderKind::Opencode => Some("system keyring and some API key env vars are not isolated"),
         ProviderKind::Claude | ProviderKind::Codex => None,
     }
 }
@@ -194,13 +192,20 @@ impl AccountsFrame<'_> {
     }
 
     fn menu_lines(&self, account: &AccountConfig) -> Vec<Line<'static>> {
+        let needs_login = matches!(
+            self.data.state_of(account),
+            super::AccountState::AuthRequired | super::AccountState::Unknown
+        );
         DetailAction::ALL
             .iter()
             .enumerate()
             .map(|(index, action)| {
                 let selected = index == self.state.action;
                 let marker = if selected { "> " } else { "  " };
-                let line = Line::raw(format!("{marker}{}", action.label(account.enabled)));
+                let line = Line::raw(format!(
+                    "{marker}{}",
+                    action.label(account.enabled, needs_login)
+                ));
                 if selected {
                     line.style(self.theme.selected())
                 } else {
@@ -383,14 +388,27 @@ impl DetailAction {
         Self::Remove,
     ];
 
-    const fn label(self, enabled: bool) -> &'static str {
+    const fn label(self, enabled: bool, needs_login: bool) -> &'static str {
         match self {
-            Self::Run => "Run on this account",
-            Self::Login => "Log in again",
-            Self::Toggle if enabled => "Disable",
-            Self::Toggle => "Enable",
+            Self::Run => "Run on this account (no failover)",
+            Self::Login if needs_login => "Log in (leaves toly to authenticate)",
+            Self::Login => "Re-authenticate (leaves toly)",
+            Self::Toggle if enabled => "Disable (skip in routing)",
+            Self::Toggle => "Enable (include in routing)",
             Self::Edit => "Edit label and priority",
-            Self::Remove => "Remove...",
+            Self::Remove => "Remove account...",
+        }
+    }
+
+    pub(super) const fn enter_label(self, enabled: bool, needs_login: bool) -> &'static str {
+        match self {
+            Self::Run => "run",
+            Self::Login if needs_login => "log in",
+            Self::Login => "re-auth",
+            Self::Toggle if enabled => "disable",
+            Self::Toggle => "enable",
+            Self::Edit => "edit",
+            Self::Remove => "remove",
         }
     }
 }

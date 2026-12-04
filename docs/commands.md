@@ -206,15 +206,31 @@ Prints wrapper functions and completion code to standard output.
 Keys: `default-policy` (`priority`, `most-quota`, `soonest-reset`),
 `autocompact` (`native`, `observe`, `adaptive`), and
 `update-check` (`on`/`off`; also `true`/`false`, `yes`/`no`, `1`/`0`).
-`statusline-enabled` (`on`/`off`), see
+`statusline-enabled` (`on`/`off`), `statusline-direction` (`remaining`/`used`),
+`statusline-style` (`percent`/`ascii`/`blocks`/`compact`),
+`statusline-color` (`mascot`/`theme`/`fixed`/`none`),
+`statusline-reset` (`on`/`off`), and per-provider switches
+`statusline-agy`, `statusline-claude`, `statusline-codex`, `statusline-opencode`
+control the unified status bar; see
 [quota from Claude Code sessions](everyday-use.md#quota-from-claude-code-sessions)
 and [from agy sessions](everyday-use.md#quota-from-agy-sessions).
-`statusline-telemetry` (`on`/`off`) appends the newest session's cache hit
-ratio and context occupancy to the status line, tuned by
-`statusline-telemetry-detail` (`compact`, `standard`, `full`) and
-`statusline-telemetry-style` (`inherit`, `percent`, `ascii`, `blocks`, `compact`).
-`statusline-metric-compact-warning` (`inherit`/`on`/`off`) toggles the manual-compaction warning
-when the analytical BRT criterion recommends compacting.
+`statusline-telemetry` (`on`/`off`) appends readable live `cache` and `context`
+telemetry from the active session, tuned by
+`statusline-telemetry-detail` (`compact`, `standard`, `full` for `+ turns` and `cost`)
+and `statusline-telemetry-style` (`inherit`, `percent`, `ascii`, `blocks`, `compact`).
+Advanced explicit opt-ins stay off by default:
+`statusline-compact-diagnostics` (`on`/`off`, cache state and suppression reasons),
+`statusline-compact-savings` (`on`/`off`, qualified `est. ~...` savings),
+`statusline-compact-break-even` (`on`/`off`, `break-even ~... turns`),
+`statusline-metric-tokens` (`inherit`/`on`/`off`, token breakdown), and
+`statusline-metric-ttft` (`inherit`/`on`/`off`, TTFT latency diagnostic).
+Per-metric overrides (`inherit`/`on`/`off` plus `*-style`) also cover
+`statusline-metric-hit` (alias `statusline-metric-cache`),
+`statusline-metric-ctx` (alias `statusline-metric-context`),
+`statusline-metric-cost`, `statusline-metric-turns`, and
+`statusline-metric-compact-warning` (alias `statusline-metric-compact-advice`),
+which defaults to plain actionable advice backed by conservative evidence when
+`autocompact` is `observe` or `adaptive`.
 
 `adaptive` lets Codex and Claude Code compact natively. Toly can pass a
 calibrated threshold when a launch has enough confirmed post-compaction

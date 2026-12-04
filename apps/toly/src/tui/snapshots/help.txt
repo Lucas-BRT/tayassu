@@ -1,6 +1,6 @@
 ╭ Accounts ──────────────────────────────────────────────────────── 2 accounts ╮
 │ 1 ready | 0 partial | 0 unknown | 1 unavailable | 0 failed                   │
-│ sort: state   filter: all   provider: all                                    │
+│ sort: state   filter: all   provider: all   (s/f/p · space on/off)           │
 │                               5H                WEEK                         │
 │   ACCOU╭ Keys ──────────────────────────────────────────────────────╮CKED    │
 │ > codex│ j k, arrows      select an account                         │        │
@@ -20,5 +20,5 @@
 │        ╰────────────────────────────────────────────────────────────╯        │
 │                                                                              │
 │──────────────────────────────────────────────────────────────────────────────│
-│ enter details  l login  r probe  space on/off  s/f/p view  ? help  esc home  │
+│ enter details  a add  i import  l login  r probe  ? help  esc home           │
 ╰──────────────────────────────────────────────────────────────────────────────╯

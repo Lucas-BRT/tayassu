@@ -240,18 +240,114 @@ fn changing_the_agent_forgets_the_target_and_model_of_the_other() {
 fn letters_are_typed_into_the_arguments_and_move_elsewhere() {
     let fixture = Fixture::new();
     let mut state = fixture.open();
-    fixture.type_arguments(&mut state, "qjkhl ");
-    assert_eq!(state.arguments, "qjkhl ");
+    fixture.type_arguments(&mut state, "qjkhl? ");
+    assert_eq!(state.arguments(), "qjkhl? ");
     fixture.press(&mut state, KeyCode::Backspace);
-    assert_eq!(state.arguments, "qjkhl");
+    assert_eq!(state.arguments(), "qjkhl?");
+    fixture.press(&mut state, KeyCode::Left);
+    fixture.press(&mut state, KeyCode::Left);
+    fixture.press(&mut state, KeyCode::Char('X'));
+    assert_eq!(state.arguments(), "qjkhXl?");
+    fixture.press(&mut state, KeyCode::Delete);
+    assert_eq!(state.arguments(), "qjkhX?");
+    fixture.press(&mut state, KeyCode::Home);
+    fixture.press(&mut state, KeyCode::Char('!'));
+    assert_eq!(state.arguments(), "!qjkhX?");
+    fixture.press(&mut state, KeyCode::End);
+    fixture.press(&mut state, KeyCode::Char(' '));
+    fixture.press(&mut state, KeyCode::Char('z'));
+    state.handle_key(KeyCode::Char('w'), KeyModifiers::CONTROL, fixture.data());
+    assert_eq!(state.arguments(), "!qjkhX? ");
     state.handle_key(KeyCode::Char('u'), KeyModifiers::CONTROL, fixture.data());
-    assert_eq!(state.arguments, "");
+    assert_eq!(state.arguments(), "");
 
     fixture.press(&mut state, KeyCode::Down);
     assert_eq!(
         fixture.press(&mut state, KeyCode::Char('q')),
         OptionsEffect::Back
     );
+}
+
+#[test]
+fn help_overlay_blocks_field_edits_and_ctrl_c_still_quits() {
+    let fixture = Fixture::new();
+    let mut state = fixture.open();
+    assert_eq!(
+        fixture.press(&mut state, KeyCode::Char('?')),
+        OptionsEffect::None
+    );
+    assert!(state.help);
+    let before = state.focus;
+    assert_eq!(
+        fixture.press(&mut state, KeyCode::Down),
+        OptionsEffect::None
+    );
+    assert_eq!(
+        fixture.press(&mut state, KeyCode::Right),
+        OptionsEffect::None
+    );
+    assert_eq!(state.focus, before);
+    assert_eq!(
+        state.handle_key(KeyCode::Char('c'), KeyModifiers::CONTROL, fixture.data()),
+        OptionsEffect::Quit
+    );
+    assert_eq!(fixture.press(&mut state, KeyCode::Esc), OptionsEffect::None);
+    assert!(!state.help);
+}
+
+#[test]
+fn footer_enter_hints_match_each_focused_field() {
+    let fixture = Fixture::new();
+    let mut state = fixture.open();
+    let enter_hint = |state: &OptionsState| {
+        state
+            .footer_keys()
+            .into_iter()
+            .find_map(|(k, action)| (k == "enter").then_some(action))
+            .expect("enter hint")
+    };
+    let expected = [
+        (Field::Agent, "next"),
+        (Field::Target, "next"),
+        (Field::Model, "next"),
+        (Field::Policy, "next"),
+        (Field::Arguments, "next"),
+        (Field::Failover, "toggle"),
+        (Field::RequireQuota, "toggle"),
+        (Field::Launch, "launch"),
+        (Field::DryRun, "dry run"),
+        (Field::Cancel, "cancel"),
+    ];
+    for (field, want) in expected {
+        state.focus = field;
+        assert_eq!(enter_hint(&state), want, "{field:?}");
+    }
+    // Disabled toggles on a named account move on with Enter instead of toggling.
+    state.choose_account(id("claude-work"));
+    state.focus = Field::Failover;
+    assert_eq!(enter_hint(&state), "next");
+    fixture.press(&mut state, KeyCode::Enter);
+    assert_eq!(state.focus, Field::RequireQuota);
+}
+
+#[test]
+fn presentation_clarifies_failover_quota_group_cached_choice_and_policy() {
+    let fixture = Fixture::new();
+    let mut state = fixture.open();
+    fixture.choose(&mut state, Field::Policy, 1);
+    let drawn = draw_options(&state, &Ok(plan()));
+    for expected in [
+        "Quota group",
+        "model quota group",
+        "highest remaining quota first",
+        "start new run on next account if rate-limited",
+        "CACHED CHOICE",
+    ] {
+        assert!(
+            drawn.contains(expected),
+            "missing `{expected}` in:\n{drawn}"
+        );
+    }
 }
 
 #[test]
@@ -370,32 +466,70 @@ fn draw_options(state: &OptionsState, plan: &Result<RunPlan, String>) -> String 
 }
 
 proptest::proptest! {
-    #![proptest_config(proptest::test_runner::Config::with_cases(24))]
+    #![proptest_config(proptest::test_runner::Config::with_cases(48))]
 
     #[test]
-    fn options_screen_invariants_hold_for_arbitrary_keys(
-        keys in proptest::collection::vec(0usize..7, 0..24),
+    fn options_navigation_editing_focus_and_frame_invariants_hold(
+        keys in proptest::collection::vec(0usize..19, 0..48),
+        viewport_idx in 0usize..2,
     ) {
-        use crate::tui::testing::assert_frame_invariants;
+        use crate::tui::testing::{VIEWPORTS, assert_frame_invariants};
 
         let fixture = Fixture::new();
         let mut state = fixture.open();
         let palette = [
-            KeyCode::Down,
-            KeyCode::Up,
-            KeyCode::Left,
-            KeyCode::Right,
-            KeyCode::Enter,
-            KeyCode::Char('?'),
-            KeyCode::Esc,
+            (KeyCode::Down, KeyModifiers::NONE),
+            (KeyCode::Up, KeyModifiers::NONE),
+            (KeyCode::Tab, KeyModifiers::NONE),
+            (KeyCode::BackTab, KeyModifiers::NONE),
+            (KeyCode::Left, KeyModifiers::NONE),
+            (KeyCode::Right, KeyModifiers::NONE),
+            (KeyCode::Char(' '), KeyModifiers::NONE),
+            (KeyCode::Enter, KeyModifiers::NONE),
+            (KeyCode::Char('?'), KeyModifiers::NONE),
+            (KeyCode::Char('q'), KeyModifiers::NONE),
+            (KeyCode::Esc, KeyModifiers::NONE),
+            (KeyCode::Char('a'), KeyModifiers::NONE),
+            (KeyCode::Char('-'), KeyModifiers::NONE),
+            (KeyCode::Backspace, KeyModifiers::NONE),
+            (KeyCode::Delete, KeyModifiers::NONE),
+            (KeyCode::Home, KeyModifiers::NONE),
+            (KeyCode::End, KeyModifiers::NONE),
+            (KeyCode::Char('u'), KeyModifiers::CONTROL),
+            (KeyCode::Char('w'), KeyModifiers::CONTROL),
         ];
         for idx in keys {
-            let _ = fixture.press(&mut state, palette[idx]);
+            let (code, mods) = palette[idx];
+            let was_button = state.focus.is_button();
+            let was_help = state.help;
+            let before_args = state.arguments().to_owned();
+            let effect = state.handle_key(code, mods, fixture.data());
+            if was_help {
+                // Help overlay blocks edits and never launches.
+                proptest::prop_assert_eq!(effect, OptionsEffect::None);
+                proptest::prop_assert_eq!(state.arguments(), before_args.as_str());
+            } else if was_button && matches!(code, KeyCode::Left | KeyCode::Right) {
+                // Left/Right on buttons stays inside the button bar.
+                proptest::prop_assert!(state.focus.is_button());
+            }
+            proptest::prop_assert!(state.arguments.cursor() <= state.arguments.len_chars());
+            let enter_hint = state
+                .footer_keys()
+                .into_iter()
+                .find_map(|(k, action)| (k == "enter").then_some(action));
+            proptest::prop_assert!(enter_hint.is_some());
         }
+
+        // Ctrl+C always quits regardless of focus, typing, or help overlay.
+        proptest::prop_assert_eq!(
+            state.handle_key(KeyCode::Char('c'), KeyModifiers::CONTROL, fixture.data()),
+            OptionsEffect::Quit
+        );
 
         let theme = Theme::default();
         let plan = Ok(plan());
-        assert_frame_invariants(80, 24, &["toly > Run"], |frame| {
+        let (w, h) = VIEWPORTS[viewport_idx];
+        assert_frame_invariants(w, h, &["toly > Run"], |frame| {
             OptionsFrame {
                 state: &state,
                 data: fixture.data(),

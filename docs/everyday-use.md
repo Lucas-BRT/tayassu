@@ -146,6 +146,7 @@ it is reached from there.
 
 ### Home
 
+With full motion, ready armadillos take a few steps on arrival and then settle.
 Each enabled account is one armadillo. The first account you connected is the main
 one and always stays; the others show five at a time. Its posture gives the
 state: open is ready, a ball is cooling down or out of quota, peeking needs a
@@ -369,6 +370,27 @@ plain JSON is left alone.
 - The documentation shows only one of the limit names toly reads, and this
   bridge has not been tried with a signed-in account yet. Unknown names are
   ignored, and probes keep working.
+
+### Status bar across providers
+
+With `statusline-enabled` on, toly renders the same unified status bar in
+Claude Code, `agy`, Codex (MCP footer), and `OpenCode` (TUI plugin); GitHub
+Copilot CLI has no status bar hook.
+
+- Every quota style (`percent`, `ascii`, `blocks`, `compact`) labels whether the
+  percentage is `left` or `used` and, with `statusline-reset on`, shows
+  `(resets in ...)`.
+- Optional session telemetry (`statusline-telemetry on`) uses plain labels:
+  `cache`, `context`, `turns`, and `cost`.
+- When `autocompact` is `observe` or `adaptive`, all status bar providers show
+  only plain actionable compaction advice (`consider compacting` / `compact advised`)
+  backed by conservative evidence; marginal, insufficient-history, and
+  speculative-payback cases are suppressed by default.
+- Diagnostics (`statusline-compact-diagnostics`), qualified estimated savings
+  (`statusline-compact-savings`), break-even estimates
+  (`statusline-compact-break-even`), token breakdown (`statusline-metric-tokens`),
+  and TTFT latency (`statusline-metric-ttft`) are explicit opt-ins. See
+  [`[statusline]`](configuration.md#statusline).
 
 ## Run an agent
 

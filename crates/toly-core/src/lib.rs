@@ -44,11 +44,15 @@ pub use task::{
     TaskId, TaskRecord, TaskState, TaskTransitionError, VerifiedFact, WorktreeSnapshot,
 };
 pub use telemetry::{
-    AccountTelemetrySummary, AutocompactMode, BrtConfig, BrtCurvePoint, BrtInput,
-    BrtPreviewSummary, BrtSimulation, BrtSimulationTurn, CompactionDecision, ContextOccupancy,
-    CostBasis, DEFAULT_BRT_PAYBACK_TURNS, DeferReason, ModelProfileOverride, ModelTelemetryProfile,
-    SessionTelemetrySummary, SessionTurnPoint, TokenUsage, TurnRecord, TurnTiming,
-    default_model_profile, evaluate_compaction, model_profile_key,
+    ADVICE_COLD_MIN_SAVINGS_EQ, ADVICE_MARGIN_MULTIPLIER, ADVICE_MAX_BREAK_EVEN_HORIZON_RATIO,
+    ADVICE_MAX_BREAK_EVEN_TURNS, ADVICE_MIN_PAYBACK_HORIZON_TURNS, ADVICE_MIN_REMOVABLE_PCT,
+    ADVICE_MIN_REMOVABLE_TOKENS, ADVICE_MIN_SAVINGS_RATIO, ADVICE_MIN_TURNS,
+    ADVICE_MIN_WARM_CACHE_HIT_PCT, ADVICE_WARM_MIN_SAVINGS_EQ, AccountTelemetrySummary,
+    AutocompactMode, BrtConfig, BrtCurvePoint, BrtInput, BrtPreviewSummary, BrtSimulation,
+    BrtSimulationTurn, CompactionAdvice, CompactionAdviceSuppression, CompactionDecision,
+    ContextOccupancy, CostBasis, DEFAULT_BRT_PAYBACK_TURNS, DeferReason, ModelProfileOverride,
+    ModelTelemetryProfile, SessionTelemetrySummary, SessionTurnPoint, TokenUsage, TurnRecord,
+    TurnTiming, default_model_profile, evaluate_compaction, model_profile_key,
 };
 pub use telemetry_calibration::{
     AutocompactPreset, CalibrationConfidence, CalibrationRecommendation,

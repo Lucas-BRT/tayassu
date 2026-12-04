@@ -17,6 +17,8 @@ impl Interface {
         match change {
             Manage::Welcome(effect) => self.set_up(host, effect),
             Manage::Check => self.check(host),
+            Manage::LoadMaintenance(start) => self.load_maintenance(host, start),
+            Manage::ApplySetup(operation) => self.apply_setup(host, operation),
             Manage::SearchRelease => self.search_release(host),
             Manage::ReadUninstallPlan => match host.uninstall_plan() {
                 Ok(plan) => self.maintenance.show_plan(plan),
@@ -70,7 +72,7 @@ impl Interface {
     fn remove(&mut self, host: &mut impl Host, removal: &Removal) {
         let account = &removal.account;
         let result = host.remove_account(account, removal.purge);
-        // A failed deletion of the folder comes after the account is already gone.
+        // Keep the selection when removal failed before unregistering the account.
         if !host.accounts().iter().any(|known| &known.id == account) {
             self.accounts.removed();
         }

@@ -1,7 +1,9 @@
 //! The first run, updates and the check of the installation.
 
 use crate::doctor::{CheckItem, CheckLevel};
+use crate::ops::setup::SetupOperation;
 use crate::tui::launch::flow::take_back;
+use crate::tui::maintenance::MaintenanceStart;
 use crate::tui::run::Interface;
 use crate::tui::run::host::Host;
 use crate::tui::run::screen::Screen;
@@ -10,6 +12,7 @@ use crate::tui::terminal::TerminalGuard;
 use crate::tui::welcome::WelcomeEffect;
 use anyhow::Result;
 use std::sync::mpsc::{TryRecvError, channel};
+use toly_core::ProviderKind;
 use toly_store::MascotSetting;
 
 impl Interface {
@@ -103,6 +106,64 @@ impl Interface {
             Err(error) => format!("Could not update: {error:#}"),
         });
         Ok(false)
+    }
+
+    pub(in crate::tui::run) fn load_maintenance(
+        &mut self,
+        host: &impl Host,
+        start: MaintenanceStart,
+    ) {
+        self.maintenance
+            .set_provider_targets(host.provider_update_targets());
+        match host.setup_status() {
+            Ok(status) => self.maintenance.set_setup_status(status),
+            Err(error) => self
+                .maintenance
+                .set_notice(format!("Could not inspect setup status: {error:#}")),
+        }
+        if start == MaintenanceStart::UninstallPreview {
+            match host.uninstall_plan() {
+                Ok(plan) => self.maintenance.show_plan(plan),
+                Err(error) => self
+                    .maintenance
+                    .set_notice(format!("Could not look: {error:#}")),
+            }
+        }
+    }
+
+    pub(in crate::tui::run) fn apply_setup(
+        &mut self,
+        host: &mut impl Host,
+        operation: SetupOperation,
+    ) {
+        match host.apply_setup(operation) {
+            Ok(outcome) => self.maintenance.set_notice(outcome.summary),
+            Err(error) => self
+                .maintenance
+                .set_notice(format!("Setup failed: {error:#}")),
+        }
+        if let Ok(status) = host.setup_status() {
+            self.maintenance.set_setup_status(status);
+        }
+    }
+
+    /// Runs native self-updaters for provider CLIs on the shell screen.
+    pub(in crate::tui::run) fn update_providers(
+        &mut self,
+        guard: &mut TerminalGuard,
+        host: &mut impl Host,
+        provider: Option<ProviderKind>,
+    ) -> Result<()> {
+        guard.release();
+        let result = host.update_providers(provider);
+        take_back(guard)?;
+        self.maintenance
+            .set_provider_targets(host.provider_update_targets());
+        self.maintenance.set_notice(match result {
+            Ok(summary) => summary.notice(),
+            Err(error) => format!("Could not update provider CLIs: {error:#}"),
+        });
+        Ok(())
     }
 
     pub(in crate::tui::run) fn check(&mut self, host: &mut impl Host) {

@@ -51,41 +51,77 @@ impl Palette {
     };
 }
 
+/// Whether the theme leaves the terminal's own background and text alone or paints a full
+/// Mata surface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Surface {
+    /// Keep the terminal's native background and foreground; only semantic accents are coloured.
+    Native,
+    /// Paint an explicit opaque Mata dark or light palette.
+    Filled,
+}
+
 /// A palette painted for one terminal's colour support.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Theme {
     palette: Palette,
     mode: ColorMode,
+    surface: Surface,
 }
 
 impl Default for Theme {
     fn default() -> Self {
-        Self::new(Palette::DARK, ColorMode::TrueColor)
+        Self::native(Palette::DARK, ColorMode::TrueColor)
     }
 }
 
 impl Theme {
     pub(super) const fn new(palette: Palette, mode: ColorMode) -> Self {
-        Self { palette, mode }
+        Self {
+            palette,
+            mode,
+            surface: Surface::Filled,
+        }
     }
 
-    /// Picks the palette from `setting` and the colour support from the environment.
+    const fn native(palette: Palette, mode: ColorMode) -> Self {
+        Self {
+            palette,
+            mode,
+            surface: Surface::Native,
+        }
+    }
+
+    /// Picks the palette and surface from `setting` and the colour support from the environment.
+    ///
+    /// `ThemeSetting::Auto` leaves the terminal's native background and foreground untouched
+    /// while adapting semantic accents to `COLORFGBG`. Explicit `Dark` and `Light` paint the
+    /// full Mata palettes.
     pub(super) fn resolve(setting: ThemeSetting, env: impl Fn(&str) -> Option<OsString>) -> Self {
-        let light = match setting {
-            ThemeSetting::Light => true,
-            ThemeSetting::Dark => false,
-            ThemeSetting::Auto => env(COLORFGBG_VAR)
-                .and_then(|value| value.into_string().ok())
-                .and_then(|value| value.rsplit(';').next().map(str::to_owned))
-                .is_some_and(|background| LIGHT_BACKGROUNDS.contains(&background.as_str())),
-        };
-        let palette = if light { Palette::LIGHT } else { Palette::DARK };
-        Self::new(palette, ColorMode::detect(env))
+        let mode = ColorMode::detect(&env);
+        match setting {
+            ThemeSetting::Light => Self::new(Palette::LIGHT, mode),
+            ThemeSetting::Dark => Self::new(Palette::DARK, mode),
+            ThemeSetting::Auto => {
+                let light = env(COLORFGBG_VAR)
+                    .and_then(|value| value.into_string().ok())
+                    .and_then(|value| value.rsplit(';').next().map(str::to_owned))
+                    .is_some_and(|background| LIGHT_BACKGROUNDS.contains(&background.as_str()));
+                let palette = if light { Palette::LIGHT } else { Palette::DARK };
+                Self::native(palette, mode)
+            }
+        }
     }
 
     /// How much colour the terminal gets.
     pub(super) const fn color_mode(&self) -> ColorMode {
         self.mode
+    }
+
+    /// Whether the theme keeps the terminal's own surface instead of filling a background.
+    #[cfg(test)]
+    pub(super) const fn is_native(&self) -> bool {
+        matches!(self.surface, Surface::Native)
     }
 
     /// A style with `color` as foreground, or a plain one without colour.
@@ -97,6 +133,9 @@ impl Theme {
 
     /// The style of the whole screen.
     pub(super) fn base(&self) -> Style {
+        if matches!(self.surface, Surface::Native) {
+            return Style::default();
+        }
         self.mode
             .paint(self.palette.background)
             .map_or_else(Style::default, |color| {
@@ -105,14 +144,31 @@ impl Theme {
     }
 
     pub(super) fn ink(&self) -> Style {
+        if matches!(self.surface, Surface::Native) {
+            return Style::default();
+        }
         self.foreground(self.palette.ink)
     }
 
     pub(super) fn muted(&self) -> Style {
+        if matches!(self.surface, Surface::Native) {
+            return if self.mode == ColorMode::Monochrome {
+                Style::default()
+            } else {
+                Style::default().add_modifier(Modifier::DIM)
+            };
+        }
         self.foreground(self.palette.muted)
     }
 
     pub(super) fn line(&self) -> Style {
+        if matches!(self.surface, Surface::Native) {
+            return if self.mode == ColorMode::Monochrome {
+                Style::default()
+            } else {
+                Style::default().add_modifier(Modifier::DIM)
+            };
+        }
         self.foreground(self.palette.line)
     }
 
@@ -137,8 +193,11 @@ impl Theme {
         self.accent().add_modifier(Modifier::BOLD)
     }
 
-    /// The selected row. Without colour it is shown in reverse video.
+    /// The selected row. Native and monochrome modes use reverse video for guaranteed contrast.
     pub(super) fn selected(&self) -> Style {
+        if matches!(self.surface, Surface::Native) {
+            return Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD);
+        }
         self.mode
             .paint(self.palette.selection)
             .map_or_else(
@@ -209,25 +268,96 @@ mod tests {
                     .map(|(_, value)| OsString::from(value))
             }
         };
-        let background = |setting, pairs| Theme::resolve(setting, env(pairs)).palette.background;
+        let resolve = |setting, pairs| Theme::resolve(setting, env(pairs));
         let (dark, light) = (Palette::DARK.background, Palette::LIGHT.background);
-        assert_eq!(background(ThemeSetting::Auto, &[]), dark);
-        assert_eq!(
-            background(ThemeSetting::Auto, &[("COLORFGBG", "0;15")]),
-            light
-        );
-        assert_eq!(
-            background(ThemeSetting::Dark, &[("COLORFGBG", "0;15")]),
-            dark
-        );
-        assert_eq!(background(ThemeSetting::Light, &[]), light);
 
-        let plain = Theme::resolve(ThemeSetting::Auto, env(&[("NO_COLOR", "1")]));
+        // Auto keeps the terminal's native surface while adapting accent palette to COLORFGBG.
+        let auto_dark = resolve(ThemeSetting::Auto, &[("COLORTERM", "truecolor")]);
+        assert!(auto_dark.is_native());
+        assert_eq!(auto_dark.base(), Style::default());
+        assert_eq!(auto_dark.ink(), Style::default());
+        assert_eq!(auto_dark.palette.background, dark);
+        assert!(
+            auto_dark
+                .selected()
+                .add_modifier
+                .contains(Modifier::REVERSED)
+        );
+
+        let auto_light = resolve(
+            ThemeSetting::Auto,
+            &[("COLORTERM", "truecolor"), ("COLORFGBG", "0;15")],
+        );
+        assert!(auto_light.is_native());
+        assert_eq!(auto_light.base(), Style::default());
+        assert_eq!(auto_light.palette.background, light);
+        assert_eq!(
+            auto_light.accent().fg,
+            ColorMode::TrueColor.paint(Palette::LIGHT.accent)
+        );
+
+        // Explicit dark and light paint their full Mata surfaces.
+        let explicit_dark = resolve(
+            ThemeSetting::Dark,
+            &[("COLORTERM", "truecolor"), ("COLORFGBG", "0;15")],
+        );
+        assert!(!explicit_dark.is_native());
+        assert_eq!(explicit_dark.base().bg, ColorMode::TrueColor.paint(dark));
+        assert_eq!(
+            explicit_dark.selected().bg,
+            ColorMode::TrueColor.paint(Palette::DARK.selection)
+        );
+
+        let explicit_light = resolve(ThemeSetting::Light, &[("COLORTERM", "truecolor")]);
+        assert!(!explicit_light.is_native());
+        assert_eq!(explicit_light.base().bg, ColorMode::TrueColor.paint(light));
+        assert_eq!(
+            explicit_light.selected().bg,
+            ColorMode::TrueColor.paint(Palette::LIGHT.selection)
+        );
+
+        let plain = resolve(ThemeSetting::Auto, &[("NO_COLOR", "1")]);
         assert_eq!(plain.color_mode(), ColorMode::Monochrome);
         assert_eq!(plain.base(), Style::default());
+        assert_eq!(plain.muted(), Style::default());
         assert_eq!(plain.danger(), Style::default());
         assert!(plain.selected().add_modifier.contains(Modifier::REVERSED));
-        let indexed = Theme::resolve(ThemeSetting::Dark, env(&[("TERM", "xterm-256color")]));
+        let indexed = resolve(ThemeSetting::Dark, &[("TERM", "xterm-256color")]);
         assert!(matches!(indexed.accent().fg, Some(Color::Indexed(_))));
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::test_runner::Config::with_cases(32))]
+
+        #[test]
+        fn native_default_never_paints_background_and_explicit_palettes_do(
+            setting_idx in 0usize..3,
+            light_fgbg in proptest::bool::ANY,
+            no_color in proptest::bool::ANY,
+            truecolor in proptest::bool::ANY,
+        ) {
+            let setting = [ThemeSetting::Auto, ThemeSetting::Dark, ThemeSetting::Light][setting_idx];
+            let theme = Theme::resolve(setting, |name| match name {
+                "NO_COLOR" if no_color => Some(OsString::from("1")),
+                "COLORTERM" if truecolor => Some(OsString::from("truecolor")),
+                "COLORFGBG" if light_fgbg => Some(OsString::from("0;15")),
+                "COLORFGBG" => Some(OsString::from("15;0")),
+                _ => None,
+            });
+            if no_color {
+                proptest::prop_assert_eq!(theme.color_mode(), ColorMode::Monochrome);
+                proptest::prop_assert_eq!(theme.base(), Style::default());
+                proptest::prop_assert!(theme.selected().add_modifier.contains(Modifier::REVERSED));
+            } else if setting == ThemeSetting::Auto {
+                proptest::prop_assert!(theme.is_native());
+                proptest::prop_assert_eq!(theme.base().bg, None);
+                proptest::prop_assert_eq!(theme.ink().fg, None);
+                proptest::prop_assert!(theme.selected().add_modifier.contains(Modifier::REVERSED));
+            } else {
+                proptest::prop_assert!(!theme.is_native());
+                proptest::prop_assert!(theme.base().bg.is_some());
+                proptest::prop_assert!(theme.selected().bg.is_some());
+            }
+        }
     }
 }

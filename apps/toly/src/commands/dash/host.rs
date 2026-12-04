@@ -13,8 +13,10 @@ use crate::ops::autocompact::{
 };
 use crate::ops::import::{ImportCandidate, Imported};
 use crate::ops::login::sign_in;
+use crate::ops::providers::{ProviderUpdateSummary, ProviderUpdateTarget};
+use crate::ops::setup::{SetupOperation, SetupOutcome, SetupStatus};
 use crate::ops::uninstall::UninstallPlan;
-use crate::ops::{account, import, release, uninstall};
+use crate::ops::{account, import, providers, release, setup, uninstall};
 use crate::probing::probe_accounts;
 use crate::release::registry::GitHubReleases;
 use crate::run::agents::AgentRoute;
@@ -129,6 +131,33 @@ impl tui::Host for DashHost<'_> {
         }
     }
 
+    fn provider_update_targets(&self) -> Vec<ProviderUpdateTarget> {
+        providers::discover_update_targets(self.app, None)
+    }
+
+    fn update_providers(
+        &mut self,
+        provider: Option<ProviderKind>,
+    ) -> Result<ProviderUpdateSummary> {
+        providers::update_providers(self.app, provider, false, &mut io::stdout())
+    }
+
+    fn setup_status(&self) -> Result<SetupStatus> {
+        let mut status = SetupStatus::inspect(self.app)?;
+        for item in status
+            .shell_installed
+            .iter_mut()
+            .chain(&mut status.completion_installed)
+        {
+            *item = shorten_home(item, &self.app.paths.home_dir);
+        }
+        Ok(status)
+    }
+
+    fn apply_setup(&mut self, operation: SetupOperation) -> Result<SetupOutcome> {
+        setup::apply_setup(self.app, operation)
+    }
+
     fn uninstall_plan(&self) -> Result<UninstallPlan> {
         let mut plan = uninstall::plan(self.app)?;
         for item in plan.removes.iter_mut().chain(&mut plan.purge_also) {
@@ -138,10 +167,11 @@ impl tui::Host for DashHost<'_> {
     }
 
     fn doctor(&mut self) -> Result<Vec<CheckItem>> {
-        self.app.config =
-            AppConfig::load(&self.app.paths.config_file).context("failed to load config.toml")?;
-        let mut findings =
-            DoctorReport::run(&self.app.config.accounts, &self.app.paths).into_items();
+        let (config, report) = DoctorReport::run_diagnostic(&self.app.paths);
+        if let Some(config) = config {
+            self.app.config = config;
+        }
+        let mut findings = report.into_items();
         for finding in &mut findings {
             finding.message = shorten_home(&finding.message, &self.app.paths.home_dir);
         }

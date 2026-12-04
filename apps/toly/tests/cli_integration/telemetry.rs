@@ -196,13 +196,42 @@ fn cli_telemetry_group_by_auto_scans_missing_store_from_profile_logs() {
     assert!(telemetry_file.exists());
 }
 
+use std::fmt::Write as _;
+
+fn write_claude_transcript_turns(
+    env: &TestEnv,
+    account: &str,
+    session_name: &str,
+    model: &str,
+    turns: &[(u64, u64)],
+) {
+    let dir = env
+        .dir
+        .path()
+        .join("data/toly/profiles/claude")
+        .join(account)
+        .join("projects/work");
+    fs::create_dir_all(&dir).expect("projects dir");
+    let total = turns.len();
+    let mut body = String::new();
+    for (idx, &(cache_read, uncached_input)) in turns.iter().enumerate() {
+        let delta = i64::try_from(total - 1 - idx).unwrap_or(i64::MAX);
+        let ts = (Utc::now() - TimeDelta::seconds(30 + delta * 30)).to_rfc3339();
+        let _ = writeln!(
+            body,
+            r#"{{"timestamp":"{ts}","message":{{"model":"{model}","usage":{{"input_tokens":{uncached_input},"cache_creation_input_tokens":500,"cache_read_input_tokens":{cache_read},"output_tokens":300,"cache_creation":{{"ephemeral_1h_input_tokens":0,"ephemeral_5m_input_tokens":500}}}}}}}}"#
+        );
+    }
+    fs::write(dir.join(format!("{session_name}.jsonl")), body).expect("write jsonl");
+}
+
 #[test]
 fn cli_statusline_json_surfaces_compact_warning_and_metric_toggles() {
     let env = TestEnv::new();
     env.run_ok(&["add", "claude", "claude-sl", "--no-login"]);
     env.run_ok(&["config", "set", "statusline-enabled", "on"]);
     env.run_ok(&["config", "set", "statusline-telemetry", "on"]);
-    env.run_ok(&["config", "set", "statusline-metric-compact-warning", "on"]);
+    env.run_ok(&["config", "set", "statusline-metric-compact-advice", "on"]);
 
     let mut cfg = load_config(&env);
     cfg.autocompact.mode = AutocompactMode::Observe;
@@ -210,7 +239,19 @@ fn cli_statusline_json_surfaces_compact_warning_and_metric_toggles() {
     cfg.autocompact.payback_turns = 16;
     write_config(&env, &cfg);
 
-    // 1. Live context 250k on claude-sonnet-5-5 triggers warm BRT Compact warning.
+    let read_joined = |env: &TestEnv| -> String {
+        let raw = env.run_ok(&["__statusline-json", "claude-sl"]);
+        let val: serde_json::Value = serde_json::from_str(&raw).expect("statusline json");
+        val["segments"]
+            .as_array()
+            .expect("segments")
+            .iter()
+            .filter_map(|seg| seg["text"].as_str())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+
+    // 1. Single-turn session lacks conservative history -> compaction advice suppressed by default.
     write_claude_transcript(
         &env,
         "claude-sl",
@@ -219,34 +260,56 @@ fn cli_statusline_json_surfaces_compact_warning_and_metric_toggles() {
         249_000,
         1_000,
     );
-    let warn_json = env.run_ok(&["__statusline-json", "claude-sl"]);
-    let warn_val: serde_json::Value = serde_json::from_str(&warn_json).expect("statusline json");
-    let joined_warn = warn_val["segments"]
-        .as_array()
-        .expect("segments")
-        .iter()
-        .filter_map(|seg| seg["text"].as_str())
-        .collect::<Vec<_>>()
-        .join(" ");
-    assert!(joined_warn.contains("hit"), "{joined_warn}");
-    assert!(joined_warn.contains("compact"), "{joined_warn}");
+    let single_turn = read_joined(&env);
+    assert!(single_turn.contains("cache "), "{single_turn}");
+    assert!(single_turn.contains("context "), "{single_turn}");
+    assert!(
+        !single_turn.contains("consider compacting"),
+        "{single_turn}"
+    );
+    assert!(!single_turn.contains("compact skipped"), "{single_turn}");
 
-    // 2. Toggle off `hit` metric explicitly; compact warning stays visible.
-    env.run_ok(&["config", "set", "statusline-metric-hit", "off"]);
-    let no_hit_json = env.run_ok(&["__statusline-json", "claude-sl"]);
-    let no_hit_val: serde_json::Value =
-        serde_json::from_str(&no_hit_json).expect("statusline json");
-    let joined_no_hit = no_hit_val["segments"]
-        .as_array()
-        .expect("segments")
-        .iter()
-        .filter_map(|seg| seg["text"].as_str())
-        .collect::<Vec<_>>()
-        .join(" ");
-    assert!(!joined_no_hit.contains("hit "), "{joined_no_hit}");
-    assert!(joined_no_hit.contains("compact"), "{joined_no_hit}");
+    // 2. Multi-turn session with strong conservative evidence surfaces plain compaction advice only.
+    let multi_turns: Vec<(u64, u64)> = (0..12).map(|idx| (25_000 + idx * 25_000, 1_000)).collect();
+    write_claude_transcript_turns(
+        &env,
+        "claude-sl",
+        "ses-warn",
+        "claude-sonnet-5-5",
+        &multi_turns,
+    );
+    let joined_warn = read_joined(&env);
+    assert!(joined_warn.contains("cache "), "{joined_warn}");
+    assert!(joined_warn.contains("consider compacting"), "{joined_warn}");
+    assert!(!joined_warn.contains("+$"), "{joined_warn}");
+    assert!(!joined_warn.contains("N*="), "{joined_warn}");
+    assert!(!joined_warn.contains("est. ~"), "{joined_warn}");
+    assert!(!joined_warn.contains("break-even ~"), "{joined_warn}");
+    assert!(!joined_warn.contains("tokens "), "{joined_warn}");
 
-    // 3. Low context 30k causes BRT Defer -> hidden cleanly under hide_defer_advice = true.
+    // 3. Explicit advanced opt-ins surface savings, break-even, diagnostics, and token breakdown.
+    env.run_ok(&["config", "set", "statusline-compact-savings", "on"]);
+    env.run_ok(&["config", "set", "statusline-compact-break-even", "on"]);
+    env.run_ok(&["config", "set", "statusline-compact-diagnostics", "on"]);
+    env.run_ok(&["config", "set", "statusline-metric-tokens", "on"]);
+    let advanced = read_joined(&env);
+    assert!(
+        advanced.contains("consider compacting (est. ~"),
+        "{advanced}"
+    );
+    assert!(advanced.contains("break-even ~"), "{advanced}");
+    assert!(advanced.contains("cache warm)"), "{advanced}");
+    assert!(advanced.contains("tokens read "), "{advanced}");
+    assert!(!advanced.contains("+$"), "{advanced}");
+
+    // 4. Toggle off `cache` (`hit`) metric via alias; compaction advice stays visible.
+    env.run_ok(&["config", "set", "statusline-metric-cache", "off"]);
+    env.run_ok(&["config", "set", "statusline-compact-diagnostics", "off"]);
+    let no_cache = read_joined(&env);
+    assert!(!no_cache.contains("cache "), "{no_cache}");
+    assert!(no_cache.contains("consider compacting"), "{no_cache}");
+
+    // 5. Low context 30k causes BRT Defer -> hidden cleanly when diagnostics are off.
     write_claude_transcript(
         &env,
         "claude-sl",
@@ -255,15 +318,7 @@ fn cli_statusline_json_surfaces_compact_warning_and_metric_toggles() {
         29_000,
         1_000,
     );
-    let defer_json = env.run_ok(&["__statusline-json", "claude-sl"]);
-    let defer_val: serde_json::Value = serde_json::from_str(&defer_json).expect("statusline json");
-    let joined_defer = defer_val["segments"]
-        .as_array()
-        .expect("segments")
-        .iter()
-        .filter_map(|seg| seg["text"].as_str())
-        .collect::<Vec<_>>()
-        .join(" ");
+    let joined_defer = read_joined(&env);
     assert!(!joined_defer.contains("compact"), "{joined_defer}");
 }
 
@@ -560,7 +615,7 @@ fn pty_vt100_dash_navigates_captured_analytics_resizes_and_opens_settings_in_ram
     tui.send(b"/telemetry\r");
     tui.wait_all(&["Telemetry", "v captured"]);
     tui.send(b"v");
-    tui.wait_all(&["CAPTURED", "[provider]", "Savings & Cost", "v live"]);
+    tui.wait_all(&["CAPTURED", "[provider]", "Est. savings & spend", "v live"]);
 
     // 2. Cycle group dimensions (g -> account, Tab x2 -> day).
     tui.send(b"g");
@@ -571,11 +626,11 @@ fn pty_vt100_dash_navigates_captured_analytics_resizes_and_opens_settings_in_ram
     // 3. Resize PTY + vt100 parser to split-pane width (128x38) and wait for wide split render.
     tui.resize(128, 38);
     tui.send(b"r");
-    tui.wait_all(&["[2026-11-30]", "Daily trend", "Savings & Cost"]);
+    tui.wait_all(&["[2026-11-30]", "Daily trend", "Est. savings & spend"]);
 
     // 4. Return to Home, open Settings -> autocompact tab -> edit mode, then quit via `/quit`.
-    tui.send(b"q");
-    tui.wait_all(&["claude-main", "type to search"]);
+    tui.send(b"\x1b");
+    tui.wait_all(&["claude-main", "press Tab to search, / for commands"]);
     tui.send(b"/settings\r");
     tui.wait_all(&["Settings", "[interface]"]);
     tui.send(b"\t\t\t");
@@ -586,11 +641,127 @@ fn pty_vt100_dash_navigates_captured_analytics_resizes_and_opens_settings_in_ram
     tui.send(b"j\r");
     tui.wait_for("observe");
 
-    tui.send(b"q");
-    tui.wait_all(&["claude-main", "type to search"]);
+    tui.send(b"\x1b");
+    tui.wait_all(&["claude-main", "press Tab to search, / for commands"]);
     tui.send(b"/quit\r");
 
     let status = tui.finish();
     assert!(status.success(), "toly dash exited with {status:?}");
     assert_eq!(load_config(&env).autocompact.mode, AutocompactMode::Observe);
+}
+
+#[test]
+fn cli_telemetry_calibrate_rejects_missing_account_before_apply() {
+    let env = TestEnv::new();
+    env.run_ok(&["add", "claude", "claude-main", "--no-login"]);
+
+    let mut cfg = load_config(&env);
+    cfg.autocompact.preset = toly_core::AutocompactPreset::Economic;
+    write_config(&env, &cfg);
+
+    let output = env.run_cli(&[
+        "telemetry",
+        "--calibrate",
+        "--account",
+        "nonexistent",
+        "--preset",
+        "focus",
+        "--apply",
+    ]);
+    assert!(!output.status.success(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("account 'nonexistent' not found"),
+        "{stderr}"
+    );
+
+    // Neither config preset nor state.json `last_calibrated_at` was modified.
+    assert_eq!(
+        load_config(&env).autocompact.preset,
+        toly_core::AutocompactPreset::Economic
+    );
+    let state_path = env.dir.path().join("state/toly/state.json");
+    let state = toly_store::RuntimeState::load(&state_path).expect("load state");
+    assert!(state.last_calibrated_at.is_none());
+}
+
+#[test]
+fn cli_telemetry_calibrate_preserves_manual_overrides_on_low_data() {
+    let env = TestEnv::new();
+    env.run_ok(&["add", "claude", "claude-low", "--no-login"]);
+    write_claude_transcript(
+        &env,
+        "claude-low",
+        "ses-1",
+        "claude-opus-4-6",
+        20_000,
+        1_000,
+    );
+
+    let mut cfg = load_config(&env);
+    let manual = toly_core::ModelProfileOverride {
+        mode: Some(AutocompactMode::Observe),
+        warm_trigger_tokens: Some(95_000),
+        cold_trigger_tokens: Some(85_000),
+        auto_calibrated: false,
+        ..toly_core::ModelProfileOverride::default()
+    };
+    cfg.autocompact
+        .models
+        .insert("claude/claude-opus-4-6".to_owned(), manual.clone());
+    write_config(&env, &cfg);
+
+    let out = env.run_ok(&["telemetry", "--calibrate", "--apply"]);
+    assert!(out.contains("native (low data)"), "{out}");
+
+    let reloaded = load_config(&env);
+    assert_eq!(
+        reloaded.autocompact.models.get("claude/claude-opus-4-6"),
+        Some(&manual)
+    );
+}
+
+#[test]
+fn cli_telemetry_recovers_queued_ledger_entries_after_transient_failure() {
+    let env = TestEnv::new();
+    let mock = env.write_mock_script("mock-claude.sh", "#!/bin/sh\nexit 0\n");
+    env.run_ok(&[
+        "add",
+        "claude",
+        "claude-led",
+        "--no-login",
+        "--binary",
+        &mock,
+    ]);
+    write_claude_transcript(
+        &env,
+        "claude-led",
+        "ses-led",
+        "claude-sonnet-4-6",
+        40_000,
+        1_000,
+    );
+
+    let state_dir = env.dir.path().join("state/toly");
+    fs::create_dir_all(&state_dir).expect("state dir");
+    let ledger_dir = state_dir.join("telemetry-ledger");
+    fs::write(&ledger_dir, b"blocker").expect("block ledger dir");
+
+    // 1. First telemetry collection fails to write ledger and queues the entry in `telemetry.json`.
+    let _ = env.run_ok(&["telemetry"]);
+    let telemetry_file = state_dir.join("telemetry.json");
+    let store_queued = TelemetryStore::load(&telemetry_file).expect("load telemetry.json");
+    assert_ne!(store_queued.pending_ledger_entries.len(), 0);
+
+    // 2. Doctor flags the queued recovery backlog as a warning.
+    let doctor = env.run_ok(&["doctor"]);
+    assert!(doctor.contains("awaiting recovery flush"), "{doctor}");
+
+    // 3. Remove blocker and run telemetry again: queued entries flush to `telemetry-ledger/`.
+    fs::remove_file(&ledger_dir).expect("remove blocker");
+    let _ = env.run_ok(&["telemetry"]);
+    let store_recovered = TelemetryStore::load(&telemetry_file).expect("reload telemetry.json");
+    assert_eq!(store_recovered.pending_ledger_entries.len(), 0);
+    let ledger = toly_store::TelemetryLedger::for_telemetry_file(&telemetry_file);
+    assert_ne!(ledger.read_all().expect("read ledger").len(), 0);
 }

@@ -224,10 +224,18 @@ impl Interface {
         let Some(rx) = &self.sessions_job else {
             return;
         };
-        if let Ok(report) = rx.try_recv() {
-            self.telemetry.set_session_states(&report.sessions);
-            self.sessions.set_report(report);
-            self.sessions_job = None;
+        match rx.try_recv() {
+            Ok(report) => {
+                self.telemetry.set_session_states(&report.sessions);
+                self.sessions.set_report(report);
+                self.sessions_job = None;
+            }
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => {
+                self.sessions
+                    .fail_loading("Session scan ended unexpectedly. Press r to retry.");
+                self.sessions_job = None;
+            }
         }
     }
 }
@@ -347,6 +355,9 @@ pub(crate) fn run_with_sessions(
                 if interface.update(&mut guard, host, &tag)? {
                     break;
                 }
+            }
+            Step::UpdateProviders(provider) => {
+                interface.update_providers(&mut guard, host, provider)?;
             }
             Step::Launch(launch) => {
                 let (asked, request) = *launch;

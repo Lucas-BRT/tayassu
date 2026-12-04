@@ -4,7 +4,7 @@ use super::{Field, OptionsData, OptionsState, Target, shell_command};
 use crate::run::decision::RunPlan;
 use crate::tui::quota::windows_left;
 use crate::tui::theme::Theme;
-use crate::tui::view::{FRAMED_ROWS, framed, put_line, stage};
+use crate::tui::view::{FRAMED_ROWS, framed, policy_description, put_line, render_keys, stage};
 use chrono::{DateTime, Utc};
 use ratatui::Frame;
 use ratatui::style::Style;
@@ -14,15 +14,30 @@ use toly_core::StatusLookup;
 /// Columns before the names of the lines.
 const MARGIN: usize = 3;
 /// Width of the names of the lines.
-const LABEL_WIDTH: usize = 13;
+const LABEL_WIDTH: usize = 14;
 /// Columns a value may take.
-const VALUE_WIDTH: usize = 60;
-/// Rows the account that would run may take.
+const VALUE_WIDTH: usize = 59;
+/// Rows the cached choice preview may take.
 const ACCOUNT_ROWS: usize = 2;
 /// Rows the equivalent command may take.
 const COMMAND_ROWS: usize = 3;
 /// Rows of the dry run above its buttons.
 pub(in crate::tui) const DRY_RUN_ROWS: usize = 17;
+/// Ellipsis appended when a wrapped block is cut at its row limit.
+const CUT: &str = "...";
+
+/// Help entries for the run options screen.
+const OPTIONS_KEYS: &[(&str, &str)] = &[
+    ("up/down, tab", "move between fields"),
+    ("left/right", "change choice, or move text cursor"),
+    ("space", "toggle option or cycle choice"),
+    ("enter", "next field, toggle, or run button"),
+    ("ctrl+u / ctrl+w", "clear arguments / delete word"),
+    ("home / end", "jump cursor in arguments"),
+    ("? or esc", "close this help"),
+    ("q or esc", "back to home"),
+    ("ctrl+c", "quit"),
+];
 
 /// `text` cut into at most `rows` pieces of [`VALUE_WIDTH`] columns, marking a cut.
 fn wrapped(text: &str, rows: usize) -> Vec<String> {
@@ -30,8 +45,12 @@ fn wrapped(text: &str, rows: usize) -> Vec<String> {
     if pieces.len() > rows {
         pieces.truncate(rows);
         if let Some(last) = pieces.last_mut() {
-            let kept = last.chars().count().saturating_sub(3);
-            *last = format!("{}...", last.chars().take(kept).collect::<String>());
+            let kept = last
+                .chars()
+                .count()
+                .min(VALUE_WIDTH)
+                .saturating_sub(CUT.len());
+            *last = format!("{}{CUT}", last.chars().take(kept).collect::<String>());
         }
     }
     pieces
@@ -119,40 +138,34 @@ impl OptionsFrame<'_> {
                 Target::Account(id) => format!("< account {id} >"),
                 Target::Chain(name) => format!("< chain {name} >"),
             },
-            Field::Model => state
-                .model
-                .as_ref()
-                .map_or_else(|| "< default >".to_owned(), |model| format!("< {model} >")),
+            Field::Model => state.model.as_ref().map_or_else(
+                || "< default >  model quota group".to_owned(),
+                |model| format!("< {model} >  model quota group"),
+            ),
             Field::Policy => state.policy.map_or_else(
-                || format!("< default >   {}", self.default_policy),
-                |policy| format!("< {} >", policy.as_str()),
+                || format!("< default >  {}", self.default_policy),
+                |policy| format!("< {} >  {}", policy.as_str(), policy_description(policy)),
             ),
             Field::Arguments => {
-                let caret = if state.focus == Field::Arguments {
-                    "_"
-                } else {
-                    ""
-                };
-                // The end of a long line is where the typing happens.
-                let text = format!("{}{caret}", state.arguments);
                 let room = VALUE_WIDTH - 2;
-                let skip = text.chars().count().saturating_sub(room);
-                let shown: String = text.chars().skip(skip).collect();
+                let shown = state
+                    .arguments
+                    .visible_window(room, state.focus == Field::Arguments);
                 format!("[{shown:<room$}]")
             }
             Field::Failover => format!(
-                "{} try the next account on a rate limit",
+                "{} start new run on next account if rate-limited",
                 check(state.failover)
             ),
             Field::RequireQuota => format!(
-                "{} require measured quota, probing first",
+                "{} probe live quota before choosing account",
                 check(state.require_quota)
             ),
             Field::Launch | Field::DryRun | Field::Cancel => String::new(),
         }
     }
 
-    fn will_run(&self) -> (String, Style) {
+    fn cached_choice(&self) -> (String, Style) {
         match self.plan {
             Ok(plan) => {
                 let selection = &plan.decision.selection;
@@ -163,29 +176,29 @@ impl OptionsFrame<'_> {
                     .status_for(id)
                     .and_then(|status| windows_left(status, &selection.bucket, self.now))
                     .unwrap_or_else(|| "quota unmeasured".to_owned());
-                (format!("{id}, {quota}"), self.theme.ink())
+                let suffix = if self.state.require_quota {
+                    " (re-probed on launch)"
+                } else {
+                    ""
+                };
+                (format!("{id}, {quota}{suffix}"), self.theme.ink())
             }
-            Err(reason) if self.state.require_quota => {
-                (format!("will probe first ({reason})"), self.theme.muted())
-            }
+            Err(reason) if self.state.require_quota => (
+                format!("will probe live quota first ({reason})"),
+                self.theme.muted(),
+            ),
             Err(reason) => (reason.clone(), self.theme.warn()),
         }
     }
 
     pub(in crate::tui) fn render(&self, frame: &mut Frame<'_>) {
-        let mut keys = vec![("tab", "next")];
-        if self.state.focus == Field::Arguments {
-            keys.push(("type", "edit"));
-        } else {
-            keys.extend([("left/right", "change"), ("space", "toggle")]);
-        }
-        keys.extend([("enter", "confirm"), ("esc", "back")]);
+        let keys = self.state.footer_keys();
         let body = stage(framed(frame, "toly > Run", &keys, self.theme), FRAMED_ROWS);
         let theme = self.theme;
         let lines = [
             (Field::Agent, "Agent"),
             (Field::Target, "Target"),
-            (Field::Model, "Model"),
+            (Field::Model, "Quota group"),
             (Field::Policy, "Policy"),
             (Field::Arguments, "Arguments"),
             (Field::Failover, "Failover"),
@@ -209,9 +222,9 @@ impl OptionsFrame<'_> {
             row += 1;
         }
         row += 1;
-        let (account, style) = self.will_run();
+        let (account, style) = self.cached_choice();
         for (offset, piece) in wrapped(&account, ACCOUNT_ROWS).into_iter().enumerate() {
-            let name = if offset == 0 { "WILL RUN" } else { "" };
+            let name = if offset == 0 { "CACHED CHOICE" } else { "" };
             put_line(frame, body, row, named(name, piece, style, theme));
             row += 1;
         }
@@ -239,6 +252,9 @@ impl OptionsFrame<'_> {
                 put_line(frame, body, row, named("", piece, theme.warn(), theme));
             }
         }
+        if self.state.help {
+            render_keys(frame, frame.area(), OPTIONS_KEYS, theme);
+        }
     }
 }
 
@@ -250,19 +266,28 @@ pub(in crate::tui) fn dry_run_rows(plan: &RunPlan, measures_again: bool) -> Vec<
         (
             "ACCOUNT",
             format!(
-                "{} ({}:{})",
+                "{} ({}, quota group: {})",
                 selection.account.id, selection.account.provider, selection.bucket
             ),
         ),
         ("WHY", selection.reason.to_string()),
-        ("POLICY", decision.policy.to_string()),
-    ];
-    if measures_again {
-        facts.push((
+        (
+            "POLICY",
+            format!(
+                "{} ({})",
+                decision.policy,
+                policy_description(decision.policy)
+            ),
+        ),
+        (
             "QUOTA",
-            "last recorded measurement; launching measures again".to_owned(),
-        ));
-    }
+            if measures_again {
+                "cached now; launching probes live quota first".to_owned()
+            } else {
+                "cached choice from last recorded quota".to_owned()
+            },
+        ),
+    ];
     if let Some(chain) = &decision.chain {
         facts.push(("CHAIN", chain.to_string()));
     }
@@ -317,7 +342,8 @@ pub(in crate::tui) struct DryRunFrame<'a> {
 impl DryRunFrame<'_> {
     pub(in crate::tui) fn render(&self, frame: &mut Frame<'_>) {
         let scrolls = self.rows.len() > DRY_RUN_ROWS;
-        let mut keys = vec![("left/right", "choose"), ("enter", "confirm")];
+        let enter_hint = if self.back { "back" } else { "launch" };
+        let mut keys = vec![("left/right", "button"), ("enter", enter_hint)];
         if scrolls {
             keys.push(("up/down", "scroll"));
         }

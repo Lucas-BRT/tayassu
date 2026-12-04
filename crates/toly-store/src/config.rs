@@ -41,8 +41,9 @@ pub enum AnimationSetting {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ThemeSetting {
-    /// Light when the terminal reports a light background, dark otherwise.
+    /// Uses the terminal's native background and foreground, adapting accents to `COLORFGBG`.
     #[default]
+    #[serde(alias = "native")]
     Auto,
     Dark,
     Light,
@@ -386,6 +387,20 @@ impl TelemetryMetric {
             Self::CompactWarning => "compact-warning",
         }
     }
+
+    /// Plain-language display label used in settings screens and documentation.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Hit => "cache",
+            Self::Ctx => "context",
+            Self::Tokens => "token breakdown",
+            Self::Cost => "cost",
+            Self::Ttft => "ttft latency",
+            Self::Turns => "turns",
+            Self::CompactWarning => "compaction advice",
+        }
+    }
 }
 
 impl fmt::Display for TelemetryMetric {
@@ -446,12 +461,15 @@ impl ResolvedTelemetryMetrics {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct StatuslineTelemetryMetrics {
+    #[serde(alias = "cache")]
     pub hit: MetricAppearance,
+    #[serde(alias = "context")]
     pub ctx: MetricAppearance,
     pub tokens: MetricAppearance,
     pub cost: MetricAppearance,
     pub ttft: MetricAppearance,
     pub turns: MetricAppearance,
+    #[serde(alias = "compact_advice")]
     pub compact_warning: MetricAppearance,
 }
 
@@ -507,7 +525,14 @@ pub struct StatuslineSettings {
     pub color: StatuslineColor,
     pub show_reset: bool,
     pub show_telemetry: bool,
+    #[serde(alias = "show_compact_advice")]
     pub show_compact_warning: bool,
+    /// Advanced opt-in: show cache state and why compaction advice was suppressed.
+    pub show_compact_diagnostics: bool,
+    /// Advanced opt-in: append qualified estimated savings to compaction advice.
+    pub show_compact_savings: bool,
+    /// Advanced opt-in: append estimated break-even turns to compaction advice.
+    pub show_compact_break_even: bool,
     pub telemetry_detail: StatuslineTelemetryDetail,
     pub telemetry_style: StatuslineTelemetryStyle,
     pub telemetry_metrics: StatuslineTelemetryMetrics,
@@ -522,21 +547,18 @@ impl StatuslineSettings {
     }
 
     /// Default visibility of `metric` from `show_telemetry`, `telemetry_detail`, and `show_compact_warning`.
+    ///
+    /// Diagnostic and breakdown metrics (`tokens`, `ttft`) require explicit per-metric opt-in
+    /// (`enabled = Some(true)`), so they inherit `false`.
     #[must_use]
     pub const fn inherited_metric_enabled(self, metric: TelemetryMetric) -> bool {
         match metric {
             TelemetryMetric::Hit | TelemetryMetric::Ctx => self.show_telemetry,
-            TelemetryMetric::Tokens => {
-                self.show_telemetry
-                    && matches!(
-                        self.telemetry_detail,
-                        StatuslineTelemetryDetail::Standard | StatuslineTelemetryDetail::Full
-                    )
-            }
-            TelemetryMetric::Cost | TelemetryMetric::Ttft | TelemetryMetric::Turns => {
+            TelemetryMetric::Cost | TelemetryMetric::Turns => {
                 self.show_telemetry
                     && matches!(self.telemetry_detail, StatuslineTelemetryDetail::Full)
             }
+            TelemetryMetric::Tokens | TelemetryMetric::Ttft => false,
             TelemetryMetric::CompactWarning => self.show_compact_warning,
         }
     }

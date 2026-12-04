@@ -124,8 +124,9 @@ fn telemetry_observer_renders_totals_and_recent_sessions() {
     assert!(text.contains("claude-work"), "{text}");
     assert!(text.contains("75%"), "{text}");
     assert!(text.contains("ses_abc123"), "{text}");
-    assert!(text.contains("Context L(t)"), "{text}");
-    assert!(text.contains("compact"), "{text}");
+    assert!(text.contains("Context size per turn"), "{text}");
+    assert!(text.contains("reported $0.042"), "{text}");
+    assert!(text.contains("compacted"), "{text}");
 
     // Switch focus to Sessions pane and verify session-scoped header + legend.
     state.set_autocompact(toly_store::AutocompactSettings {
@@ -147,8 +148,23 @@ fn telemetry_observer_renders_totals_and_recent_sessions() {
         session_text.contains("[SESSION ses_abc123]"),
         "{session_text}"
     );
-    assert!(session_text.contains("cmp 1"), "{session_text}");
-    assert!(session_text.contains("brt:"), "{session_text}");
+    assert!(session_text.contains("compacts 1"), "{session_text}");
+    assert!(
+        session_text.contains("compact now") || session_text.contains("keep going"),
+        "{session_text}"
+    );
+
+    // Help overlay explains reported vs estimated cost and terminology.
+    state.handle_key(KeyCode::Char('?'), KeyModifiers::NONE);
+    let help_text = with_single_spaces(&rows_drawn(|frame| {
+        TelemetryFrame {
+            state: &state,
+            theme: &theme,
+        }
+        .render(frame, frame.area());
+    }));
+    assert!(help_text.contains("Reported vs Est."), "{help_text}");
+    assert!(help_text.contains("Cache hit %"), "{help_text}");
 }
 
 #[test]
@@ -207,6 +223,7 @@ fn telemetry_observer_shows_active_and_recent_session_badges() {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 #[test]
 fn captured_view_groups_by_dimension_and_renders_savings_and_charts() {
     use chrono::{TimeZone, Utc};
@@ -297,7 +314,11 @@ fn captured_view_groups_by_dimension_and_renders_savings_and_charts() {
     assert!(by_provider.contains("CAPTURED"), "{by_provider}");
     assert!(by_provider.contains("[provider]"), "{by_provider}");
     assert!(by_provider.contains("claude"), "{by_provider}");
-    assert!(by_provider.contains("Savings & Cost"), "{by_provider}");
+    assert!(
+        by_provider.contains("Est. savings & spend"),
+        "{by_provider}"
+    );
+    assert!(by_provider.contains("reported $0.50"), "{by_provider}");
 
     state.handle_key(KeyCode::Char('g'), KeyModifiers::NONE);
     assert_eq!(state.group_by, TelemetryGroupBy::Account);

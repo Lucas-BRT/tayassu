@@ -1,9 +1,9 @@
 //! Drawing the doctor screen inside the 80x24 minimum.
 
-use super::DoctorState;
+use super::{DoctorFocus, DoctorState};
 use crate::doctor::{CheckItem, CheckLevel};
 use crate::tui::theme::Theme;
-use crate::tui::view::{choice_line, panel, render_footer, render_keys};
+use crate::tui::view::{choice_line, panel, render_footer, render_keys, wrapped_line_count};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Style;
@@ -19,8 +19,10 @@ const SUBJECT_WIDTH: usize = 16;
 
 /// Every key of the screen.
 const KEYS: &[(&str, &str)] = &[
-    ("j k, arrows", "select a finding"),
-    ("Home End", "first or last finding"),
+    ("j k, arrows", "select finding (or scroll focused detail)"),
+    ("J K, PgUp/Dn", "scroll detail pane"),
+    ("tab", "switch focus between findings and detail"),
+    ("Home End", "first or last finding / top or bottom detail"),
     ("r", "check again"),
     ("? or esc", "close this help"),
     ("q or esc", "back"),
@@ -90,12 +92,23 @@ impl DoctorFrame<'_> {
                 self.render_detail(frame, detail, finding);
             }
         }
-        let keys: &[(&str, &str)] = &[
-            ("j/k", "select"),
-            ("r", "check again"),
-            ("?", "help"),
-            ("esc", "back"),
-        ];
+        let keys: &[(&str, &str)] = match self.state.focus {
+            DoctorFocus::List => &[
+                ("j/k", "select"),
+                ("J/K", "scroll detail"),
+                ("tab", "pane"),
+                ("r", "check"),
+                ("?", "help"),
+                ("esc", "back"),
+            ],
+            DoctorFocus::Detail => &[
+                ("j/k", "scroll detail"),
+                ("tab", "list"),
+                ("r", "check"),
+                ("?", "help"),
+                ("esc", "back"),
+            ],
+        };
         render_footer(frame, bottom, keys, self.theme);
         if self.state.help {
             render_keys(frame, area, KEYS, self.theme);
@@ -147,16 +160,10 @@ impl DoctorFrame<'_> {
             .collect()
     }
 
-    /// The selected finding in full, which its line cuts short.
+    /// The selected finding in full, scrollable when its wrapped text exceeds the detail pane.
     fn render_detail(&self, frame: &mut Frame<'_>, area: Rect, finding: &CheckItem) {
         let [rule, body] =
             Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
-        frame.render_widget(
-            Block::default()
-                .borders(Borders::TOP)
-                .border_style(self.theme.line()),
-            rule,
-        );
         let mut lines = vec![Line::from(vec![
             Span::styled(
                 format!("{} ", tag(finding.level)),
@@ -164,9 +171,13 @@ impl DoctorFrame<'_> {
             ),
             Span::styled(finding.subject.clone(), self.theme.heading()),
         ])];
-        lines.push(Line::raw(finding.message.clone()));
+        for part in finding.message.split('\n') {
+            lines.push(Line::raw(part.to_owned()));
+        }
         if let Some(advice) = finding.advice {
-            lines.push(Line::styled(advice, self.theme.accent()));
+            for part in advice.split('\n') {
+                lines.push(Line::styled(part.to_owned(), self.theme.accent()));
+            }
         }
         let padded = Rect::new(
             body.x + 2,
@@ -174,6 +185,40 @@ impl DoctorFrame<'_> {
             body.width.saturating_sub(3),
             body.height,
         );
-        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), padded);
+        let total_rows = wrapped_line_count(&lines, padded.width);
+        let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
+        let visible_rows = usize::from(padded.height);
+        let max_scroll = total_rows.saturating_sub(visible_rows);
+        self.state.detail_max_scroll.set(Some(max_scroll));
+        let clamped_scroll = self.state.detail_scroll.get().min(max_scroll);
+        self.state.detail_scroll.set(clamped_scroll);
+        let scroll = u16::try_from(clamped_scroll).unwrap_or(u16::MAX);
+
+        let detail_focused = self.state.focus == DoctorFocus::Detail;
+        let rule_style = if detail_focused {
+            self.theme.accent()
+        } else {
+            self.theme.line()
+        };
+        let mut divider = Block::default()
+            .borders(Borders::TOP)
+            .border_style(rule_style);
+        if max_scroll > 0 {
+            let start_row = clamped_scroll + 1;
+            let end_row = (clamped_scroll + visible_rows).min(total_rows);
+            let focus_tag = if detail_focused { " [focused]" } else { "" };
+            divider = divider.title(Span::styled(
+                format!(" detail{focus_tag} {start_row}-{end_row}/{total_rows} (J/K or PgUp/Dn) "),
+                if detail_focused {
+                    self.theme.heading()
+                } else {
+                    self.theme.muted()
+                },
+            ));
+        } else if detail_focused {
+            divider = divider.title(Span::styled(" detail [focused] ", self.theme.heading()));
+        }
+        frame.render_widget(divider, rule);
+        frame.render_widget(paragraph.scroll((scroll, 0)), padded);
     }
 }

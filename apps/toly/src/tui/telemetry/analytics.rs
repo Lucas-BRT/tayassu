@@ -7,11 +7,13 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::symbols::Marker;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Axis, Block, Borders, Chart, Dataset, GraphType, Padding, Paragraph, Wrap};
+use ratatui::widgets::{Axis, Block, Borders, Chart, Dataset, GraphType, Padding, Paragraph};
 use toly_store::{TelemetryAggregateReport, TelemetryGroupBy, TelemetryGroupStats};
 
 /// Minimum terminal width to draw grouped table and charts side-by-side.
 const ANALYTICS_SPLIT_WIDTH: u16 = 88;
+/// Minimum content width to render expanded captured summary wording on single lines.
+const WIDE_SUMMARY_WIDTH: u16 = 96;
 /// Number of blocks in the proportional savings comparison bar.
 const BAR_SLOTS: usize = 12;
 
@@ -76,43 +78,81 @@ fn render_captured_totals(
     theme: &Theme,
 ) {
     let tot = &report.totals;
-    let lines = vec![
-        Line::from(vec![
-            Span::styled("CAPTURED ", theme.accent()),
-            Span::raw(format!(
-                "ses {}  turns {}  hit {}  cmp {} (trig {} / adv {})",
-                tot.sessions,
-                tot.turns,
-                format_hit(&tot.usage),
-                tot.compactions,
-                tot.brt_triggered_count,
-                tot.brt_advised_count,
-            )),
-        ]),
-        Line::from(vec![
-            Span::styled("SAVED    ", theme.leaf()),
-            Span::raw(format!(
-                "tot {} ({})  cache {} ({})  brt {} ({})",
-                format_signed_usd(tot.total_saved_usd()),
-                compact_units(tot.total_saved_eq_tokens()),
-                format_signed_usd(tot.cache_saved_usd),
-                compact_units(tot.cache_saved_eq_tokens),
-                format_signed_usd(tot.brt_triggered_saved_usd),
-                compact_units(tot.brt_triggered_saved_eq_tokens),
-            )),
-        ]),
-        Line::styled(
-            format!(
-                "SPEND    eff ${:.2} (rep ${:.2} / est ${:.2})  brt adv +${:.2}",
-                tot.effective_cost_usd(),
-                tot.reported_cost_usd,
-                tot.estimated_cost_usd,
-                tot.brt_advised_saved_usd.max(0.0),
+    let wide = area.width >= WIDE_SUMMARY_WIDTH;
+    let lines = if wide {
+        vec![
+            Line::from(vec![
+                Span::styled("CAPTURED ", theme.accent()),
+                Span::raw(format!(
+                    "sessions {}  turns {}  cache hit {}  compacts {} (auto {} / advised {})",
+                    tot.sessions,
+                    tot.turns,
+                    format_hit(&tot.usage),
+                    tot.compactions,
+                    tot.brt_triggered_count,
+                    tot.brt_advised_count,
+                )),
+            ]),
+            Line::from(vec![
+                Span::styled("SAVED    ", theme.leaf()),
+                Span::raw(format!(
+                    "est. {} ({} wt)  cache {} ({})  compacts {} ({})",
+                    format_signed_usd(tot.total_saved_usd()),
+                    compact_units(tot.total_saved_eq_tokens()),
+                    format_signed_usd(tot.cache_saved_usd),
+                    compact_units(tot.cache_saved_eq_tokens),
+                    format_signed_usd(tot.brt_triggered_saved_usd),
+                    compact_units(tot.brt_triggered_saved_eq_tokens),
+                )),
+            ]),
+            Line::styled(
+                format!(
+                    "SPEND    total ${:.2} (reported ${:.2} from CLI + est. ${:.2} from tokens)  advised +${:.2}",
+                    tot.effective_cost_usd(),
+                    tot.reported_cost_usd,
+                    tot.estimated_cost_usd,
+                    tot.brt_advised_saved_usd.max(0.0),
+                ),
+                theme.muted(),
             ),
-            theme.muted(),
-        ),
-    ];
-    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
+        ]
+    } else {
+        vec![
+            Line::from(vec![
+                Span::styled("CAPTURED ", theme.accent()),
+                Span::raw(format!(
+                    "ses {}  turns {}  hit {}  compacts {} (auto {} / adv {})",
+                    tot.sessions,
+                    tot.turns,
+                    format_hit(&tot.usage),
+                    tot.compactions,
+                    tot.brt_triggered_count,
+                    tot.brt_advised_count,
+                )),
+            ]),
+            Line::from(vec![
+                Span::styled("SAVED    ", theme.leaf()),
+                Span::raw(format!(
+                    "est. {} ({} wt)  cache {}  cmp {}",
+                    format_signed_usd(tot.total_saved_usd()),
+                    compact_units(tot.total_saved_eq_tokens()),
+                    format_signed_usd(tot.cache_saved_usd),
+                    format_signed_usd(tot.brt_triggered_saved_usd),
+                )),
+            ]),
+            Line::styled(
+                format!(
+                    "SPEND    ${:.2} (reported ${:.2} + est. ${:.2})  adv +${:.2}",
+                    tot.effective_cost_usd(),
+                    tot.reported_cost_usd,
+                    tot.estimated_cost_usd,
+                    tot.brt_advised_saved_usd.max(0.0),
+                ),
+                theme.muted(),
+            ),
+        ]
+    };
+    frame.render_widget(Paragraph::new(lines), area);
 }
 
 fn render_group_pane(
@@ -173,12 +213,12 @@ fn render_group_table(
     let header = if show_cost {
         format!(
             "  {:<key_w$} {:>3} {:>5} {:>4} {:>7} {:>7} {:>7}",
-            "Group", "Ses", "Turn", "Hit%", "SaveCtx", "Save$", "Cost$"
+            "Group", "Ses", "Turn", "Hit%", "EstWt", "Est$", "Spend$"
         )
     } else {
         format!(
             "  {:<key_w$} {:>3} {:>5} {:>4} {:>7} {:>7}",
-            "Group", "Ses", "Turn", "Hit%", "SaveCtx", "Save$"
+            "Group", "Ses", "Turn", "Hit%", "EstWt", "Est$"
         )
     };
     let mut lines = vec![Line::styled(header, theme.heading())];
@@ -198,6 +238,11 @@ fn render_group_table(
             let marker = if selected { "> " } else { "  " };
             let save_ctx = compact_units(row.total_saved_eq_tokens());
             let save_usd = format_signed_usd(row.total_saved_usd());
+            let spend_cell = if row.reported_cost_usd == 0.0 && row.estimated_cost_usd > 0.0 {
+                format!("~${:.2}", row.effective_cost_usd())
+            } else {
+                format!("${:.2}", row.effective_cost_usd())
+            };
             let mut text = if show_cost {
                 format!(
                     "{marker}{:<key_w$} {:>3} {:>5} {:>4} {:>7} {:>7} {:>7}",
@@ -207,7 +252,7 @@ fn render_group_table(
                     format_hit(&row.usage),
                     save_ctx,
                     save_usd,
-                    format!("${:.2}", row.effective_cost_usd()),
+                    spend_cell,
                 )
             } else {
                 format!(
@@ -244,7 +289,7 @@ fn render_selected_detail(
         Line::from(vec![
             Span::styled(format!("[{}] ", truncate(&row.key, 18)), theme.accent()),
             Span::raw(format!(
-                "r {} w {} n {} o {} pk {}",
+                "read {}  write {}  new {}  out {}  peak ctx {}",
                 compact_tokens(row.usage.cache_read),
                 compact_tokens(row.usage.cache_write_total()),
                 compact_tokens(row.usage.uncached_input),
@@ -254,7 +299,7 @@ fn render_selected_detail(
         ]),
         Line::styled(
             format!(
-                "cache saved {} eq ({})  brt trig {} eq ({})  adv +${:.2}",
+                "est. saved: cache {} wt ({})  compacts {} wt ({})  advised +${:.2}",
                 compact_units(row.cache_saved_eq_tokens),
                 format_signed_usd(row.cache_saved_usd),
                 compact_units(row.brt_triggered_saved_eq_tokens),
@@ -265,8 +310,10 @@ fn render_selected_detail(
         ),
         Line::styled(
             format!(
-                "spend ${:.2}  compactions {} (trig {} / rec {} / defer {})",
+                "spend ${:.2} (reported ${:.2}, est. ${:.2})  compacts {} (auto {} / adv {} / kept {})",
                 row.effective_cost_usd(),
+                row.reported_cost_usd,
+                row.estimated_cost_usd,
                 row.compactions,
                 row.brt_triggered_count,
                 row.brt_advised_count,
@@ -300,9 +347,9 @@ fn render_charts_pane(
 
     frame.render_widget(
         Paragraph::new(Line::from(vec![
-            Span::styled("Savings & Cost  ", theme.ink()),
-            Span::styled("█ saved$  ", theme.leaf()),
-            Span::styled("cost$ (+saved eq)", theme.muted()),
+            Span::styled("Est. savings & spend  ", theme.ink()),
+            Span::styled("█ est. saved$  ", theme.leaf()),
+            Span::styled("spend$ (+est. saved wt)", theme.muted()),
         ])),
         bars_label_area,
     );
@@ -320,8 +367,8 @@ fn render_charts_pane(
     frame.render_widget(
         Paragraph::new(Line::from(vec![
             Span::styled(format!("Daily trend [{trend_scope}]  "), theme.ink()),
-            Span::styled("━ saved$  ", theme.leaf()),
-            Span::styled("━ cost$", theme.warn()),
+            Span::styled("━ est. saved$  ", theme.leaf()),
+            Span::styled("━ spend$", theme.warn()),
         ])),
         trend_label_area,
     );

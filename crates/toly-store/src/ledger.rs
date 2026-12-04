@@ -125,12 +125,16 @@ impl TelemetryLedger {
         for (month, lines) in grouped {
             let path = self.month_file(&month);
             let mut file = open_append_private(&path)?;
+            let mut payload = String::new();
             for line in lines {
-                writeln!(file, "{line}").map_err(|source| StoreError::Io {
+                payload.push_str(&line);
+                payload.push('\n');
+            }
+            file.write_all(payload.as_bytes())
+                .map_err(|source| StoreError::Io {
                     path: path.clone(),
                     source,
                 })?;
-            }
         }
         Ok(())
     }
