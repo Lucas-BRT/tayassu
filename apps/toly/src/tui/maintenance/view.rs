@@ -55,15 +55,26 @@ impl MaintenanceFrame<'_> {
             if let Some((tag, update)) = &self.state.confirmation {
                 (
                     Paragraph::new(self.confirmation_lines(tag, *update)),
-                    &[("j/k", "choose"), ("enter", "select"), ("esc", "cancel")],
+                    &[
+                        ("j/k", "choose"),
+                        ("enter", "select"),
+                        ("?", "help"),
+                        ("esc", "cancel"),
+                    ],
                 )
             } else if let Some(plan) = &self.state.plan {
                 let lines = self.plan_lines(plan);
-                let last = lines.len().saturating_sub(usize::from(body.height));
+                let inner = padded(body);
+                let wrap_w = usize::from(inner.width.max(1));
+                let total_rows: usize = lines
+                    .iter()
+                    .map(|line| line.width().max(1).div_ceil(wrap_w))
+                    .sum();
+                let last = total_rows.saturating_sub(usize::from(inner.height));
                 let scroll = u16::try_from(self.state.scroll.min(last)).unwrap_or(u16::MAX);
                 (
                     Paragraph::new(lines).scroll((scroll, 0)),
-                    &[("j/k", "scroll"), ("esc", "back")],
+                    &[("j/k", "scroll"), ("?", "help"), ("esc", "back")],
                 )
             } else {
                 (

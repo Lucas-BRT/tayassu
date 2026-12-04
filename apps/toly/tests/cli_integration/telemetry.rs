@@ -579,7 +579,7 @@ fn pty_vt100_dash_navigates_captured_analytics_resizes_and_opens_settings_in_ram
     tui.send(b"/settings\r");
     tui.wait_all(&["Settings", "[interface]"]);
     tui.send(b"\t\t\t");
-    tui.wait_all(&["[autocompact]", "BRT Preview"]);
+    tui.wait_all(&["[autocompact]", "[view preview]"]);
 
     tui.send(b"\r");
     tui.wait_for("adaptive");

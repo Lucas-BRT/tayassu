@@ -318,6 +318,9 @@ impl Interface {
             SettingsEffect::Back => self.go_home(),
             SettingsEffect::Quit => Step::Quit,
             SettingsEffect::Save(change) => Step::Manage(Manage::Prefer(change)),
+            SettingsEffect::CalibrateAutocompact(preset) => {
+                Step::Manage(Manage::CalibrateAutocompact(preset))
+            }
         }
     }
 

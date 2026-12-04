@@ -167,8 +167,8 @@ impl SessionsFrame<'_> {
         let marker = if selected { "> " } else { "  " };
         let (status, status_style) = match item.state() {
             SessionState::Active => ("● active ", self.theme.leaf()),
-            SessionState::LikelyActive => ("◐ recent ", self.theme.warn()),
-            SessionState::Saved => ("open     ", self.theme.muted()),
+            SessionState::LikelyActive => ("◐ recent ", self.theme.accent()),
+            SessionState::Saved => ("saved    ", self.theme.muted()),
         };
         let age = relative_age(now, item.session.updated_at);
         let mut title = item

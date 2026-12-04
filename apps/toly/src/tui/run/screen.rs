@@ -15,7 +15,7 @@ use crate::tui::welcome::WelcomeEffect;
 use anyhow::Result;
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseEventKind};
 use std::collections::HashSet;
-use toly_core::{AccountConfig, AccountId, ProviderKind};
+use toly_core::{AccountConfig, AccountId, AutocompactPreset, ProviderKind};
 use toly_store::RuntimeState;
 
 /// The key a terminal event stands for. The wheel moves the selection like the arrows.
@@ -106,6 +106,7 @@ pub(in crate::tui::run) enum Manage {
     Route(RoutingChange),
     ReadPreferences,
     Prefer(PreferenceChange),
+    CalibrateAutocompact(AutocompactPreset),
     Check,
     SearchRelease,
     ReadUninstallPlan,

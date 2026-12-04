@@ -78,12 +78,10 @@ fn each_tab_shows_its_settings_and_their_values() {
         &[
             "[autocompact]",
             "> mode native",
-            "hide defer advice on",
-            "telemetry panel off",
-            "cache ttl 5 min",
-            "warm min savings 10k eq",
-            "cold min savings 2k eq",
-            "payback horizon 8 turns",
+            "preset balanced",
+            "[auto-calibrate] run",
+            "model profile",
+            "advanced ▸ show",
         ],
     );
     press(&mut state, KeyCode::Tab);
@@ -168,14 +166,23 @@ fn autocompact_tab_shows_live_brt_preview_panel() {
     press(&mut state, KeyCode::Tab);
     press(&mut state, KeyCode::Tab);
     press(&mut state, KeyCode::Tab);
+    let preview_idx = state
+        .visible_settings()
+        .iter()
+        .position(|s| *s == Setting::AutocompactPreview)
+        .expect("AutocompactPreview");
+    for _ in 0..preview_idx {
+        press(&mut state, KeyCode::Down);
+    }
+    press(&mut state, KeyCode::Enter);
     shows(
         &state,
         &[
-            "BRT Preview",
+            "BRT Forecast Preview",
             "claude-opus-5-5",
-            "virada",
-            "saldo ",
-            "freq ",
+            "crossover",
+            "save ",
+            "compacts ",
             "Cumulative cost",
             "t=0",
             "t=40",
@@ -211,6 +218,15 @@ fn autocompact_preview_uses_observed_context_window_when_unoverridden() {
     press(&mut state, KeyCode::Tab);
     press(&mut state, KeyCode::Tab);
     press(&mut state, KeyCode::Tab);
+    let preview_idx = state
+        .visible_settings()
+        .iter()
+        .position(|s| *s == Setting::AutocompactPreview)
+        .expect("AutocompactPreview");
+    for _ in 0..preview_idx {
+        press(&mut state, KeyCode::Down);
+    }
+    press(&mut state, KeyCode::Enter);
     shows(&state, &["200k(obs)"]);
 }
 
@@ -286,12 +302,23 @@ fn autocompact_tab_edits_account_override_and_remaining_model_fields() {
     press(&mut state, KeyCode::Tab);
     press(&mut state, KeyCode::Tab);
 
-    let lines = Tab::Autocompact.lines(state.preferences.as_ref());
+    // Expand Advanced section first to reach per-account and manual model overrides.
+    let adv_idx = state
+        .visible_settings()
+        .iter()
+        .position(|s| *s == Setting::AutocompactAdvanced)
+        .expect("AutocompactAdvanced");
+    for _ in 0..adv_idx {
+        press(&mut state, KeyCode::Down);
+    }
+    assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
+
+    let lines = state.visible_settings();
     let acc_idx = lines
         .iter()
         .position(|s| matches!(s, Setting::AutocompactAccount(0)))
         .expect("AutocompactAccount");
-    for _ in 0..acc_idx {
+    for _ in adv_idx..acc_idx {
         press(&mut state, KeyCode::Down);
     }
     shows(&state, &["> claude-work inherit"]);
@@ -373,10 +400,10 @@ fn settings_autocompact_tab_keeps_cursor_and_hint_visible_on_every_row_across_vi
     press(&mut state, KeyCode::Tab);
     assert_eq!(state.tab, Tab::Autocompact);
 
-    let total_lines = state.tab.lines(state.preferences.as_ref()).len();
+    let total_lines = state.visible_settings().len();
     let theme = Theme::default();
     for _ in 0..total_lines {
-        let setting = state.tab.lines(state.preferences.as_ref())[state.line];
+        let setting = state.visible_settings()[state.line];
         let label = setting.name(state.preferences.as_ref());
         let label = label.trim();
         for &(w, h) in &VIEWPORTS {
@@ -436,17 +463,220 @@ proptest::proptest! {
 
         let theme = Theme::default();
         let tab_marker = format!("[{}]", state.tab.name());
-        let text = assert_frame_invariants(width, height, &[&tab_marker], |frame| {
+        let expected_marker = if state.preview_modal {
+            "BRT Forecast Preview"
+        } else {
+            tab_marker.as_str()
+        };
+        let text = assert_frame_invariants(width, height, &[expected_marker], |frame| {
             SettingsFrame {
                 state: &state,
                 theme: &theme,
             }
             .render(frame, frame.area());
         });
-        if !state.help && state.chooser.is_none() {
-            let current = state.tab.lines(state.preferences.as_ref())[state.line];
+        if !state.help && !state.preview_modal && state.chooser.is_none() {
+            let current = state.visible_settings()[state.line];
             let label = current.name(state.preferences.as_ref());
-            proptest::prop_assert!(text.contains(label.trim()), "missing `{}` in:\n{text}", label.trim());
+            proptest::prop_assert!(
+                text.contains(label.trim()),
+                "missing `{}` in:\n{text}",
+                label.trim()
+            );
         }
     }
+}
+
+#[test]
+fn autocompact_preset_saves_and_calibrate_button_emits_effect() {
+    let mut config = AppConfig::default();
+    let mut state = SettingsState::default();
+    state.open();
+    state.show(Preferences::of(&config));
+    press(&mut state, KeyCode::Tab);
+    press(&mut state, KeyCode::Tab);
+    press(&mut state, KeyCode::Tab);
+
+    // Move to preset -> choose Focus.
+    press(&mut state, KeyCode::Down);
+    press(&mut state, KeyCode::Enter);
+    shows(&state, &["economic", "> balanced (now)", "focus"]);
+    press(&mut state, KeyCode::Down);
+    let SettingsEffect::Save(change) = press(&mut state, KeyCode::Enter) else {
+        panic!("expected preset save");
+    };
+    assert_eq!(
+        change,
+        PreferenceChange::AutocompactPreset(toly_core::AutocompactPreset::Focus)
+    );
+    change.apply(&mut config);
+    assert_eq!(
+        config.autocompact.preset,
+        toly_core::AutocompactPreset::Focus
+    );
+
+    // Refresh preferences and trigger [auto-calibrate].
+    state.show(Preferences::of(&config));
+    press(&mut state, KeyCode::Down);
+    assert_eq!(
+        press(&mut state, KeyCode::Enter),
+        SettingsEffect::CalibrateAutocompact(toly_core::AutocompactPreset::Focus)
+    );
+}
+
+#[test]
+fn autocompact_calibration_table_and_real_data_preview_render_observed_rates() {
+    use toly_core::{
+        AutocompactPreset, CalibrationConfidence, CalibrationRecommendation,
+        CounterfactualReplayResult, EmpiricalModelMetrics, ModelCalibrationReport, ProviderKind,
+        default_model_profile,
+    };
+
+    let mut config = AppConfig::default();
+    config.autocompact.mode = toly_core::AutocompactMode::Adaptive;
+    let report = ModelCalibrationReport {
+        model_key: "claude/claude-opus-5-5".to_owned(),
+        provider: ProviderKind::Claude,
+        model: "claude-opus-5-5".to_owned(),
+        preset: AutocompactPreset::Balanced,
+        confidence: CalibrationConfidence::High,
+        recommendation: CalibrationRecommendation::Adaptive {
+            warm_trigger_tokens: 92_000,
+            cold_trigger_tokens: 64_000,
+        },
+        metrics: EmpiricalModelMetrics {
+            clean_sessions: 8,
+            clean_turns: 160,
+            observed_compactions: 4,
+            quota_burn_samples: 6,
+            observed_context_window: Some(1_000_000),
+            l0_median_tokens: Some(14_000),
+            l_post_median_tokens: Some(22_000),
+            effective_floor_tokens: 22_000,
+            static_overhead_tokens: Some(12_000),
+            growth_per_turn_median: 4_200.0,
+            avg_output_tokens: 800.0,
+            cold_miss_rate: 0.15,
+            empirical_ttl_secs: Some(3_600),
+            rebuild_fraction: 0.25,
+            reread_surge_tokens: 3_000.0,
+            summary_output_tokens: 1_500.0,
+            quota_pct_per_mtok_eq: Some(1.2),
+            effective_read_weight: 0.1,
+            effective_write_weight: 1.25,
+            effective_output_weight: 5.0,
+            weights_refined_from_quota: true,
+        },
+        replay: CounterfactualReplayResult {
+            replayed_sessions: 8,
+            replayed_turns: 160,
+            baseline_eq_tokens: 1_000_000.0,
+            calibrated_eq_tokens: 850_000.0,
+            savings_pct: 15.0,
+            estimated_quota_pct_saved: Some(0.18),
+            simulated_compactions: 3,
+            dead_compactions: 0,
+            avg_turns_per_cycle: 18.0,
+        },
+        base_profile: default_model_profile(ProviderKind::Claude, Some("claude-opus-5-5")),
+        calibrated_override: None,
+    };
+
+    let mut state = SettingsState::default();
+    state.open();
+    state.show(Preferences::of(&config).with_calibration_reports(vec![report]));
+    press(&mut state, KeyCode::Tab);
+    press(&mut state, KeyCode::Tab);
+    press(&mut state, KeyCode::Tab);
+
+    shows(&state, &["92k/64k", "+15%", "high", "22k / 4.2k"]);
+
+    let preview_idx = state
+        .visible_settings()
+        .iter()
+        .position(|s| *s == Setting::AutocompactPreview)
+        .expect("AutocompactPreview");
+    for _ in 0..preview_idx {
+        press(&mut state, KeyCode::Down);
+    }
+    press(&mut state, KeyCode::Enter);
+
+    let theme = Theme::default();
+    crate::tui::testing::assert_frame_invariants(
+        120,
+        36,
+        &[
+            "BRT Forecast Preview",
+            "L_post 22k",
+            "4.2k/t",
+            "Live context L(t): Compact vs No compact",
+            "Cumulative cost (k eq): Compact vs No compact",
+        ],
+        |frame| {
+            SettingsFrame {
+                state: &state,
+                theme: &theme,
+            }
+            .render(frame, frame.area());
+        },
+    );
+}
+
+#[test]
+fn autocompact_view_preview_modal_opens_switches_views_and_closes() {
+    let mut state = opened();
+    press(&mut state, KeyCode::Tab);
+    press(&mut state, KeyCode::Tab);
+    press(&mut state, KeyCode::Tab);
+
+    let preview_idx = state
+        .visible_settings()
+        .iter()
+        .position(|s| *s == Setting::AutocompactPreview)
+        .expect("AutocompactPreview");
+    for _ in 0..preview_idx {
+        press(&mut state, KeyCode::Down);
+    }
+    assert_eq!(press(&mut state, KeyCode::Enter), SettingsEffect::None);
+    assert!(state.preview_modal);
+
+    let theme = Theme::default();
+    crate::tui::testing::assert_frame_invariants(
+        120,
+        36,
+        &[
+            "BRT Forecast Preview",
+            "[1: Context & Cumulative]",
+            "── no compact",
+            "Live context L(t): Compact vs No compact",
+            "Cumulative cost (k eq): Compact vs No compact",
+        ],
+        |frame| {
+            SettingsFrame {
+                state: &state,
+                theme: &theme,
+            }
+            .render(frame, frame.area());
+        },
+    );
+
+    press(&mut state, KeyCode::Char('3'));
+    crate::tui::testing::assert_frame_invariants(
+        120,
+        36,
+        &[
+            "[3: Per-turn cost]",
+            "Per-turn cost (k eq/turn): Compact vs No compact",
+        ],
+        |frame| {
+            SettingsFrame {
+                state: &state,
+                theme: &theme,
+            }
+            .render(frame, frame.area());
+        },
+    );
+
+    assert_eq!(press(&mut state, KeyCode::Esc), SettingsEffect::None);
+    assert!(!state.preview_modal);
 }

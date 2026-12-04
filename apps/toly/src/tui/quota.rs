@@ -8,7 +8,9 @@ use chrono::{DateTime, TimeDelta, Utc};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use std::collections::BTreeSet;
-use toly_core::{AccountConfig, AccountStatus, ModelBucket, QuotaWindow, RESET_LABEL};
+use toly_core::{
+    AccountConfig, AccountStatus, ModelBucket, ProviderKind, QuotaWindow, RESET_LABEL,
+};
 
 /// From this age or distance on, time is told in days.
 const DAYS_FROM_HOURS: i64 = 48;
@@ -68,7 +70,12 @@ pub(super) fn quota_view_lines(
             }
         }
         if entries.is_empty() {
-            entries.push(Line::from("Catalog: OpenCode only"));
+            let msg = if provider == Some(ProviderKind::Opencode) {
+                "No models in catalog"
+            } else {
+                "Model catalog: OpenCode only"
+            };
+            entries.push(Line::from(msg));
         }
     } else {
         for window in status

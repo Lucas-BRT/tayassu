@@ -28,7 +28,7 @@ const PERCENT_MAX: f64 = 100.0;
 /// Key hints shown in the telemetry observer help overlay.
 const KEYS: &[(&str, &str)] = &[
     ("v", "toggle Live / Captured view"),
-    ("tab, g, h/l", "switch panes or grouping"),
+    ("tab, g, h/l", "switch panes, view, or grouping"),
     ("j k, up/down", "select row / group"),
     ("Home End", "first or last item"),
     ("r", "refresh local telemetry"),
@@ -626,16 +626,16 @@ impl TelemetryFrame<'_> {
             Paragraph::new(Line::from(vec![
                 Span::styled("Context L(t)  ", self.theme.ink()),
                 Span::styled("━ ctx  ", self.theme.accent()),
-                Span::styled("◆ compact", self.theme.danger()),
+                Span::styled("• compact", self.theme.danger()),
             ])),
             ctx_label_area,
         );
         self.render_context_chart(frame, ctx_chart_area, timelines);
         frame.render_widget(
             Paragraph::new(Line::from(vec![
-                Span::styled("Cache hit & cum eq cost  ", self.theme.ink()),
+                Span::styled("Cache hit% & cum eq%  ", self.theme.ink()),
                 Span::styled("━ hit%  ", self.theme.leaf()),
-                Span::styled("┈ eq", self.theme.warn()),
+                Span::styled("━ eq%", self.theme.warn()),
             ])),
             hit_label_area,
         );
@@ -655,7 +655,7 @@ impl TelemetryFrame<'_> {
         let breakdown = vec![
             Line::styled(
                 format!(
-                    "read(0.1x) {}  write(1.25x) {}  new(1x) {}  out(5x) {}",
+                    "read {}  write {}  new {}  out {}",
                     compact_tokens(summary_usage.cache_read),
                     compact_tokens(summary_usage.cache_write_total()),
                     compact_tokens(summary_usage.uncached_input),

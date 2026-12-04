@@ -34,7 +34,7 @@ pub(super) fn render_backdrop(frame: &mut Frame<'_>, theme: &Theme) -> bool {
         Line::styled("Terminal too small", theme.heading()),
         Line::raw(format!("need {MIN_COLUMNS}x{MIN_ROWS}")),
         Line::raw(format!("now {}x{}", area.width, area.height)),
-        Line::styled("q quits", theme.muted()),
+        Line::styled("q or esc quits", theme.muted()),
     ];
     frame.render_widget(Paragraph::new(lines).centered(), area);
     false

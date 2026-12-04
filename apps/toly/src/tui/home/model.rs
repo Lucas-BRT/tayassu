@@ -102,7 +102,8 @@ impl HomeModel {
                 .count();
             let mut summary = format!("{ready} ready");
             if !logins.is_empty() {
-                summary = format!("{summary}, {} needs login", logins.len());
+                let verb = if logins.len() == 1 { "needs" } else { "need" };
+                summary = format!("{summary}, {} {verb} login", logins.len());
             }
             summary
         };

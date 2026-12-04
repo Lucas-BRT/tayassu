@@ -113,15 +113,26 @@ impl AccountsFrame<'_> {
             }
         } else if let Some(account) = detail {
             self.render_detail(frame, body, account);
-            &[
-                ("j/k", "choose"),
-                ("enter", "select"),
-                ("r", "probe"),
-                ("m", "models"),
-                ("g", "scope"),
-                ("?", "help"),
-                ("esc", "back"),
-            ]
+            if self.state.show_models {
+                &[
+                    ("j/k", "choose"),
+                    ("enter", "select"),
+                    ("r", "probe"),
+                    ("m", "quota"),
+                    ("g", "scope"),
+                    ("?", "help"),
+                    ("esc", "back"),
+                ]
+            } else {
+                &[
+                    ("j/k", "choose"),
+                    ("enter", "select"),
+                    ("r", "probe"),
+                    ("m", "models"),
+                    ("?", "help"),
+                    ("esc", "back"),
+                ]
+            }
         } else {
             self.render_list(frame, body);
             &[

@@ -113,7 +113,7 @@ fn with_nothing_to_import_enter_goes_on_and_escape_leaves_the_setup() {
     assert_eq!(press(&mut state, KeyCode::Enter), WelcomeEffect::None);
     assert!(screen(&state, Appearance::Armadillo).contains("step 2 of 3"));
     state.found(Vec::new());
-    assert!(screen(&state, Appearance::Armadillo).contains("Press enter to go on."));
+    assert!(screen(&state, Appearance::Armadillo).contains("Press enter to import"));
     press(&mut state, KeyCode::Enter);
     assert!(screen(&state, Appearance::Armadillo).contains("step 3 of 3"));
 

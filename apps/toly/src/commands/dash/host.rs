@@ -7,6 +7,10 @@ use crate::commands::dash::routing::{apply_to_project, delete_chain, routing_vie
 use crate::commands::{update, use_};
 use crate::doctor::{CheckItem, DoctorReport};
 use crate::ops::account::NewAccount;
+use crate::ops::autocompact::{
+    CALIBRATION_SCAN_SESSIONS, CalibrationApplyOutcome, CalibrationBatchReport, apply_calibration,
+    calibrate_all,
+};
 use crate::ops::import::{ImportCandidate, Imported};
 use crate::ops::login::sign_in;
 use crate::ops::uninstall::UninstallPlan;
@@ -26,7 +30,9 @@ use anyhow::Result;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::{env, fs, io};
-use toly_core::{AccountConfig, AccountId, AccountLabel, ChainName, Priority, ProviderKind};
+use toly_core::{
+    AccountConfig, AccountId, AccountLabel, AutocompactPreset, ChainName, Priority, ProviderKind,
+};
 use toly_providers::AdapterRegistry;
 use toly_store::{AppConfig, PROJECT_CONFIG_FILE_NAME, ProjectConfig, RuntimeState, SetupProgress};
 
@@ -35,6 +41,7 @@ pub(in crate::commands::dash) struct DashHost<'a> {
     pub(in crate::commands::dash) app: &'a mut App,
     pub(in crate::commands::dash) project: Option<ProjectConfig>,
     pub(in crate::commands::dash) cwd: PathBuf,
+    pub(in crate::commands::dash) calibration_cache: Option<CalibrationBatchReport>,
 }
 
 impl tui::Host for DashHost<'_> {
@@ -147,7 +154,28 @@ impl tui::Host for DashHost<'_> {
         let observed = toly_store::TelemetryStore::load(&self.app.paths.telemetry_file)
             .map(|store| store.models)
             .unwrap_or_default();
-        Ok(tui::Preferences::of(&self.app.config).with_observed_models(observed))
+        let preset = self.app.config.autocompact.preset;
+        if self
+            .calibration_cache
+            .as_ref()
+            .is_none_or(|cached| cached.preset != preset)
+        {
+            self.calibration_cache = Some(calibrate_all(
+                &self.app.config,
+                &self.app.paths,
+                preset,
+                None,
+                CALIBRATION_SCAN_SESSIONS,
+            ));
+        }
+        let reports = self
+            .calibration_cache
+            .as_ref()
+            .map(|cached| cached.models.clone())
+            .unwrap_or_default();
+        Ok(tui::Preferences::of(&self.app.config)
+            .with_observed_models(observed)
+            .with_calibration_reports(reports))
     }
 
     fn set_preference(&mut self, change: tui::PreferenceChange) -> Result<tui::UiOptions> {
@@ -155,6 +183,23 @@ impl tui::Host for DashHost<'_> {
         Ok(tui::UiOptions::resolve(&self.app.config, |name| {
             env::var_os(name)
         }))
+    }
+
+    fn calibrate_autocompact(
+        &mut self,
+        preset: AutocompactPreset,
+    ) -> Result<CalibrationApplyOutcome> {
+        let report = calibrate_all(
+            &self.app.config,
+            &self.app.paths,
+            preset,
+            None,
+            CALIBRATION_SCAN_SESSIONS,
+        );
+        let (updated_config, outcome) = apply_calibration(&self.app.paths, &report)?;
+        self.app.config = updated_config;
+        self.calibration_cache = Some(report);
+        Ok(outcome)
     }
 
     fn routing(&mut self, state: &RuntimeState) -> Result<tui::RoutingView> {

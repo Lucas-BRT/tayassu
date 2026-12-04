@@ -1,6 +1,7 @@
 use super::*;
 use crate::doctor::CheckItem;
 use crate::ops::account::NewAccount;
+use crate::ops::autocompact::CalibrationApplyOutcome;
 use crate::ops::import::{ImportCandidate, Imported};
 use crate::ops::uninstall::UninstallPlan;
 use crate::run::agents::{AgentRoute, AgentTarget};
@@ -19,7 +20,9 @@ use chrono::Utc;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use toly_core::ProbeFailure;
-use toly_core::{AccountConfig, AccountId, AccountLabel, ChainName, Priority, ProviderKind};
+use toly_core::{
+    AccountConfig, AccountId, AccountLabel, AutocompactPreset, ChainName, Priority, ProviderKind,
+};
 use toly_store::RefreshSettings;
 use toly_store::RuntimeState;
 
@@ -98,6 +101,9 @@ impl Host for Probing {
         unimplemented!()
     }
     fn set_preference(&mut self, _: PreferenceChange) -> Result<UiOptions> {
+        unimplemented!()
+    }
+    fn calibrate_autocompact(&mut self, _: AutocompactPreset) -> Result<CalibrationApplyOutcome> {
         unimplemented!()
     }
     fn finish_setup(&mut self) -> Result<()> {

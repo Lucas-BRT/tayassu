@@ -165,13 +165,21 @@ impl OptionsFrame<'_> {
                     .unwrap_or_else(|| "quota unmeasured".to_owned());
                 (format!("{id}, {quota}"), self.theme.ink())
             }
+            Err(reason) if self.state.require_quota => {
+                (format!("will probe first ({reason})"), self.theme.muted())
+            }
             Err(reason) => (reason.clone(), self.theme.warn()),
         }
     }
 
     pub(in crate::tui) fn render(&self, frame: &mut Frame<'_>) {
-        let mut keys = vec![("tab", "next"), ("left/right", "change")];
-        keys.extend([("space", "toggle"), ("enter", "confirm"), ("esc", "back")]);
+        let mut keys = vec![("tab", "next")];
+        if self.state.focus == Field::Arguments {
+            keys.push(("type", "edit"));
+        } else {
+            keys.extend([("left/right", "change"), ("space", "toggle")]);
+        }
+        keys.extend([("enter", "confirm"), ("esc", "back")]);
         let body = stage(framed(frame, "toly > Run", &keys, self.theme), FRAMED_ROWS);
         let theme = self.theme;
         let lines = [
@@ -181,7 +189,7 @@ impl OptionsFrame<'_> {
             (Field::Policy, "Policy"),
             (Field::Arguments, "Arguments"),
             (Field::Failover, "Failover"),
-            (Field::RequireQuota, "Quota"),
+            (Field::RequireQuota, "Probe quota"),
         ];
         let mut row = 1;
         for (field, name) in lines {
@@ -208,13 +216,13 @@ impl OptionsFrame<'_> {
             row += 1;
         }
         row += 1;
-        let command = self
-            .state
-            .request()
-            .map_or_else(|error| error, |request| shell_command(&request));
+        let (command, command_style) = match self.state.request() {
+            Ok(request) => (shell_command(&request), theme.leaf()),
+            Err(error) => (error, theme.danger()),
+        };
         for (offset, piece) in wrapped(&command, COMMAND_ROWS).into_iter().enumerate() {
             let name = if offset == 0 { "SHELL" } else { "" };
-            put_line(frame, body, row, named(name, piece, theme.leaf(), theme));
+            put_line(frame, body, row, named(name, piece, command_style, theme));
             row += 1;
         }
         let selected = [Field::Launch, Field::DryRun, Field::Cancel]

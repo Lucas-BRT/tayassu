@@ -69,7 +69,7 @@ impl WelcomeFrame<'_> {
                     list,
                     frame,
                     padded(body),
-                    "Press enter to go on.",
+                    "Press enter to import marked logins, or s to skip.",
                 );
                 &[
                     ("space", "mark"),
@@ -140,7 +140,7 @@ impl WelcomeFrame<'_> {
         }
         lines.extend([
             Line::raw(""),
-            Line::raw("On the home:"),
+            Line::raw("On the home screen:"),
             Line::raw("  /add       add an account"),
             Line::raw("  /import    import logins"),
             Line::raw("  /accounts  sign in and see quotas"),

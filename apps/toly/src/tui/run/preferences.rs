@@ -7,6 +7,7 @@ use crate::tui::run::host::{Host, Surroundings};
 use crate::tui::settings::PreferenceChange;
 use crate::tui::terminal::TerminalGuard;
 use anyhow::Result;
+use toly_core::AutocompactPreset;
 use toly_store::RuntimeState;
 
 impl Interface {
@@ -31,6 +32,28 @@ impl Interface {
             Err(error) => self
                 .settings
                 .set_notice(format!("Could not save: {error:#}")),
+        }
+        self.read_preferences(host);
+    }
+
+    pub(in crate::tui::run) fn calibrate_autocompact(
+        &mut self,
+        host: &mut impl Host,
+        preset: AutocompactPreset,
+    ) {
+        match host.calibrate_autocompact(preset) {
+            Ok(outcome) => {
+                self.settings.set_notice(format!(
+                    "Calibrated ({}): {} adaptive, {} native, {} cleared.",
+                    outcome.preset,
+                    outcome.adaptive_models_applied,
+                    outcome.native_models_kept,
+                    outcome.stale_overrides_cleared
+                ));
+            }
+            Err(error) => self
+                .settings
+                .set_notice(format!("Calibration failed: {error:#}")),
         }
         self.read_preferences(host);
     }

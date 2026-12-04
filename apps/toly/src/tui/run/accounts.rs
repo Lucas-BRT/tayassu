@@ -26,6 +26,7 @@ impl Interface {
             },
             Manage::ReadPreferences => self.read_preferences(host),
             Manage::Prefer(change) => self.prefer(host, change),
+            Manage::CalibrateAutocompact(preset) => self.calibrate_autocompact(host, preset),
             Manage::ReadRouting => self.read_routing(host, state),
             Manage::Route(change) => self.route(host, state, &change),
             Manage::SetEnabled(account, enabled) => self.set_enabled(host, &account, enabled),
