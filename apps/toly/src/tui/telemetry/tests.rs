@@ -65,6 +65,7 @@ fn sample_summaries() -> Vec<AccountTelemetrySummary> {
                         context_window: Some(200_000),
                     }),
                     compacted: false,
+                    is_summary_turn: false,
                 },
                 SessionTurnPoint {
                     turn: 2,
@@ -80,6 +81,7 @@ fn sample_summaries() -> Vec<AccountTelemetrySummary> {
                         context_window: Some(200_000),
                     }),
                     compacted: false,
+                    is_summary_turn: false,
                 },
                 SessionTurnPoint {
                     turn: 3,
@@ -96,8 +98,10 @@ fn sample_summaries() -> Vec<AccountTelemetrySummary> {
                         context_window: Some(200_000),
                     }),
                     compacted: true,
+                    is_summary_turn: false,
                 },
             ],
+            ..SessionTelemetrySummary::default()
         }],
     }]
 }

@@ -315,20 +315,25 @@ fn autocompact_tab_edits_account_override_and_remaining_model_fields() {
         Some(AutocompactMode::Observe)
     );
 
+    let long_in_idx = lines
+        .iter()
+        .position(|s| *s == Setting::ModelLongContextInputMult)
+        .expect("ModelLongContextInputMult");
+    for _ in acc_idx..long_in_idx {
+        press(&mut state, KeyCode::Down);
+    }
+    shows(&state, &["> long-ctx in mult default (1.0x)"]);
+
     let output_usd_idx = lines
         .iter()
         .position(|s| *s == Setting::ModelOutputUsd)
         .expect("ModelOutputUsd");
-    for _ in acc_idx..output_usd_idx {
+    for _ in long_in_idx..output_usd_idx {
         press(&mut state, KeyCode::Down);
     }
     shows(
         &state,
-        &[
-            "long-ctx in mult default (1.0x)",
-            "long-ctx out mult default (1.0x)",
-            "> output $/MTok $12.50",
-        ],
+        &["long-ctx out mult default (1.0x)", "> output $/MTok $12.50"],
     );
 
     let key = "claude/claude-opus-5-5".to_owned();

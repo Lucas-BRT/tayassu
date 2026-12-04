@@ -3,6 +3,7 @@
 mod atomic;
 pub mod config;
 pub mod error;
+pub mod ledger;
 pub mod logs;
 pub mod paths;
 pub mod project;
@@ -20,6 +21,7 @@ pub use config::{
     TelemetryMetric, ThemeSetting, resolve_autocompact_mode,
 };
 pub use error::StoreError;
+pub use ledger::{LedgerEntry, TELEMETRY_LEDGER_DIR_NAME, TelemetryLedger};
 pub use logs::{ExternalizedLog, externalize_sanitized_log};
 pub use paths::{
     APP_DIR_NAME, CONFIG_FILE_NAME, ENV_HOST_CONFIG_FILE, ENV_HOST_HOME, ENV_HOST_PROFILES_DIR,
@@ -34,7 +36,7 @@ pub use task::{
     TaskPermissionsSpec, TaskRoutingSpec, TaskSpec, TaskStore, WorktreeLock,
 };
 pub use telemetry::{
-    CompactionEventRecord, ModelCalibrationSummary, ObservedModelStats, RecordedSessionTelemetry,
-    TELEMETRY_SCHEMA_VERSION, TelemetryAggregateReport, TelemetryGroupBy, TelemetryGroupStats,
-    TelemetryStore,
+    AccountQuotaCheckpoint, CompactionEventRecord, ModelCalibrationSummary, ObservedModelStats,
+    RecordedSessionTelemetry, TELEMETRY_SCHEMA_VERSION, TelemetryAggregateReport,
+    TelemetryCaptureContext, TelemetryGroupBy, TelemetryGroupStats, TelemetryStore,
 };

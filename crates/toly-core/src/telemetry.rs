@@ -19,6 +19,27 @@ const COMPACTION_MIN_PRIOR_TOKENS: u64 = 10_000;
 /// Percentage threshold (`70%` of prior context) below which a drop marks compaction.
 const COMPACTION_DROP_NUMERATOR: u64 = 7;
 const COMPACTION_DROP_DENOMINATOR: u64 = 10;
+/// Rebound recovery ratio (`85%` of prior context) within `COMPACTION_REBOUND_LOOKAHEAD` turns
+/// that invalidates a heuristic compaction drop as a transient branch/subagent switch.
+const COMPACTION_REBOUND_NUMERATOR: u64 = 85;
+const COMPACTION_REBOUND_DENOMINATOR: u64 = 100;
+/// Number of subsequent turns checked for a context rebound after a heuristic drop.
+const COMPACTION_REBOUND_LOOKAHEAD: usize = 2;
+/// Cache-hit threshold (`85%`) above which a non-native context drop is treated as a rewind/branch
+/// rather than a compaction.
+const COMPACTION_HIGH_HIT_REWIND_PCT: f64 = 85.0;
+/// Empirical implicit cache TTL for `agy` (Gemini), in seconds (~6 minutes).
+const AGY_EMPIRICAL_CACHE_TTL_SECS: u64 = 360;
+/// Empirical prompt-cache TTL for Claude Code (`ephemeral_1h`), in seconds.
+const CLAUDE_ONE_HOUR_CACHE_TTL_SECS: u64 = 3_600;
+/// Gemini 4 implicit cache read multiplier (95% discount).
+const GEMINI_4_CACHE_READ_WEIGHT: f64 = 0.05;
+/// Gemini 4 Pro/Hydrogen/Neon output-to-input price ratio (`$10.0 / $1.25`).
+const GEMINI_4_OUTPUT_WEIGHT: f64 = 8.0;
+/// Gemini Flash output-to-input price ratio (`$0.60 / $0.15`).
+const GEMINI_FLASH_OUTPUT_WEIGHT: f64 = 4.0;
+/// Gemini long-context pricing cliff in tokens.
+const GEMINI_LONG_CONTEXT_CLIFF: u64 = 200_000;
 /// Default minimum live context tokens before BRT considers compacting.
 const BRT_MIN_CONTEXT_TOKENS: u64 = 20_000;
 /// Default post-compaction target context floor.
@@ -167,6 +188,24 @@ impl TokenUsage {
         self.reasoning_output = self.reasoning_output.saturating_add(other.reasoning_output);
     }
 
+    /// Returns the saturating per-category delta `self - earlier`.
+    #[must_use]
+    pub const fn saturating_sub(&self, earlier: &Self) -> Self {
+        Self {
+            uncached_input: self.uncached_input.saturating_sub(earlier.uncached_input),
+            cache_read: self.cache_read.saturating_sub(earlier.cache_read),
+            cache_write_5m: self.cache_write_5m.saturating_sub(earlier.cache_write_5m),
+            cache_write_1h: self.cache_write_1h.saturating_sub(earlier.cache_write_1h),
+            cache_write_unknown: self
+                .cache_write_unknown
+                .saturating_sub(earlier.cache_write_unknown),
+            output: self.output.saturating_sub(earlier.output),
+            reasoning_output: self
+                .reasoning_output
+                .saturating_sub(earlier.reasoning_output),
+        }
+    }
+
     /// Equivalent input-token units weighted by standard asymmetric API pricing.
     #[must_use]
     #[allow(clippy::cast_precision_loss)]
@@ -240,6 +279,10 @@ pub struct SessionTurnPoint {
     pub context: Option<ContextOccupancy>,
     /// True when live context dropped sharply from the previous turn (compaction).
     pub compacted: bool,
+    /// True when the provider explicitly marked this turn as a compaction/summarization call
+    /// rather than a normal post-compaction assistant turn (e.g. `OpenCode` `summary: true`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_summary_turn: bool,
 }
 
 /// First valid context reading after a confirmed native compaction.
@@ -310,6 +353,12 @@ impl ModelTelemetryProfile {
 pub struct SessionTelemetrySummary {
     pub session_id: String,
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness_version: Option<String>,
+    #[serde(default)]
+    pub parser_revision: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<DateTime<Utc>>,
     pub last_activity: Option<DateTime<Utc>>,
     pub turns: u64,
     pub usage: TokenUsage,
@@ -330,6 +379,17 @@ impl SessionTelemetrySummary {
         usage: TokenUsage,
         context: Option<ContextOccupancy>,
     ) {
+        self.record_turn_with_kind(timestamp, usage, context, false);
+    }
+
+    /// Appends one observed turn, optionally marking it as a provider summarization call.
+    pub fn record_turn_with_kind(
+        &mut self,
+        timestamp: Option<DateTime<Utc>>,
+        usage: TokenUsage,
+        context: Option<ContextOccupancy>,
+        is_summary_turn: bool,
+    ) {
         let compacted = match (self.latest_context, context) {
             (Some(prev), Some(cur)) if prev.context_tokens >= COMPACTION_MIN_PRIOR_TOKENS => {
                 cur.context_tokens
@@ -346,6 +406,9 @@ impl SessionTelemetrySummary {
             self.latest_context = context;
         }
         if let Some(ts) = timestamp {
+            if self.started_at.is_none() {
+                self.started_at = Some(ts);
+            }
             self.last_activity = Some(ts);
         }
         self.turn_history.push(SessionTurnPoint {
@@ -354,7 +417,102 @@ impl SessionTelemetrySummary {
             usage,
             context,
             compacted,
+            is_summary_turn,
         });
+    }
+
+    /// Cleans heuristic compaction flags in [`Self::turn_history`] after parsing completes:
+    ///
+    /// - Moves compaction markers off `is_summary_turn` calls onto the next real turn so the
+    ///   post-compaction floor reflects the conversation rather than the summarizer prompt.
+    /// - Clears transient rebound drops where context returns to `>= 85%` of the pre-drop size
+    ///   within two turns (e.g. parallel subagent or branch switches).
+    /// - Clears high-hit (`>= 85%`) drops when no native compaction was confirmed (rewinds).
+    pub fn sanitize_compactions(&mut self) {
+        let len = self.turn_history.len();
+        if len < 2 {
+            return;
+        }
+        let has_native = !self.native_compactions.is_empty();
+        // 1. Shift compaction flag off explicit summary calls onto the first non-summary turn.
+        let mut idx = 0;
+        while idx < len {
+            if self.turn_history[idx].is_summary_turn && self.turn_history[idx].compacted {
+                self.turn_history[idx].compacted = false;
+                if let Some(next_real) = ((idx + 1)..len).find(|&j| {
+                    !self.turn_history[j].is_summary_turn
+                        && self.turn_history[j]
+                            .context
+                            .is_some_and(|c| c.context_tokens > 0)
+                }) {
+                    self.turn_history[next_real].compacted = true;
+                }
+            }
+            idx += 1;
+        }
+        // 2. Clear rebound false positives and high-hit non-native rewind drops.
+        for i in 1..len {
+            if !self.turn_history[i].compacted {
+                continue;
+            }
+            let pre_ctx = self.turn_history[..i]
+                .iter()
+                .rev()
+                .find(|p| !p.is_summary_turn && p.context.is_some_and(|c| c.context_tokens > 0))
+                .and_then(|p| p.context.map(|c| c.context_tokens))
+                .unwrap_or(0);
+            if pre_ctx == 0 {
+                continue;
+            }
+            let rebounded = ((i + 1)..len.min(i + 1 + COMPACTION_REBOUND_LOOKAHEAD)).any(|j| {
+                self.turn_history[j].context.is_some_and(|c| {
+                    c.context_tokens
+                        .saturating_mul(COMPACTION_REBOUND_DENOMINATOR)
+                        >= pre_ctx.saturating_mul(COMPACTION_REBOUND_NUMERATOR)
+                })
+            });
+            let high_hit_rewind = !has_native
+                && self.turn_history[i]
+                    .usage
+                    .cache_hit_percent()
+                    .is_some_and(|hit| hit >= COMPACTION_HIGH_HIT_REWIND_PCT);
+            if rebounded || high_hit_rewind {
+                self.turn_history[i].compacted = false;
+            }
+        }
+    }
+
+    /// Counts `(idle_ttl_misses, spontaneous_evictions)` across [`Self::turn_history`].
+    #[must_use]
+    pub fn cache_miss_counts(&self, provider_ttl_secs: u64) -> (u64, u64) {
+        use crate::telemetry_provenance::CacheMissKind;
+        let mut idle_misses = 0u64;
+        let mut spontaneous = 0u64;
+        for (i, turn) in self.turn_history.iter().enumerate() {
+            let prev = i.checked_sub(1).and_then(|idx| self.turn_history.get(idx));
+            match CacheMissKind::classify(turn, prev, provider_ttl_secs) {
+                CacheMissKind::IdleTtlExpiry => idle_misses = idle_misses.saturating_add(1),
+                CacheMissKind::SpontaneousEviction => spontaneous = spontaneous.saturating_add(1),
+                CacheMissKind::None
+                | CacheMissKind::ColdSessionStart
+                | CacheMissKind::PostCompaction => {}
+            }
+        }
+        (idle_misses, spontaneous)
+    }
+
+    /// Partitions all input tokens in [`Self::turn_history`] across empirical context bands.
+    #[must_use]
+    pub fn context_band_tokens(&self) -> crate::telemetry_provenance::ContextBandTokens {
+        let mut bands = crate::telemetry_provenance::ContextBandTokens::default();
+        for turn in &self.turn_history {
+            let input = turn.usage.total_input();
+            let ctx = turn.context.map_or(input, |c| c.context_tokens);
+            if input > 0 {
+                bands.record(ctx, input);
+            }
+        }
+        bands
     }
 
     /// Number of compaction drops observed in [`Self::turn_history`].
@@ -586,10 +744,10 @@ pub fn default_model_profile(provider: ProviderKind, model: Option<&str>) -> Mod
 fn claude_model_profile(lower: &str) -> ModelTelemetryProfile {
     let base = ModelTelemetryProfile {
         context_window: 1_000_000,
-        cache_ttl_secs: 300,
+        cache_ttl_secs: CLAUDE_ONE_HOUR_CACHE_TTL_SECS,
         min_cache_tokens: 1_024,
         read_weight: 0.05,
-        write_weight: 1.25,
+        write_weight: WEIGHT_CACHE_WRITE_1H,
         output_weight: 5.0,
         input_usd_per_mtok: 2.0,
         output_usd_per_mtok: 10.0,
@@ -627,7 +785,7 @@ fn codex_model_profile(lower: &str) -> ModelTelemetryProfile {
         cache_ttl_secs: 1_800,
         min_cache_tokens: 1_024,
         read_weight: 0.10,
-        write_weight: 1.25,
+        write_weight: WEIGHT_UNCACHED_INPUT,
         output_weight: 5.0,
         input_usd_per_mtok: 2.0,
         output_usd_per_mtok: 10.0,
@@ -653,19 +811,31 @@ fn codex_model_profile(lower: &str) -> ModelTelemetryProfile {
 }
 
 fn agy_model_profile(lower: &str) -> ModelTelemetryProfile {
+    let is_gemini_3 = lower.contains("gemini-3") || lower.contains("gemini-2");
     let base = ModelTelemetryProfile {
         context_window: 1_000_000,
-        cache_ttl_secs: 86_400,
+        long_context_cliff: Some(GEMINI_LONG_CONTEXT_CLIFF),
+        long_context_input_mult: 2.0,
+        long_context_output_mult: 1.5,
+        cache_ttl_secs: AGY_EMPIRICAL_CACHE_TTL_SECS,
         min_cache_tokens: 4_096,
-        read_weight: 0.10,
-        write_weight: 1.0,
-        output_weight: 5.0,
+        read_weight: if is_gemini_3 {
+            WEIGHT_CACHE_READ
+        } else {
+            GEMINI_4_CACHE_READ_WEIGHT
+        },
+        write_weight: WEIGHT_UNCACHED_INPUT,
+        output_weight: GEMINI_4_OUTPUT_WEIGHT,
         input_usd_per_mtok: 1.25,
         output_usd_per_mtok: 10.0,
         ..ModelTelemetryProfile::default()
     };
     if lower.contains("flash") {
         ModelTelemetryProfile {
+            long_context_cliff: None,
+            long_context_input_mult: 1.0,
+            long_context_output_mult: 1.0,
+            output_weight: GEMINI_FLASH_OUTPUT_WEIGHT,
             input_usd_per_mtok: 0.15,
             output_usd_per_mtok: 0.60,
             ..base
@@ -1074,14 +1244,19 @@ impl ModelTelemetryProfile {
 
     #[allow(clippy::cast_precision_loss)]
     fn weighted_input_eq(&self, usage: &TokenUsage) -> f64 {
-        let write_5m = usage
-            .cache_write_5m
-            .saturating_add(usage.cache_write_unknown) as f64;
         let write_1h_weight = WEIGHT_CACHE_WRITE_1H.max(self.write_weight);
         (usage.uncached_input as f64)
             + (usage.cache_read as f64) * self.read_weight
-            + write_5m * self.write_weight
+            + (usage.cache_write_5m as f64) * WEIGHT_CACHE_WRITE_5M
+            + (usage.cache_write_unknown as f64) * self.write_weight
             + (usage.cache_write_1h as f64) * write_1h_weight
+    }
+
+    /// Total profile-weighted equivalent input tokens including generated output.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)]
+    pub fn weighted_total_eq(&self, usage: &TokenUsage) -> f64 {
+        self.weighted_input_eq(usage) + (usage.output as f64) * self.output_weight
     }
 
     /// Net equivalent input tokens saved by prompt caching relative to uncached `1.0x` input.
@@ -1517,16 +1692,18 @@ mod tests {
         assert!(flash.input_usd_per_mtok < 0.50);
         assert!(hydrogen.input_usd_per_mtok >= 1.0);
 
-        let mut sonnet_16 = default_model_profile(ProviderKind::Claude, Some("claude-sonnet-5-5"));
-        let trigger_8 = sonnet_16.warm_trigger_tokens().expect("8-turn trigger");
+        let mut sonnet = default_model_profile(ProviderKind::Claude, Some("claude-sonnet-5-5"));
+        assert_eq!(sonnet.cache_ttl_secs, CLAUDE_ONE_HOUR_CACHE_TTL_SECS);
+        assert!((sonnet.write_weight - WEIGHT_CACHE_WRITE_1H).abs() < f64::EPSILON);
+        let trigger_8 = sonnet.warm_trigger_tokens().expect("8-turn trigger");
+        sonnet.payback_turns = 16;
+        let trigger_16 = sonnet.warm_trigger_tokens().expect("16-turn trigger");
         assert!(
-            (200_000..=240_000).contains(&trigger_8),
-            "trigger_8={trigger_8}"
+            trigger_16 < trigger_8,
+            "longer horizon must trigger earlier: trigger_16={trigger_16} vs trigger_8={trigger_8}"
         );
-        sonnet_16.payback_turns = 16;
-        let trigger_16 = sonnet_16.warm_trigger_tokens().expect("16-turn trigger");
         assert!(
-            (40_000..=80_000).contains(&trigger_16),
+            (60_000..=150_000).contains(&trigger_16),
             "trigger_16={trigger_16}"
         );
     }
@@ -1710,12 +1887,12 @@ mod tests {
             Some(now),
             TokenUsage {
                 uncached_input: 4_000,
-                cache_read: 126_000,
+                cache_read: 176_000,
                 output: 300,
                 ..TokenUsage::default()
             },
             Some(ContextOccupancy {
-                context_tokens: 130_000,
+                context_tokens: 180_000,
                 context_window: Some(profile.context_window),
             }),
         );

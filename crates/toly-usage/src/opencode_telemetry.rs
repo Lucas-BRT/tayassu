@@ -6,7 +6,7 @@ use serde_json::Value;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use toly_core::{ContextOccupancy, SessionTelemetrySummary, TokenUsage};
+use toly_core::{CURRENT_PARSER_REVISION, ContextOccupancy, SessionTelemetrySummary, TokenUsage};
 
 /// Busy timeout when reading a live WAL-mode `opencode.db`.
 const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_millis(200);
@@ -28,6 +28,7 @@ impl OpencodeAccumulator {
         Self {
             summary: SessionTelemetrySummary {
                 session_id: session_id.to_owned(),
+                parser_revision: CURRENT_PARSER_REVISION,
                 ..SessionTelemetrySummary::default()
             },
             ..Self::default()
@@ -91,13 +92,18 @@ impl OpencodeAccumulator {
                 ts = DateTime::from_timestamp_millis(ms);
             }
         }
-        self.summary.record_turn(
+        if let Some(version) = msg.get("version").and_then(Value::as_str) {
+            self.summary.harness_version = Some(version.to_owned());
+        }
+        let is_summary_turn = msg.get("summary").and_then(Value::as_bool).unwrap_or(false);
+        self.summary.record_turn_with_kind(
             ts,
             turn_usage,
             Some(ContextOccupancy {
                 context_tokens: turn_usage.total_input(),
                 context_window: None,
             }),
+            is_summary_turn,
         );
     }
 
@@ -105,6 +111,7 @@ impl OpencodeAccumulator {
         if self.summary.turns == 0 {
             return None;
         }
+        self.summary.sanitize_compactions();
         self.summary.avg_ttft_ms = u64::try_from(
             self.ttft_sum
                 .checked_div(u128::from(self.ttft_count))

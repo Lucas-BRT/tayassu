@@ -6,13 +6,13 @@
 use crate::opencode_telemetry::{collect_sessions_from_db, parse_export_bytes};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 use toly_core::{
-    AccountConfig, AccountTelemetrySummary, ContextOccupancy, ProviderKind,
-    SessionTelemetrySummary, TokenUsage, default_model_profile,
+    AccountConfig, AccountTelemetrySummary, CURRENT_PARSER_REVISION, ContextOccupancy,
+    ProviderKind, SessionTelemetrySummary, TokenUsage, default_model_profile,
 };
 use toly_providers::ProfileEnvironment;
 
@@ -176,111 +176,210 @@ impl NativeCompactions {
     }
 }
 
-/// Parses Claude Code project `.jsonl` transcript bytes into a session telemetry summary.
-#[must_use]
-pub fn parse_claude_transcript_bytes(
-    session_id: &str,
-    bytes: &[u8],
-) -> Option<SessionTelemetrySummary> {
-    let text = std::str::from_utf8(bytes).ok()?;
-    let mut summary = SessionTelemetrySummary {
-        session_id: session_id.to_owned(),
-        ..SessionTelemetrySummary::default()
-    };
-    let mut cost_sum: f64 = 0.0;
-    let mut has_cost = false;
-    let mut native = NativeCompactions::default();
-    let mut cli_version = None;
+struct ClaudeTurnEntry {
+    timestamp: Option<DateTime<Utc>>,
+    usage: TokenUsage,
+    context: Option<ContextOccupancy>,
+    model: Option<String>,
+    after_compact_boundary: bool,
+}
 
-    for line in text.lines() {
-        let Ok(obj) = serde_json::from_str::<Value>(line) else {
-            continue;
-        };
+#[derive(Default)]
+struct ClaudeTranscriptAccumulator {
+    cost_sum: f64,
+    has_cost: bool,
+    cli_version: Option<String>,
+    pending_compact_boundary: bool,
+    entries: Vec<ClaudeTurnEntry>,
+    index_by_id: HashMap<String, usize>,
+    last_model: Option<String>,
+}
+
+impl ClaudeTranscriptAccumulator {
+    fn push_line(&mut self, obj: &Value) {
         if let Some(version) = obj.get("version").and_then(Value::as_str) {
-            cli_version = Some(version.to_owned());
+            self.cli_version = Some(version.to_owned());
         }
         if obj.get("type").and_then(Value::as_str) == Some("system")
             && obj.get("subtype").and_then(Value::as_str) == Some("compact_boundary")
         {
-            native.pending = true;
+            self.pending_compact_boundary = true;
         }
         if let Some(cost) = obj.get("costUSD").and_then(Value::as_f64) {
-            cost_sum += cost;
-            has_cost = true;
+            self.cost_sum += cost;
+            self.has_cost = true;
         }
         let Some(msg) = obj.get("message").and_then(Value::as_object) else {
-            continue;
+            return;
         };
         let Some(usage) = msg.get("usage").and_then(Value::as_object) else {
-            continue;
+            return;
         };
-
-        let uncached = usage
-            .get("input_tokens")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        let cache_read = usage
-            .get("cache_read_input_tokens")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        let total_cache_create = usage
-            .get("cache_creation_input_tokens")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        let cache_creation = usage.get("cache_creation").and_then(Value::as_object);
-        let five_min_write = cache_creation
-            .and_then(|c| c.get("ephemeral_5m_input_tokens"))
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        let one_hour_write = cache_creation
-            .and_then(|c| c.get("ephemeral_1h_input_tokens"))
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        let write_unknown =
-            total_cache_create.saturating_sub(five_min_write.saturating_add(one_hour_write));
-        let output = usage
-            .get("output_tokens")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        let reasoning_output = usage
-            .get("output_tokens_details")
-            .and_then(|d| d.get("thinking_tokens"))
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-
-        let turn_usage = TokenUsage {
-            uncached_input: uncached,
-            cache_read,
-            cache_write_5m: five_min_write,
-            cache_write_1h: one_hour_write,
-            cache_write_unknown: write_unknown,
-            output,
-            reasoning_output,
-        };
+        let turn_usage = parse_claude_usage(usage);
         let model_name = msg.get("model").and_then(Value::as_str);
         if model_name == Some("<synthetic>") && turn_usage.total_input() == 0 {
-            continue;
+            return;
+        }
+        if let Some(model) = model_name {
+            self.last_model = Some(model.to_owned());
         }
         let ts = obj.get("timestamp").and_then(parse_timestamp);
         let ctx_tokens = turn_usage.total_input();
         let ctx = (ctx_tokens > 0).then_some(ContextOccupancy {
             context_tokens: ctx_tokens,
             context_window: claude_context_window(
-                model_name.or(summary.model.as_deref()),
+                model_name.or(self.last_model.as_deref()),
                 ctx_tokens,
             ),
         });
-        if let Some(context) = ctx {
-            native.record(&mut summary, model_name, cli_version.as_deref(), context);
-        }
-        summary.record_turn(ts, turn_usage, ctx);
-        if let Some(model) = model_name {
-            summary.model = Some(model.to_owned());
-        }
+        let dedup_id = msg
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                obj.get("requestId")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+            });
+        self.upsert_entry(dedup_id, ts, turn_usage, ctx, model_name);
     }
 
-    summary.reported_cost_usd = has_cost.then_some(cost_sum);
-    (summary.turns > 0).then_some(summary)
+    fn upsert_entry(
+        &mut self,
+        dedup_id: Option<&str>,
+        ts: Option<DateTime<Utc>>,
+        turn_usage: TokenUsage,
+        ctx: Option<ContextOccupancy>,
+        model_name: Option<&str>,
+    ) {
+        if let Some(id) = dedup_id
+            && let Some(&existing_idx) = self.index_by_id.get(id)
+        {
+            let existing = &mut self.entries[existing_idx];
+            if turn_usage.output >= existing.usage.output
+                && turn_usage.total_input() >= existing.usage.total_input()
+            {
+                existing.usage = turn_usage;
+                existing.context = ctx.or(existing.context);
+                if ts.is_some() {
+                    existing.timestamp = ts;
+                }
+            }
+            if existing.model.is_none() {
+                existing.model = model_name.map(str::to_owned);
+            }
+            if std::mem::take(&mut self.pending_compact_boundary) {
+                existing.after_compact_boundary = true;
+            }
+            return;
+        }
+
+        let entry_idx = self.entries.len();
+        if let Some(id) = dedup_id {
+            self.index_by_id.insert(id.to_owned(), entry_idx);
+        }
+        self.entries.push(ClaudeTurnEntry {
+            timestamp: ts,
+            usage: turn_usage,
+            context: ctx,
+            model: model_name.map(str::to_owned),
+            after_compact_boundary: std::mem::take(&mut self.pending_compact_boundary),
+        });
+    }
+
+    fn finish(self, session_id: &str) -> Option<SessionTelemetrySummary> {
+        let mut summary = SessionTelemetrySummary {
+            session_id: session_id.to_owned(),
+            parser_revision: CURRENT_PARSER_REVISION,
+            ..SessionTelemetrySummary::default()
+        };
+        let mut native = NativeCompactions::default();
+        for entry in self.entries {
+            if entry.after_compact_boundary {
+                native.pending = true;
+            }
+            if let Some(context) = entry.context {
+                native.record(
+                    &mut summary,
+                    entry.model.as_deref(),
+                    self.cli_version.as_deref(),
+                    context,
+                );
+            }
+            summary.record_turn(entry.timestamp, entry.usage, entry.context);
+            if let Some(model) = entry.model {
+                summary.model = Some(model);
+            }
+        }
+        summary.harness_version = self.cli_version;
+        summary.sanitize_compactions();
+        summary.reported_cost_usd = self.has_cost.then_some(self.cost_sum);
+        (summary.turns > 0).then_some(summary)
+    }
+}
+
+fn parse_claude_usage(usage: &serde_json::Map<String, Value>) -> TokenUsage {
+    let uncached = usage
+        .get("input_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let cache_read = usage
+        .get("cache_read_input_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let total_cache_create = usage
+        .get("cache_creation_input_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let cache_creation = usage.get("cache_creation").and_then(Value::as_object);
+    let five_min_write = cache_creation
+        .and_then(|c| c.get("ephemeral_5m_input_tokens"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let one_hour_write = cache_creation
+        .and_then(|c| c.get("ephemeral_1h_input_tokens"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let write_unknown =
+        total_cache_create.saturating_sub(five_min_write.saturating_add(one_hour_write));
+    let output = usage
+        .get("output_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let reasoning_output = usage
+        .get("output_tokens_details")
+        .and_then(|d| d.get("thinking_tokens"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    TokenUsage {
+        uncached_input: uncached,
+        cache_read,
+        cache_write_5m: five_min_write,
+        cache_write_1h: one_hour_write,
+        cache_write_unknown: write_unknown,
+        output,
+        reasoning_output,
+    }
+}
+
+/// Parses Claude Code project `.jsonl` transcript bytes into a session telemetry summary.
+///
+/// Streaming content blocks belonging to the same API response share `message.id` or `requestId`
+/// and repeat the same `usage` object; those rows are merged into a single turn so totals and
+/// per-turn histories are never inflated.
+#[must_use]
+pub fn parse_claude_transcript_bytes(
+    session_id: &str,
+    bytes: &[u8],
+) -> Option<SessionTelemetrySummary> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let mut acc = ClaudeTranscriptAccumulator::default();
+    for line in text.lines() {
+        if let Ok(obj) = serde_json::from_str::<Value>(line) {
+            acc.push_line(&obj);
+        }
+    }
+    acc.finish(session_id)
 }
 
 /// Parses Codex CLI rollout `.jsonl` bytes into a session telemetry summary.
@@ -292,6 +391,7 @@ pub fn parse_codex_rollout_bytes(
     let text = std::str::from_utf8(bytes).ok()?;
     let mut summary = SessionTelemetrySummary {
         session_id: session_id.to_owned(),
+        parser_revision: CURRENT_PARSER_REVISION,
         ..SessionTelemetrySummary::default()
     };
     let mut last_total_seen: Option<u64> = None;
@@ -389,6 +489,8 @@ pub fn parse_codex_rollout_bytes(
         summary.record_turn(ts, turn_usage, Some(context));
     }
 
+    summary.harness_version = cli_version;
+    summary.sanitize_compactions();
     (summary.turns > 0).then_some(summary)
 }
 
@@ -401,13 +503,22 @@ pub fn parse_agy_transcript_bytes(
     let text = std::str::from_utf8(bytes).ok()?;
     let mut summary = SessionTelemetrySummary {
         session_id: session_id.to_owned(),
+        parser_revision: CURRENT_PARSER_REVISION,
         ..SessionTelemetrySummary::default()
     };
+    let mut cli_version = None;
 
     for line in text.lines() {
         let Ok(obj) = serde_json::from_str::<Value>(line) else {
             continue;
         };
+        if let Some(version) = obj
+            .get("cli_version")
+            .or_else(|| obj.get("version"))
+            .and_then(Value::as_str)
+        {
+            cli_version = Some(version.to_owned());
+        }
         let input = obj.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
         let cache_read = obj
             .get("cache_read_tokens")
@@ -445,6 +556,8 @@ pub fn parse_agy_transcript_bytes(
         );
     }
 
+    summary.harness_version = cli_version;
+    summary.sanitize_compactions();
     (summary.turns > 0).then_some(summary)
 }
 
@@ -457,16 +570,25 @@ pub fn parse_copilot_events_bytes(
     let text = std::str::from_utf8(bytes).ok()?;
     let mut summary = SessionTelemetrySummary {
         session_id: session_id.to_owned(),
+        parser_revision: CURRENT_PARSER_REVISION,
         ..SessionTelemetrySummary::default()
     };
     let mut current_window: Option<u64> = None;
     let mut ttft_sum: u128 = 0;
     let mut ttft_count: u64 = 0;
+    let mut cli_version = None;
 
     for line in text.lines() {
         let Ok(obj) = serde_json::from_str::<Value>(line) else {
             continue;
         };
+        if let Some(version) = obj
+            .get("cliVersion")
+            .or_else(|| obj.get("version"))
+            .and_then(Value::as_str)
+        {
+            cli_version = Some(version.to_owned());
+        }
         let Some(event_type) = obj.get("type").and_then(Value::as_str) else {
             continue;
         };
@@ -524,6 +646,8 @@ pub fn parse_copilot_events_bytes(
     if summary.turns == 0 {
         return None;
     }
+    summary.harness_version = cli_version;
+    summary.sanitize_compactions();
     summary.avg_ttft_ms = u64::try_from(ttft_sum.checked_div(u128::from(ttft_count)).unwrap_or(0))
         .ok()
         .filter(|_| ttft_count > 0);
@@ -840,5 +964,54 @@ mod tests {
             parsed.latest_context.and_then(|c| c.context_window),
             Some(128_000)
         );
+    }
+
+    #[test]
+    fn claude_parser_deduplicates_streaming_blocks_by_message_id_and_captures_version() {
+        let jsonl = concat!(
+            r#"{"version":"2.1.332","timestamp":"2026-12-01T18:48:09.000Z","requestId":"req_1","message":{"id":"msg_1","model":"claude-sonnet-5-5","usage":{"input_tokens":2,"cache_creation_input_tokens":27069,"cache_read_input_tokens":30397,"output_tokens":10,"cache_creation":{"ephemeral_1h_input_tokens":27069,"ephemeral_5m_input_tokens":0}}}}"#,
+            "\n",
+            r#"{"version":"2.1.332","timestamp":"2026-12-01T18:48:09.500Z","requestId":"req_1","message":{"id":"msg_1","model":"claude-sonnet-5-5","usage":{"input_tokens":2,"cache_creation_input_tokens":27069,"cache_read_input_tokens":30397,"output_tokens":495,"cache_creation":{"ephemeral_1h_input_tokens":27069,"ephemeral_5m_input_tokens":0}}}}"#,
+            "\n",
+            r#"{"version":"2.1.332","timestamp":"2026-12-01T18:49:00.000Z","requestId":"req_2","message":{"id":"msg_2","model":"claude-sonnet-5-5","usage":{"input_tokens":5,"cache_creation_input_tokens":1500,"cache_read_input_tokens":57468,"output_tokens":200,"cache_creation":{"ephemeral_1h_input_tokens":1500,"ephemeral_5m_input_tokens":0}}}}"#,
+            "\n"
+        );
+        let parsed = parse_claude_transcript_bytes("ses-dedup", jsonl.as_bytes()).expect("parsed");
+        assert_eq!(parsed.turns, 2);
+        assert_eq!(parsed.usage.cache_read, 30_397 + 57_468);
+        assert_eq!(parsed.usage.cache_write_1h, 27_069 + 1_500);
+        assert_eq!(parsed.usage.output, 495 + 200);
+        assert_eq!(parsed.harness_version.as_deref(), Some("2.1.332"));
+        assert_eq!(parsed.parser_revision, CURRENT_PARSER_REVISION);
+    }
+
+    #[test]
+    fn sanitize_compactions_drops_rebound_and_high_hit_rewind_and_shifts_opencode_summary() {
+        let opencode = concat!(
+            r#"{"messages":["#,
+            r#"{"modelID":"big-pickle","tokens":{"input":1000,"output":100,"cache":{"read":140000,"write":0}}},"#,
+            r#"{"modelID":"big-pickle","summary":true,"tokens":{"input":14400,"output":2500,"cache":{"read":0,"write":0}}},"#,
+            r#"{"modelID":"big-pickle","tokens":{"input":52000,"output":150,"cache":{"read":0,"write":0}}}"#,
+            r#"]}"#
+        );
+        let parsed_oc = parse_opencode_export_bytes("oc-sum", opencode.as_bytes()).expect("oc");
+        assert_eq!(parsed_oc.compaction_count(), 1);
+        assert!(!parsed_oc.turn_history[1].compacted);
+        assert!(parsed_oc.turn_history[1].is_summary_turn);
+        assert!(parsed_oc.turn_history[2].compacted);
+        assert_eq!(parsed_oc.latest_post_compact_tokens(), Some(52_000));
+
+        // Transient rebound (140k -> 30k -> 135k) must not count as a compaction.
+        let agy_rebound = concat!(
+            r#"{"model":"gemini-4-hydrogen-medium","input_tokens":5000,"cache_read_tokens":135000,"output_tokens":200}"#,
+            "\n",
+            r#"{"model":"gemini-4-hydrogen-medium","input_tokens":30000,"cache_read_tokens":0,"output_tokens":100}"#,
+            "\n",
+            r#"{"model":"gemini-4-hydrogen-medium","input_tokens":5000,"cache_read_tokens":130000,"output_tokens":200}"#,
+            "\n"
+        );
+        let parsed_rebound =
+            parse_agy_transcript_bytes("agy-reb", agy_rebound.as_bytes()).expect("rebound");
+        assert_eq!(parsed_rebound.compaction_count(), 0);
     }
 }

@@ -12,6 +12,7 @@ pub mod router;
 pub mod session;
 pub mod task;
 pub mod telemetry;
+pub mod telemetry_provenance;
 pub mod usage;
 
 pub use account::{
@@ -46,6 +47,11 @@ pub use telemetry::{
     CostBasis, DEFAULT_BRT_PAYBACK_TURNS, DeferReason, ModelProfileOverride, ModelTelemetryProfile,
     SessionTelemetrySummary, SessionTurnPoint, TokenUsage, TurnRecord, TurnTiming,
     default_model_profile, evaluate_compaction, model_profile_key,
+};
+pub use telemetry_provenance::{
+    CONTEXT_BAND_100K, CONTEXT_BAND_200K, CONTEXT_BAND_272K, CONTEXT_BAND_500K,
+    CURRENT_PARSER_REVISION, CacheMissKind, ContextBandTokens, PlanKind, QuotaBurnSample,
+    TelemetryProvenance,
 };
 pub use usage::{
     Metric, MetricPeriod, MetricReading, MetricRole, MetricScope, Money, PaidUsageOffer,

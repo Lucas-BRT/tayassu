@@ -1,5 +1,6 @@
 use crate::app::{App, Execute};
 use crate::integrations::shell::probe_target_candidates;
+use crate::ops::telemetry::{collect_telemetry_for, default_max_sessions};
 use crate::probing::probe_accounts;
 use anyhow::{Result, bail};
 use clap::Args;
@@ -65,6 +66,9 @@ impl Execute for Probe {
             Some(out),
             &mut |_| {},
         )?;
+        // Pair freshly probed quota readings with exact token deltas into telemetry & ledger.
+        let filter = (targets.len() == 1).then(|| &targets[0].id);
+        let _ = collect_telemetry_for(&app.config, &app.paths, filter, default_max_sessions());
         Ok(())
     }
 }
