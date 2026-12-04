@@ -16,6 +16,8 @@ use toly_core::{
 const DAYS_FROM_HOURS: i64 = 48;
 /// Most windows named in one line.
 const MAX_NAMED_WINDOWS: usize = 2;
+/// Compact bar width for multi-bucket Home detail lines.
+const DETAIL_BAR_WIDTH: usize = 5;
 /// Width of the window name before its bar.
 const NAME_WIDTH: usize = 18;
 
@@ -146,6 +148,42 @@ pub(super) fn windows_left(
     (!named.is_empty()).then(|| named.join(", "))
 }
 
+/// All active quota windows across all model buckets, showing bars and bucket names when
+/// an account tracks multiple model families (e.g. `agy`: `gemini` and `claude`).
+pub(super) fn all_buckets_left(status: &AccountStatus, now: DateTime<Utc>) -> Option<String> {
+    let default_bucket = ModelBucket::default_bucket();
+    let active: Vec<&QuotaWindow> = status
+        .windows
+        .iter()
+        .filter(|window| window.remaining.is_some())
+        .filter(|window| window.resets_at.is_none_or(|reset| reset > now))
+        .collect();
+    if active.is_empty() {
+        return None;
+    }
+    let has_named_bucket = active.iter().any(|window| window.bucket != default_bucket);
+    if !has_named_bucket {
+        return windows_left(status, &default_bucket, now);
+    }
+    let parts: Vec<String> = active
+        .into_iter()
+        .filter_map(|window| {
+            let remaining = window.remaining?;
+            let bar = quota_bar(remaining.value(), DETAIL_BAR_WIDTH);
+            let period = match window.period() {
+                Some(period) => period.label(),
+                None => &window.window_name,
+            };
+            if window.bucket == default_bucket {
+                Some(format!("{period} {bar} {remaining} left"))
+            } else {
+                Some(format!("{} {period} {bar} {remaining} left", window.bucket))
+            }
+        })
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(" | "))
+}
+
 pub(super) fn summarize_buckets(status: Option<&AccountStatus>, now: DateTime<Utc>) -> Vec<String> {
     let Some(st) = status else {
         return vec!["unknown".to_owned()];
@@ -274,6 +312,11 @@ fn window_line(
     ])
 }
 
+fn quota_bar(pct: u8, width: usize) -> String {
+    let filled = usize::from(pct) * width / usize::from(toly_core::MAX_REMAINING_PERCENT);
+    format!("{}{}", "█".repeat(filled), "░".repeat(width - filled))
+}
+
 /// The bar, colour and words for what is left.
 fn bar_of(
     remaining: Option<toly_core::RemainingPercent>,
@@ -289,13 +332,7 @@ fn bar_of(
         },
         |value| {
             let pct = value.value();
-            let filled =
-                usize::from(pct) * QUOTA_BAR_WIDTH / usize::from(toly_core::MAX_REMAINING_PERCENT);
-            let bar = format!(
-                "{}{}",
-                "█".repeat(filled),
-                "░".repeat(QUOTA_BAR_WIDTH - filled)
-            );
+            let bar = quota_bar(pct, QUOTA_BAR_WIDTH);
             let style = if pct < QUOTA_CRITICAL_PERCENT {
                 theme.danger()
             } else if pct < QUOTA_LOW_PERCENT {
@@ -306,4 +343,41 @@ fn bar_of(
             (bar, style, format!("{value} left"))
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use toly_core::RemainingPercent;
+
+    #[test]
+    fn all_buckets_left_shows_all_families_even_when_one_is_zero() {
+        let now = Utc::now();
+        let future = now + TimeDelta::hours(2);
+        let mut status = AccountStatus::empty("lucas-agy".parse().expect("id"));
+        status.windows.push(QuotaWindow {
+            bucket: "gemini".parse().expect("bucket"),
+            window_name: "weekly".to_owned(),
+            remaining: RemainingPercent::rounded_up(0.0),
+            resets_at: Some(future),
+        });
+        status.windows.push(QuotaWindow {
+            bucket: "claude".parse().expect("bucket"),
+            window_name: "5h".to_owned(),
+            remaining: RemainingPercent::rounded_up(30.0),
+            resets_at: Some(future),
+        });
+        status.windows.push(QuotaWindow {
+            bucket: "claude".parse().expect("bucket"),
+            window_name: "weekly".to_owned(),
+            remaining: RemainingPercent::rounded_up(65.0),
+            resets_at: Some(future),
+        });
+
+        let summary = all_buckets_left(&status, now).expect("summary");
+        assert_eq!(
+            summary,
+            "gemini week ░░░░░ 0% left | claude 5h █░░░░ 30% left | claude week ███░░ 65% left"
+        );
+    }
 }

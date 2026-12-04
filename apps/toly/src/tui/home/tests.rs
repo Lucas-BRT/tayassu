@@ -933,7 +933,13 @@ fn detail_falls_back_to_active_window_bucket_instead_of_unmeasured() {
     }
     let model = world.model();
     assert!(!model.herd[0].detail.contains("quota unmeasured"));
-    assert!(model.herd[0].detail.contains("5h 72% left"));
+    assert!(
+        model.herd[0]
+            .detail
+            .contains("gemini-pro 5h ███░░ 72% left"),
+        "detail was: {}",
+        model.herd[0].detail
+    );
 }
 
 proptest::proptest! {
