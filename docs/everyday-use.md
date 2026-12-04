@@ -146,6 +146,7 @@ it is reached from there.
 
 ### Home
 
+With full motion, ready armadillos take a few steps on arrival and then settle.
 Each enabled account is one armadillo. The first account you connected is the main
 one and always stays; the others show five at a time. Its posture gives the
 state: open is ready, a ball is cooling down or out of quota, peeking needs a
