@@ -662,6 +662,12 @@ impl Default for ModelTelemetryProfile {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ModelProfileOverride {
+    /// Optional per-model autocompact mode override (`native`, `observe`, or `adaptive`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<AutocompactMode>,
+    /// True when this entry was written by auto-calibration rather than manual user edits.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_calibrated: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -727,7 +733,8 @@ impl ModelProfileOverride {
     /// True when no field has been overridden.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
-        self.context_window.is_none()
+        self.mode.is_none()
+            && self.context_window.is_none()
             && self.long_context_cliff.is_none()
             && self.long_context_input_mult.is_none()
             && self.long_context_output_mult.is_none()
