@@ -138,10 +138,11 @@ impl tui::Host for DashHost<'_> {
     }
 
     fn doctor(&mut self) -> Result<Vec<CheckItem>> {
-        self.app.config =
-            AppConfig::load(&self.app.paths.config_file).context("failed to load config.toml")?;
-        let mut findings =
-            DoctorReport::run(&self.app.config.accounts, &self.app.paths).into_items();
+        let (config, report) = DoctorReport::run_diagnostic(&self.app.paths);
+        if let Some(config) = config {
+            self.app.config = config;
+        }
+        let mut findings = report.into_items();
         for finding in &mut findings {
             finding.message = shorten_home(&finding.message, &self.app.paths.home_dir);
         }
