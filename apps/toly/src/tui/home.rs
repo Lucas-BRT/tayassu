@@ -80,8 +80,9 @@ impl HomeState {
         if self.typing {
             return model.search(&self.query);
         }
-        let other = self.other_account(model);
-        other
+        model
+            .herd
+            .get(self.member(model))
             .map_or(&model.suggestions, |member| &member.actions)
             .iter()
             .collect()

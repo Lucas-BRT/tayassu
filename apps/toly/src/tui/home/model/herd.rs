@@ -1,5 +1,7 @@
 //! The accounts as armadillos: how each one stands and what can be done with it.
 
+use crate::run::agents::AgentRoute;
+use crate::tui::QUOTA_LOW_PERCENT;
 use crate::tui::home::model::JUST_CONNECTED;
 use crate::tui::home::model::login_entry;
 use crate::tui::home::model::{Action, Entry, HomeData, Member, Reading};
@@ -48,14 +50,21 @@ impl<'a> HomeData<'a> {
                     _ => by_position,
                 };
                 let (posture, state) = self.posture(reading);
+                let recommended_route = self.routes.first().filter(|route| {
+                    route
+                        .selection
+                        .as_ref()
+                        .is_ok_and(|selection| selection.account.id == account.id)
+                });
                 Member {
                     id: account.id.clone(),
                     provider: account.provider,
                     coat,
                     posture,
                     state,
+                    balloon: self.balloon(reading, recommended_route.is_some()),
                     detail: self.detail(reading, state),
-                    actions: self.account_actions(reading, readings),
+                    actions: self.account_actions(reading, readings, recommended_route),
                 }
             })
             .collect()
@@ -74,20 +83,104 @@ impl<'a> HomeData<'a> {
             AccountHealth::Cooling(left) => parts
                 .extend(left.map(|left| format!("back in {}", toly_core::format_countdown(left)))),
             _ => parts.push(
-                reading
-                    .status
-                    .and_then(|status| {
-                        windows_left(status, &ModelBucket::default_bucket(), self.now)
-                    })
+                self.account_windows_left(reading)
                     .unwrap_or_else(|| "quota unmeasured".to_owned()),
             ),
         }
         parts.join(" | ")
     }
 
-    fn account_actions(&self, reading: &Reading<'_>, readings: &[Reading<'_>]) -> Vec<Entry> {
+    fn route_bucket(&self, reading: &Reading<'a>) -> Option<&'a ModelBucket> {
+        self.routes
+            .iter()
+            .filter_map(|route| route.selection.as_ref().ok())
+            .find(|selection| selection.account.id == reading.account.id)
+            .map(|selection| &selection.bucket)
+    }
+
+    fn first_active_window_bucket(&self, status: &'a AccountStatus) -> Option<&'a ModelBucket> {
+        status
+            .windows
+            .iter()
+            .find(|w| w.remaining.is_some() && w.resets_at.is_none_or(|r| r > self.now))
+            .map(|w| &w.bucket)
+    }
+
+    fn account_bucket(&self, reading: &Reading<'a>) -> Option<&'a ModelBucket> {
+        self.route_bucket(reading).or_else(|| {
+            reading
+                .status
+                .and_then(|s| self.first_active_window_bucket(s))
+        })
+    }
+
+    fn account_windows_left(&self, reading: &Reading<'a>) -> Option<String> {
+        let status = reading.status?;
+        let default = ModelBucket::default_bucket();
+        self.route_bucket(reading)
+            .and_then(|bucket| windows_left(status, bucket, self.now))
+            .or_else(|| windows_left(status, &default, self.now))
+            .or_else(|| {
+                self.first_active_window_bucket(status)
+                    .and_then(|bucket| windows_left(status, bucket, self.now))
+            })
+    }
+
+    fn balloon(&self, reading: &Reading<'_>, is_recommended: bool) -> Option<String> {
+        match reading.health {
+            AccountHealth::AuthRequired => Some("I'm logged out. Enter signs me in.".to_owned()),
+            AccountHealth::ProbeError => Some("Last probe failed.".to_owned()),
+            AccountHealth::Cooling(left) => Some(left.map_or_else(
+                || "Cooling down right now.".to_owned(),
+                |duration| {
+                    format!(
+                        "Resting — back in {}.",
+                        toly_core::format_countdown(duration)
+                    )
+                },
+            )),
+            AccountHealth::Exhausted => Some("Out of quota for now.".to_owned()),
+            AccountHealth::Disabled => None,
+            AccountHealth::Unknown | AccountHealth::Partial | AccountHealth::Ready => {
+                let low = reading.status.and_then(|status| {
+                    let bucket = self
+                        .account_bucket(reading)
+                        .cloned()
+                        .unwrap_or_else(ModelBucket::default_bucket);
+                    let left = status.lowest_remaining_percent(&bucket, self.now)?;
+                    (left.value() < QUOTA_LOW_PERCENT).then(|| format!("Running low: {left} left."))
+                });
+                if low.is_some() {
+                    return low;
+                }
+                let just_connected = reading
+                    .account
+                    .connected_at
+                    .is_some_and(|at| self.now.signed_duration_since(at) < JUST_CONNECTED);
+                if just_connected {
+                    return Some("Just rolled in — ready!".to_owned());
+                }
+                if is_recommended {
+                    return Some(self.update.map_or_else(
+                        || "Ready to roll.".to_owned(),
+                        |version| format!("toly {version} is out. Run: toly update"),
+                    ));
+                }
+                None
+            }
+        }
+    }
+
+    fn account_actions(
+        &self,
+        reading: &Reading<'_>,
+        readings: &[Reading<'_>],
+        recommended_route: Option<&AgentRoute>,
+    ) -> Vec<Entry> {
         let id = reading.account.id.clone();
-        let first = if reading.health == AccountHealth::AuthRequired {
+        let first = if let Some(route) = recommended_route {
+            self.run_entry(route)
+        } else if reading.health == AccountHealth::AuthRequired {
             login_entry(id.clone())
         } else {
             Entry::new(
