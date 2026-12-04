@@ -20,5 +20,5 @@
 │                                                                              │
 │                                                                              │
 │──────────────────────────────────────────────────────────────────────────────│
-│ j/k choose  enter select  r probe  m models  g scope  ? help  esc back       │
+│ j/k choose  enter select  r probe  m models  ? help  esc back                │
 ╰──────────────────────────────────────────────────────────────────────────────╯

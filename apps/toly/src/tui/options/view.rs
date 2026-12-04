@@ -174,8 +174,13 @@ impl OptionsFrame<'_> {
     }
 
     pub(in crate::tui) fn render(&self, frame: &mut Frame<'_>) {
-        let mut keys = vec![("tab", "next"), ("left/right", "change")];
-        keys.extend([("space", "toggle"), ("enter", "confirm"), ("esc", "back")]);
+        let mut keys = vec![("tab", "next")];
+        if self.state.focus == Field::Arguments {
+            keys.push(("type", "edit"));
+        } else {
+            keys.extend([("left/right", "change"), ("space", "toggle")]);
+        }
+        keys.extend([("enter", "confirm"), ("esc", "back")]);
         let body = stage(framed(frame, "toly > Run", &keys, self.theme), FRAMED_ROWS);
         let theme = self.theme;
         let lines = [

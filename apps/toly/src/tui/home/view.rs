@@ -35,7 +35,7 @@ const HELP_KEYS: &[(&str, &str)] = &[
     ("any text", "search accounts and actions"),
     ("tab", "focus the prompt, complete a command"),
     ("esc", "clear; back to the recommendation"),
-    ("? or esc", "close this help"),
+    ("? / q / esc", "close this help"),
     ("ctrl+c", "quit"),
 ];
 

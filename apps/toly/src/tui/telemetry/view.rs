@@ -28,7 +28,7 @@ const PERCENT_MAX: f64 = 100.0;
 /// Key hints shown in the telemetry observer help overlay.
 const KEYS: &[(&str, &str)] = &[
     ("v", "toggle Live / Captured view"),
-    ("tab, g, h/l", "switch panes or grouping"),
+    ("tab, g, h/l", "switch panes, view, or grouping"),
     ("j k, up/down", "select row / group"),
     ("Home End", "first or last item"),
     ("r", "refresh local telemetry"),

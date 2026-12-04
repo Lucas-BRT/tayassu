@@ -20,5 +20,5 @@
 │                                                                              │
 │                                                                              │
 │──────────────────────────────────────────────────────────────────────────────│
-│ tab next  left/right change  space toggle  enter confirm  esc back           │
+│ tab next  type edit  enter confirm  esc back                                 │
 ╰──────────────────────────────────────────────────────────────────────────────╯

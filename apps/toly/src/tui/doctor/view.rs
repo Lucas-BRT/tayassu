@@ -120,10 +120,21 @@ impl DoctorFrame<'_> {
             .take(rows)
             .map(|(at, finding)| {
                 let selected = at == self.state.line;
+                let subject = if finding.subject.chars().count() > SUBJECT_WIDTH {
+                    let mut clipped: String = finding
+                        .subject
+                        .chars()
+                        .take(SUBJECT_WIDTH.saturating_sub(1))
+                        .collect();
+                    clipped.push('…');
+                    clipped
+                } else {
+                    finding.subject.clone()
+                };
                 let text = format!(
                     "{:<6}{:<SUBJECT_WIDTH$} {}",
                     tag(finding.level),
-                    finding.subject,
+                    subject,
                     finding.message
                 );
                 let line = choice_line(self.theme, selected, &text);
