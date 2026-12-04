@@ -7,19 +7,13 @@ pub(super) mod view;
 
 use crate::run::agents::AgentTarget;
 use crate::run::routing::RunRequest;
+use crate::tui::view::{SELECTION_POLICIES, TextInput, TextKeyOutcome, cycled, is_ctrl_c, stepped};
 use crossterm::event::{KeyCode, KeyModifiers};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use toly_core::{
     AccountConfig, AccountId, AccountStatus, ChainName, ModelBucket, ProviderKind, SelectionPolicy,
 };
-
-/// The policies a run may ask for, besides leaving the choice to the configuration.
-const POLICIES: [SelectionPolicy; 3] = [
-    SelectionPolicy::Priority,
-    SelectionPolicy::MostQuota,
-    SelectionPolicy::SoonestReset,
-];
 
 /// What there is to choose from.
 #[derive(Debug, Clone, Copy)]
@@ -125,14 +119,24 @@ impl Field {
         Self::Cancel,
     ];
 
+    const BUTTONS: [Self; 3] = [Self::Launch, Self::DryRun, Self::Cancel];
+
     fn neighbour(self, forward: bool) -> Self {
-        let count = Self::ORDER.len();
         let at = Self::ORDER.iter().position(|&f| f == self).unwrap_or(0);
-        Self::ORDER[(at + if forward { 1 } else { count - 1 }) % count]
+        Self::ORDER[stepped(at, Self::ORDER.len(), forward)]
+    }
+
+    fn button_neighbour(self, forward: bool) -> Self {
+        let at = Self::BUTTONS.iter().position(|&f| f == self).unwrap_or(0);
+        Self::BUTTONS[stepped(at, Self::BUTTONS.len(), forward)]
     }
 
     const fn is_button(self) -> bool {
         matches!(self, Self::Launch | Self::DryRun | Self::Cancel)
+    }
+
+    const fn is_toggle(self) -> bool {
+        matches!(self, Self::Failover | Self::RequireQuota)
     }
 }
 
@@ -166,17 +170,18 @@ impl DryRunState {
 
     /// Handles one key. "Back" and `esc` return to the options.
     pub(super) fn handle_key(&mut self, code: KeyCode, modifiers: KeyModifiers) -> OptionsEffect {
+        if is_ctrl_c(code, modifiers) {
+            return OptionsEffect::Quit;
+        }
         if modifiers.contains(KeyModifiers::CONTROL) {
-            return if code == KeyCode::Char('c') {
-                OptionsEffect::Quit
-            } else {
-                OptionsEffect::None
-            };
+            return OptionsEffect::None;
         }
         let last = self.rows.len().saturating_sub(view::DRY_RUN_ROWS);
         match code {
             KeyCode::Down | KeyCode::Char('j') => self.scroll = (self.scroll + 1).min(last),
             KeyCode::Up | KeyCode::Char('k') => self.scroll = self.scroll.saturating_sub(1),
+            KeyCode::Home => self.scroll = 0,
+            KeyCode::End => self.scroll = last,
             KeyCode::Left
             | KeyCode::Right
             | KeyCode::Tab
@@ -199,22 +204,13 @@ pub(super) struct OptionsState {
     model: Option<ModelBucket>,
     /// `None` leaves the policy to the project or the global configuration.
     policy: Option<SelectionPolicy>,
-    arguments: String,
+    arguments: TextInput,
     failover: bool,
     require_quota: bool,
     focus: Field,
+    help: bool,
     /// Why the last choice could not be carried out.
     notice: Option<String>,
-}
-
-/// The element `step` places from `current`, going around.
-fn cycled<T: Clone + PartialEq>(choices: &[T], current: &T, forward: bool) -> T {
-    let count = choices.len();
-    let next = match choices.iter().position(|choice| choice == current) {
-        Some(at) => (at + if forward { 1 } else { count - 1 }) % count,
-        None => 0,
-    };
-    choices.get(next).unwrap_or(current).clone()
 }
 
 impl OptionsState {
@@ -234,10 +230,11 @@ impl OptionsState {
             target,
             model: None,
             policy: None,
-            arguments: String::new(),
+            arguments: TextInput::default(),
             failover: true,
             require_quota: false,
             focus: Field::default(),
+            help: false,
             notice: None,
         })
     }
@@ -251,6 +248,63 @@ impl OptionsState {
         self.notice = Some(notice.into());
     }
 
+    /// The raw argument string being edited.
+    #[cfg(test)]
+    pub(super) fn arguments(&self) -> &str {
+        self.arguments.as_str()
+    }
+
+    /// Context-sensitive footer key hints for the currently focused field.
+    pub(super) fn footer_keys(&self) -> Vec<(&'static str, &'static str)> {
+        if self.focus.is_button() {
+            let enter = match self.focus {
+                Field::Launch => "launch",
+                Field::DryRun => "dry run",
+                Field::Cancel => "cancel",
+                _ => "confirm",
+            };
+            return vec![
+                ("left/right", "button"),
+                ("enter", enter),
+                ("?", "help"),
+                ("esc", "back"),
+            ];
+        }
+        if self.not_applicable(self.focus).is_some() {
+            return vec![
+                ("up/down", "move"),
+                ("enter", "next"),
+                ("?", "help"),
+                ("esc", "back"),
+            ];
+        }
+        if self.focus == Field::Arguments {
+            return vec![
+                ("type", "edit"),
+                ("left/right", "cursor"),
+                ("ctrl+u", "clear"),
+                ("enter", "next"),
+                ("esc", "back"),
+            ];
+        }
+        if self.focus.is_toggle() {
+            return vec![
+                ("up/down", "move"),
+                ("space", "toggle"),
+                ("enter", "toggle"),
+                ("?", "help"),
+                ("esc", "back"),
+            ];
+        }
+        vec![
+            ("up/down", "move"),
+            ("left/right", "change"),
+            ("enter", "next"),
+            ("?", "help"),
+            ("esc", "back"),
+        ]
+    }
+
     /// Why `field` cannot be changed for the chosen target.
     pub(super) fn not_applicable(&self, field: Field) -> Option<&'static str> {
         match (&self.target, field) {
@@ -258,14 +312,14 @@ impl OptionsState {
             (Target::Account(_), Field::Failover) => Some("a named account never fails over"),
             (Target::Account(_), Field::RequireQuota) => Some("not available for a named account"),
             (Target::Chain(_), Field::Agent) => Some("the chain names its agents"),
-            (Target::Chain(_), Field::Model) => Some("the chain names its models"),
+            (Target::Chain(_), Field::Model) => Some("the chain names its model quota groups"),
             _ => None,
         }
     }
 
     /// The arguments for the agent, split as a shell would.
     fn split_arguments(&self) -> Result<Vec<String>, String> {
-        shlex::split(&self.arguments)
+        shlex::split(self.arguments.as_str())
             .ok_or_else(|| "Arguments: a quote or escape is not closed.".to_owned())
     }
 
@@ -324,35 +378,51 @@ impl OptionsState {
                 self.model = cycled(&models, &self.model, forward);
             }
             Field::Policy => {
-                let policies: Vec<_> = std::iter::once(None).chain(POLICIES.map(Some)).collect();
+                let policies: Vec<_> = std::iter::once(None)
+                    .chain(SELECTION_POLICIES.map(Some))
+                    .collect();
                 self.policy = cycled(&policies, &self.policy, forward);
             }
             Field::Failover => self.failover = !self.failover,
             Field::RequireQuota => self.require_quota = !self.require_quota,
             Field::Launch | Field::DryRun | Field::Cancel => {
-                self.focus = self.focus.neighbour(forward);
+                self.focus = self.focus.button_neighbour(forward);
             }
             Field::Arguments => {}
         }
     }
 
-    /// Handles one key. `q` goes back and `j k h l` move, except while typing arguments.
+    /// Handles one key. `q`, `?`, and `j k h l` act as shortcuts except while typing arguments.
     pub(super) fn handle_key(
         &mut self,
         code: KeyCode,
         modifiers: KeyModifiers,
         data: OptionsData<'_>,
     ) -> OptionsEffect {
+        if is_ctrl_c(code, modifiers) {
+            return OptionsEffect::Quit;
+        }
+        if self.help {
+            if matches!(code, KeyCode::Char('?' | 'q') | KeyCode::Esc) {
+                self.help = false;
+            }
+            return OptionsEffect::None;
+        }
         let typing = self.focus == Field::Arguments;
-        if modifiers.contains(KeyModifiers::CONTROL) {
-            return match code {
-                KeyCode::Char('c') => OptionsEffect::Quit,
-                KeyCode::Char('u') if typing => {
-                    self.arguments.clear();
-                    OptionsEffect::None
-                }
-                _ => OptionsEffect::None,
-            };
+        if typing {
+            if self.arguments.handle_key(code, modifiers) != TextKeyOutcome::Ignored {
+                self.notice = None;
+                return OptionsEffect::None;
+            }
+            if modifiers.contains(KeyModifiers::CONTROL) {
+                return OptionsEffect::None;
+            }
+        } else if modifiers.contains(KeyModifiers::CONTROL) {
+            return OptionsEffect::None;
+        }
+        if !typing && code == KeyCode::Char('?') {
+            self.help = true;
+            return OptionsEffect::None;
         }
         let code = match code {
             KeyCode::Char('j') if !typing => KeyCode::Down,
@@ -370,16 +440,13 @@ impl OptionsState {
             KeyCode::Left if !typing => self.change(false, data),
             KeyCode::Right if !typing => self.change(true, data),
             KeyCode::Char(' ') if !typing && !self.focus.is_button() => self.change(true, data),
-            KeyCode::Backspace if typing => {
-                self.arguments.pop();
-            }
-            KeyCode::Char(letter) if typing => self.arguments.push(letter),
             KeyCode::Enter => match self.focus {
                 Field::Launch => return OptionsEffect::Launch,
                 Field::DryRun => return OptionsEffect::DryRun,
                 Field::Cancel => return OptionsEffect::Back,
-                // A toggle flips; any other line confirms what it shows and moves on.
-                Field::Failover | Field::RequireQuota => self.change(true, data),
+                field if field.is_toggle() && self.not_applicable(field).is_none() => {
+                    self.change(true, data);
+                }
                 _ => self.focus = self.focus.neighbour(true),
             },
             _ => {}

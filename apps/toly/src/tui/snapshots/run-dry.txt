@@ -1,15 +1,15 @@
 ╭ toly > Run > Dry run ────────────────────────────────────────────────────────╮
 │                                                                              │
-│   ACCOUNT      claude-work (claude:default)                                  │
-│   WHY          highest-ranked available account                              │
-│   POLICY       most-quota                                                    │
-│   SKIPPED      claude-home: outside routing targets                          │
-│                codex-main: outside routing targets                           │
-│   EXECUTABLE   /usr/local/bin/claude                                         │
-│   ENVIRONMENT  CLAUDE_CONFIG_DIR=/home/user/.local/share/toly/profiles/clau  │
-│                de/claude-work                                                │
-│   ARGUMENTS    ["--resume"]                                                  │
-│                                                                              │
+│   ACCOUNT       claude-work (claude, quota group: default)                   │
+│   WHY           highest-ranked available account                             │
+│   POLICY        most-quota (highest remaining quota first)                   │
+│   QUOTA         cached choice from last recorded quota                       │
+│   SKIPPED       claude-home: outside routing targets                         │
+│                 codex-main: outside routing targets                          │
+│   EXECUTABLE    /usr/local/bin/claude                                        │
+│   ENVIRONMENT   CLAUDE_CONFIG_DIR=/home/user/.local/share/toly/profiles/cla  │
+│                 ude/claude-work                                              │
+│   ARGUMENTS     ["--resume"]                                                 │
 │                                                                              │
 │                                                                              │
 │                                                                              │
@@ -20,5 +20,5 @@
 │                                                                              │
 │ > Launch      Back                                                           │
 │──────────────────────────────────────────────────────────────────────────────│
-│ left/right choose  enter confirm  esc back                                   │
+│ left/right button  enter launch  esc back                                    │
 ╰──────────────────────────────────────────────────────────────────────────────╯
