@@ -392,8 +392,11 @@ pub(super) fn scoped_session_telemetry(
     if !settings.collects_session_telemetry() {
         return None;
     }
-    if let Some(transcript_path) = scope.transcript_path {
-        return parse_transcript_file(account.provider, scope.session_id, transcript_path);
+    if let Some(transcript_path) = scope.transcript_path
+        && let Some(summary) =
+            parse_transcript_file(account.provider, scope.session_id, transcript_path)
+    {
+        return Some(summary);
     }
     let profile = AdapterRegistry
         .adapter_for(account.provider)

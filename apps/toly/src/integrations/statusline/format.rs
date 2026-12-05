@@ -33,6 +33,18 @@ const MILLION_TOKENS: u64 = 1_000_000;
 const THOUSAND_TOKENS: u64 = 1_000;
 /// Number of cells in ASCII and block progress bars.
 const BAR_CELLS: usize = 5;
+/// Sub-cell eighth-block glyphs (`1/8` through `8/8`) for pixel-sharp block bars.
+const EIGHTH_BLOCKS: [char; 8] = ['▏', '▎', '▍', '▌', '▋', '▊', '▉', '█'];
+/// Nerd Font rounded pill left cap (`U+E0B6`).
+const PILL_LEFT_CAP: char = '\u{E0B6}';
+/// Nerd Font rounded pill right cap (`U+E0B4`).
+const PILL_RIGHT_CAP: char = '\u{E0B4}';
+/// Dark warm pill background RGB for the compaction badge.
+const SHIMMER_BG_RGB: (u8, u8, u8) = (46, 33, 14);
+/// Base warm amber foreground RGB for badge edges.
+const SHIMMER_BASE_RGB: (f64, f64, f64) = (245.0, 158.0, 11.0);
+/// Specular highlight white-gold RGB peak for badge center.
+const SHIMMER_PEAK_RGB: (f64, f64, f64) = (255.0, 250.0, 224.0);
 
 /// Semantic severity of a quota window, always derived from remaining percentage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,6 +73,7 @@ pub(crate) enum SegmentTone {
     Accent,
     Healthy,
     Low,
+    Shimmer,
     Critical,
     Muted,
     Plain,
@@ -274,7 +287,7 @@ impl StatusLineModel {
                 let tone = if settings.color == StatuslineColor::None {
                     SegmentTone::Plain
                 } else {
-                    SegmentTone::Low
+                    SegmentTone::Shimmer
                 };
                 let mut details = Vec::new();
                 if settings.show_compact_savings {
@@ -702,6 +715,26 @@ const fn displayed_percent(remaining: u8, direction: StatuslineDirection) -> u8 
 }
 
 fn render_bar(percent: u8, open: char, filled_ch: char, empty_ch: char, close: char) -> String {
+    if filled_ch == '█' && open == '\0' && close == '\0' {
+        let total_eighths = BAR_CELLS * EIGHTH_BLOCKS.len();
+        let filled_eighths = ((usize::from(percent) * total_eighths
+            + usize::from(MAX_REMAINING_PERCENT) / 2)
+            / usize::from(MAX_REMAINING_PERCENT))
+        .min(total_eighths);
+        let full_cells = filled_eighths / EIGHTH_BLOCKS.len();
+        let rem_eighth = filled_eighths % EIGHTH_BLOCKS.len();
+        let mut bar = String::with_capacity(BAR_CELLS * 4);
+        for idx in 0..BAR_CELLS {
+            if idx < full_cells {
+                bar.push(EIGHTH_BLOCKS[EIGHTH_BLOCKS.len() - 1]);
+            } else if idx == full_cells && rem_eighth > 0 {
+                bar.push(EIGHTH_BLOCKS[rem_eighth - 1]);
+            } else {
+                bar.push(empty_ch);
+            }
+        }
+        return bar;
+    }
     let filled = (usize::from(percent) * BAR_CELLS + usize::from(MAX_REMAINING_PERCENT) / 2)
         / usize::from(MAX_REMAINING_PERCENT);
     let filled = filled.min(BAR_CELLS);
@@ -716,6 +749,36 @@ fn render_bar(percent: u8, open: char, filled_ch: char, empty_ch: char, close: c
         bar.push(close);
     }
     bar
+}
+
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss
+)]
+fn push_shimmer_ansi(out: &mut String, text: &str) {
+    let (bg_r, bg_g, bg_b) = SHIMMER_BG_RGB;
+    let _ = write!(out, "\x1b[38;2;{bg_r};{bg_g};{bg_b}m{PILL_LEFT_CAP}");
+    let _ = write!(out, "\x1b[48;2;{bg_r};{bg_g};{bg_b}m");
+
+    let len = text.chars().count().max(1) as f64;
+    let center = (len - 1.0) / 2.0;
+    let sigma = (len / 3.5).max(2.0);
+    for (idx, ch) in text.chars().enumerate() {
+        let dist = ((idx as f64) - center).abs();
+        let glow = (-0.5 * (dist / sigma).powi(2)).exp();
+        let r =
+            (SHIMMER_BASE_RGB.0 + (SHIMMER_PEAK_RGB.0 - SHIMMER_BASE_RGB.0) * glow).round() as u8;
+        let g =
+            (SHIMMER_BASE_RGB.1 + (SHIMMER_PEAK_RGB.1 - SHIMMER_BASE_RGB.1) * glow).round() as u8;
+        let b =
+            (SHIMMER_BASE_RGB.2 + (SHIMMER_PEAK_RGB.2 - SHIMMER_BASE_RGB.2) * glow).round() as u8;
+        let _ = write!(out, "\x1b[1;38;2;{r};{g};{b}m{ch}");
+    }
+    let _ = write!(
+        out,
+        "\x1b[0;38;2;{bg_r};{bg_g};{bg_b}m{PILL_RIGHT_CAP}\x1b[0m"
+    );
 }
 
 fn push_ansi_segment(out: &mut String, seg: &StyledSegment, mode: ColorMode) {
@@ -749,6 +812,13 @@ fn push_ansi_segment(out: &mut String, seg: &StyledSegment, mode: ColorMode) {
         SegmentTone::Low => {
             let _ = write!(out, "\x1b[33m{}\x1b[0m", seg.text);
         }
+        SegmentTone::Shimmer => match mode {
+            ColorMode::TrueColor => push_shimmer_ansi(out, &seg.text),
+            ColorMode::Ansi256 => {
+                let _ = write!(out, "\x1b[1;33m{}\x1b[0m", seg.text);
+            }
+            ColorMode::Monochrome => out.push_str(&seg.text),
+        },
         SegmentTone::Critical => {
             let _ = write!(out, "\x1b[31m{}\x1b[0m", seg.text);
         }
@@ -764,7 +834,7 @@ fn codex_color(tone: SegmentTone) -> Option<String> {
         SegmentTone::Coat(rgb) => Some(rgb.to_string()),
         SegmentTone::Accent => Some("accent".to_owned()),
         SegmentTone::Healthy => Some("green".to_owned()),
-        SegmentTone::Low => Some("yellow".to_owned()),
+        SegmentTone::Low | SegmentTone::Shimmer => Some("yellow".to_owned()),
         SegmentTone::Critical => Some("red".to_owned()),
         SegmentTone::Muted => Some("status-metadata".to_owned()),
         SegmentTone::Plain => None,
@@ -776,7 +846,7 @@ fn json_color(tone: SegmentTone) -> Option<String> {
         SegmentTone::Coat(rgb) => Some(rgb.to_string()),
         SegmentTone::Accent => Some("accent".to_owned()),
         SegmentTone::Healthy => Some("healthy".to_owned()),
-        SegmentTone::Low => Some("low".to_owned()),
+        SegmentTone::Low | SegmentTone::Shimmer => Some("low".to_owned()),
         SegmentTone::Critical => Some("critical".to_owned()),
         SegmentTone::Muted => Some("muted".to_owned()),
         SegmentTone::Plain => None,
@@ -921,7 +991,7 @@ mod tests {
         );
         let mono = full.render_ansi(ColorMode::Monochrome);
         assert!(mono.contains("cache ████░ 80%"), "{mono}");
-        assert!(mono.contains("context ███░░ 100k/200k (50%)"), "{mono}");
+        assert!(mono.contains("context ██▌░░ 100k/200k (50%)"), "{mono}");
         assert!(mono.contains("1 turn · cost $0.145"), "{mono}");
         assert!(!mono.contains("tokens "), "{mono}");
         assert!(!mono.contains("ttft "), "{mono}");

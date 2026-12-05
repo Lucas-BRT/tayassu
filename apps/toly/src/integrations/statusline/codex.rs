@@ -472,7 +472,7 @@ mod tests {
         let tree = render_and_record(&account, &paths, &state, None);
         let serialized = tree.to_string();
         assert!(serialized.contains("5h ████░ 80% used"), "{serialized}");
-        assert!(serialized.contains("week █████ 95% used"), "{serialized}");
+        assert!(serialized.contains("week ████▊ 95% used"), "{serialized}");
         assert!(serialized.contains("\"color\":\"yellow\""), "{serialized}");
         assert!(serialized.contains("\"color\":\"red\""), "{serialized}");
 
