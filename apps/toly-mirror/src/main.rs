@@ -3,7 +3,7 @@
 use axum::{
     Json, Router,
     body::Bytes,
-    extract::{Path as AxumPath, State},
+    extract::{DefaultBodyLimit, Path as AxumPath, State},
     http::{HeaderMap, StatusCode, header},
     response::IntoResponse,
     routing::{get, put},
@@ -83,7 +83,10 @@ fn build_router(state: AppState) -> Router {
         .route("/releases/{channel}/latest.json", get(get_manifest))
         .route("/releases/{channel}/{asset}", get(get_asset))
         .route("/v1/publish/{channel}/manifest", put(put_manifest))
-        .route("/v1/publish/{channel}/{asset}", put(put_asset))
+        .route(
+            "/v1/publish/{channel}/{asset}",
+            put(put_asset).layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES)),
+        )
         .layer(RequestBodyLimitLayer::new(MAX_UPLOAD_BYTES))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
