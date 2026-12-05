@@ -35,16 +35,14 @@ const THOUSAND_TOKENS: u64 = 1_000;
 const BAR_CELLS: usize = 5;
 /// Sub-cell eighth-block glyphs (`1/8` through `8/8`) for pixel-sharp block bars.
 const EIGHTH_BLOCKS: [char; 8] = ['▏', '▎', '▍', '▌', '▋', '▊', '▉', '█'];
-/// Nerd Font rounded pill left cap (`U+E0B6`).
-const PILL_LEFT_CAP: char = '\u{E0B6}';
-/// Nerd Font rounded pill right cap (`U+E0B4`).
-const PILL_RIGHT_CAP: char = '\u{E0B4}';
-/// Dark warm pill background RGB for the compaction badge.
-const SHIMMER_BG_RGB: (u8, u8, u8) = (46, 33, 14);
-/// Base warm amber foreground RGB for badge edges.
-const SHIMMER_BASE_RGB: (f64, f64, f64) = (245.0, 158.0, 11.0);
-/// Specular highlight white-gold RGB peak for badge center.
-const SHIMMER_PEAK_RGB: (f64, f64, f64) = (255.0, 250.0, 224.0);
+/// Dark foreground RGB for text inside the gold metallic compaction badge.
+const SHIMMER_FG_RGB: (u8, u8, u8) = (24, 16, 4);
+/// Base warm gold background RGB for badge edges.
+const SHIMMER_BASE_RGB: (f64, f64, f64) = (180.0, 120.0, 24.0);
+/// Specular highlight bright gold background RGB peak for badge center.
+const SHIMMER_PEAK_RGB: (f64, f64, f64) = (255.0, 236.0, 130.0);
+/// Maximum percentage shown on the pre-compaction loading bar before advice triggers.
+const COMPACT_LOADING_MAX_PERCENT: u8 = 99;
 
 /// Semantic severity of a quota window, always derived from remaining percentage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -342,7 +340,7 @@ impl StatusLineModel {
                 raw_decision,
             } => {
                 if !settings.show_compact_diagnostics {
-                    return None;
+                    return Self::compact_loading_segments(session, profile, settings, style);
                 }
                 let tone = separator_tone(settings.color);
                 let mut label = format!("compact skipped: {}", reason.label());
@@ -360,6 +358,33 @@ impl StatusLineModel {
                 ))
             }
         }
+    }
+
+    #[allow(clippy::cast_possible_truncation)]
+    fn compact_loading_segments(
+        session: &SessionTelemetrySummary,
+        profile: &ModelTelemetryProfile,
+        settings: StatuslineSettings,
+        style: StatuslineStyle,
+    ) -> Option<(StyledSegment, StyledSegment)> {
+        if style != StatuslineStyle::Blocks {
+            return None;
+        }
+        let ctx = session.latest_context?;
+        let trigger = profile.warm_trigger_tokens().filter(|&t| t > 0)?;
+        let pct = ctx
+            .context_tokens
+            .saturating_mul(u64::from(MAX_REMAINING_PERCENT))
+            .checked_div(trigger)
+            .unwrap_or(0)
+            .min(u64::from(COMPACT_LOADING_MAX_PERCENT)) as u8;
+        let bar = render_bar(pct, '\0', '█', '░', '\0');
+        let label = format!("compact {bar} {pct}%");
+        let tone = separator_tone(settings.color);
+        Some((
+            StyledSegment::new(label.clone(), tone),
+            StyledSegment::new(label, tone),
+        ))
     }
 
     /// Formats session telemetry segments according to each metric's toggle and style.
@@ -757,14 +782,12 @@ fn render_bar(percent: u8, open: char, filled_ch: char, empty_ch: char, close: c
     clippy::cast_sign_loss
 )]
 fn push_shimmer_ansi(out: &mut String, text: &str) {
-    let (bg_r, bg_g, bg_b) = SHIMMER_BG_RGB;
-    let _ = write!(out, "\x1b[38;2;{bg_r};{bg_g};{bg_b}m{PILL_LEFT_CAP}");
-    let _ = write!(out, "\x1b[48;2;{bg_r};{bg_g};{bg_b}m");
-
-    let len = text.chars().count().max(1) as f64;
+    let padded = format!(" {text} ");
+    let (fg_r, fg_g, fg_b) = SHIMMER_FG_RGB;
+    let len = padded.chars().count().max(1) as f64;
     let center = (len - 1.0) / 2.0;
     let sigma = (len / 3.5).max(2.0);
-    for (idx, ch) in text.chars().enumerate() {
+    for (idx, ch) in padded.chars().enumerate() {
         let dist = ((idx as f64) - center).abs();
         let glow = (-0.5 * (dist / sigma).powi(2)).exp();
         let r =
@@ -773,12 +796,12 @@ fn push_shimmer_ansi(out: &mut String, text: &str) {
             (SHIMMER_BASE_RGB.1 + (SHIMMER_PEAK_RGB.1 - SHIMMER_BASE_RGB.1) * glow).round() as u8;
         let b =
             (SHIMMER_BASE_RGB.2 + (SHIMMER_PEAK_RGB.2 - SHIMMER_BASE_RGB.2) * glow).round() as u8;
-        let _ = write!(out, "\x1b[1;38;2;{r};{g};{b}m{ch}");
+        let _ = write!(
+            out,
+            "\x1b[1;38;2;{fg_r};{fg_g};{fg_b};48;2;{r};{g};{b}m{ch}"
+        );
     }
-    let _ = write!(
-        out,
-        "\x1b[0;38;2;{bg_r};{bg_g};{bg_b}m{PILL_RIGHT_CAP}\x1b[0m"
-    );
+    out.push_str("\x1b[0m");
 }
 
 fn push_ansi_segment(out: &mut String, seg: &StyledSegment, mode: ColorMode) {
