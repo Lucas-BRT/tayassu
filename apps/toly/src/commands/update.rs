@@ -13,6 +13,9 @@ use std::io::Write;
 use std::path::Path;
 use toly_store::UpdateChannel;
 
+/// Optional release archive mirror. GitHub still supplies release metadata and checksums.
+const MIRROR_URL_ENV: &str = "TOLY_MIRROR_URL";
+
 /// CLI value selector for `toly update --channel`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum ChannelArg {
@@ -146,8 +149,28 @@ impl Update {
         out.flush()?;
         let sums_bytes = source.download(&sums_asset.download_url)?;
         let sums_txt = String::from_utf8(sums_bytes).context("SHA256SUMS is not valid UTF-8")?;
-        let archive_bytes = source.download(&archive_asset.download_url)?;
-        verify_sha256(&archive_bytes, &sums_txt, &asset_name)?;
+        let mirror_archive = env::var(MIRROR_URL_ENV).ok().and_then(|base| {
+            let base = base.trim().trim_end_matches('/');
+            if !base.starts_with("https://") && !base.starts_with("http://") {
+                return None;
+            }
+            let channel = if release.tag.is_preview() {
+                "preview"
+            } else {
+                "stable"
+            };
+            let url = format!("{base}/releases/{channel}/{asset_name}");
+            let bytes = source.download(&url).ok()?;
+            verify_sha256(&bytes, &sums_txt, &asset_name).ok()?;
+            Some(bytes)
+        });
+        let archive_bytes = if let Some(bytes) = mirror_archive {
+            bytes
+        } else {
+            let bytes = source.download(&archive_asset.download_url)?;
+            verify_sha256(&bytes, &sums_txt, &asset_name)?;
+            bytes
+        };
         let binary_bytes = extract_binary(&archive_bytes, BIN_NAME)?;
 
         replace_binary_atomically(exe, &binary_bytes)?;

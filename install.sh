@@ -76,7 +76,7 @@ get_installed_version() {
 
 install_from_release() (
   local tag="$1"
-  local target asset release_url
+  local target asset release_url mirror_channel digest verified=false
   target="$(detect_target)" || exit 2
   asset="${BIN_NAME}-${target}.tar.gz"
   release_url="https://github.com/${REPO}/releases/download/${tag}"
@@ -84,17 +84,29 @@ install_from_release() (
   trap 'rm -rf -- "$scratch"' EXIT
 
   log "Downloading ${BIN_NAME} ${tag} (${target})"
-  if ! curl -fsSL "${release_url}/${asset}" -o "${scratch}/${asset}"; then
-    exit 1
+  verify_archive() (
+    cd "$scratch" || exit 1
+    read -r digest _ < checksum || exit 1
+    [[ "$digest" =~ ^[[:xdigit:]]{64}$ ]] || exit 1
+    printf '%s  %s\n' "$digest" "$asset" | sha256sum --check --status
+  )
+  if [ -n "${TOLY_MIRROR_URL:-}" ]; then
+    mirror_channel=stable
+    if [ "$tag" = preview ]; then
+      mirror_channel=preview
+    fi
+    if curl -fsSL "${release_url}/${asset}.sha256" -o "${scratch}/checksum" &&
+      curl -fsSL --proto '=https,http' "${TOLY_MIRROR_URL%/}/releases/${mirror_channel}/${asset}" -o "${scratch}/${asset}" &&
+      verify_archive; then
+      verified=true
+    fi
   fi
-  curl -fsSL "${release_url}/${asset}.sha256" -o "${scratch}/checksum" || exit 2
-  read -r digest _ < "${scratch}/checksum" || exit 2
-  [[ "$digest" =~ ^[[:xdigit:]]{64}$ ]] || exit 2
-  (
-    cd "$scratch" &&
-    printf '%s  %s\n' "$digest" "$asset" | sha256sum --check --status &&
-    tar -xzf "$asset" -- "$BIN_NAME"
-  ) || exit 2
+  if [ "$verified" = false ]; then
+    curl -fsSL "${release_url}/${asset}" -o "${scratch}/${asset}" || exit 1
+    curl -fsSL "${release_url}/${asset}.sha256" -o "${scratch}/checksum" || exit 2
+    verify_archive || exit 2
+  fi
+  (cd "$scratch" && tar -xzf "$asset" -- "$BIN_NAME") || exit 2
   install -Dm755 "${scratch}/${BIN_NAME}" "${INSTALL_DIR}/${BIN_NAME}" || exit 2
 )
 

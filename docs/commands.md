@@ -288,6 +288,11 @@ replaced. Binaries installed by Cargo are not replaced. Installed shell wrappers
 and probe units are refreshed afterwards; see
 [updates and the probe timer](advanced.md#updates-and-the-probe-timer).
 
+Set `TOLY_MIRROR_URL` to a release mirror base URL to try its archive first in
+`install.sh` and `toly update`. Both use GitHub release metadata and checksums.
+If the mirror request fails or its archive differs from the selected GitHub
+release, they download the archive from GitHub.
+
 ## providers update
 
 `toly providers update [PROVIDER] [--dry-run]`
