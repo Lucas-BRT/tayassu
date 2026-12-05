@@ -25,8 +25,17 @@ const WIDE_CAL_TABLE_WIDTH: u16 = 46;
 const FULL_CAL_TABLE_WIDTH: u16 = 74;
 /// Minimum body height needed to render the calibration table below the primary rows.
 const MIN_CAL_TABLE_HEIGHT: u16 = 11;
-/// Number of turns simulated in the synchronized Figura 5 charts.
-const SIM_TURNS: usize = 40;
+/// Minimum turns simulated in the synchronized Figura 5 charts.
+const MIN_SIM_TURNS: usize = 40;
+/// Maximum turns simulated when extending the horizon to capture the net-gain point.
+const MAX_SIM_TURNS: usize = 240;
+/// Extra spacing after the net-gain crossover turn (numerator / denominator = 1.25x).
+const GAIN_TAIL_NUM: usize = 5;
+const GAIN_TAIL_DEN: usize = 4;
+/// Minimum extra turns rendered after the net-gain crossover turn.
+const MIN_GAIN_TAIL_TURNS: usize = 10;
+/// Step size for rounding the adaptive turn horizon.
+const SIM_TURN_STEP: usize = 10;
 
 /// Rows of the answer to a choice.
 const NOTICE_ROWS: u16 = 2;
@@ -448,10 +457,7 @@ impl SettingsFrame<'_> {
             .or_else(|| autocompact.providers.get(&provider).copied())
             .unwrap_or(autocompact.mode);
         let observed = observed_sim_params(now, &model_key);
-        let sim = match observed {
-            Some((floor, growth)) => profile.simulate_brt_with(SIM_TURNS, eff_mode, floor, growth),
-            None => profile.simulate_brt(SIM_TURNS, eff_mode),
-        };
+        let sim = adaptive_brt_sim(&profile, eff_mode, observed);
         (model_name.to_owned(), profile, used_observed, observed, sim)
     }
 
@@ -686,7 +692,10 @@ impl SettingsFrame<'_> {
             let msg_area = Rect::new(area.x, top, area.width, 1);
             frame.render_widget(
                 Paragraph::new(Line::styled(
-                    "No compaction in 40 turns — context stays below threshold.",
+                    format!(
+                        "No compaction in {} turns — context stays below threshold.",
+                        sim.turns.len()
+                    ),
                     self.theme.muted(),
                 ))
                 .centered(),
@@ -778,7 +787,7 @@ impl SettingsFrame<'_> {
                 );
             }
         }
-        render_turn_x_axis(buf, plot, area.y + plot_h, self.theme);
+        render_turn_x_axis(buf, plot, area.y + plot_h, sim.turns.len(), self.theme);
     }
 
     #[allow(
@@ -997,15 +1006,70 @@ fn draw_down_blocks(
     }
 }
 
-fn render_turn_x_axis(buf: &mut ratatui::buffer::Buffer, plot: Rect, y: u16, theme: &Theme) {
+fn adaptive_brt_sim(
+    profile: &ModelTelemetryProfile,
+    mode: toly_core::AutocompactMode,
+    observed: Option<(u64, u64)>,
+) -> BrtSimulation {
+    let run = |turns: usize| match observed {
+        Some((floor, growth)) => profile.simulate_brt_with(turns, mode, floor, growth),
+        None => profile.simulate_brt(turns, mode),
+    };
+    let probe = run(MAX_SIM_TURNS);
+    if probe.cliff_k.is_none() {
+        return run(MIN_SIM_TURNS);
+    }
+    if probe.compaction_count == 0 {
+        return probe;
+    }
+    let mut compacted = false;
+    let gain_turn = probe
+        .turns
+        .iter()
+        .enumerate()
+        .find_map(|(idx, pt)| {
+            if pt.compacted {
+                compacted = true;
+            }
+            (compacted && pt.base_cum_k_eq > pt.compact_cum_k_eq).then_some(idx + 1)
+        })
+        .unwrap_or(MAX_SIM_TURNS);
+    let target = (gain_turn * GAIN_TAIL_NUM / GAIN_TAIL_DEN)
+        .max(gain_turn + MIN_GAIN_TAIL_TURNS)
+        .div_ceil(SIM_TURN_STEP)
+        * SIM_TURN_STEP;
+    let turns = target.clamp(MIN_SIM_TURNS, MAX_SIM_TURNS);
+    if turns == MAX_SIM_TURNS {
+        probe
+    } else {
+        run(turns)
+    }
+}
+
+fn render_turn_x_axis(
+    buf: &mut ratatui::buffer::Buffer,
+    plot: Rect,
+    y: u16,
+    total_turns: usize,
+    theme: &Theme,
+) {
     buf.set_stringn(plot.x, y, "t=1", 4, theme.muted());
     if plot.width >= 16 {
+        let mid_label = format!("t={}", total_turns / 2);
         let mid_x = plot.x + plot.width / 2;
-        buf.set_stringn(mid_x.saturating_sub(2), y, "t=20", 4, theme.muted());
+        buf.set_stringn(
+            mid_x.saturating_sub(2),
+            y,
+            &mid_label,
+            mid_label.len(),
+            theme.muted(),
+        );
     }
     if plot.width >= 8 {
-        let end_x = plot.x + plot.width.saturating_sub(4);
-        buf.set_stringn(end_x, y, "t=40", 4, theme.muted());
+        let end_label = format!("t={total_turns}");
+        let end_w = u16::try_from(end_label.len()).unwrap_or(5);
+        let end_x = plot.x + plot.width.saturating_sub(end_w);
+        buf.set_stringn(end_x, y, &end_label, end_label.len(), theme.muted());
     }
 }
 
