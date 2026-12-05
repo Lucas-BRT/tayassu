@@ -403,10 +403,15 @@ impl StatusLineModel {
         }
         let ctx = session.latest_context?;
         let trigger = profile.warm_trigger_tokens().filter(|&t| t > 0)?;
-        let pct = ctx
-            .context_tokens
+        let floor = session
+            .observed_fixed_floor_tokens()
+            .filter(|&f| f < trigger)
+            .unwrap_or(0);
+        let span = trigger.saturating_sub(floor);
+        let progressed = ctx.context_tokens.saturating_sub(floor);
+        let pct = progressed
             .saturating_mul(u64::from(MAX_REMAINING_PERCENT))
-            .checked_div(trigger)
+            .checked_div(span)
             .unwrap_or(0)
             .min(u64::from(COMPACT_LOADING_MAX_PERCENT)) as u8;
         let bar = render_bar(pct, '\0', '█', '░', '\0');
