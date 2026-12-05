@@ -181,6 +181,76 @@ pub(crate) const fn default_max_sessions() -> usize {
     DEFAULT_MAX_TELEMETRY_SESSIONS
 }
 
+/// Empirical subscription-quota weight ratios pulled from Carcara (`/v1/weights.json`).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CarcaraWeightPrior {
+    pub(crate) cache_read_ratio: f64,
+    pub(crate) output_ratio: f64,
+}
+
+#[derive(serde::Deserialize)]
+struct CarcaraWeightsResponse {
+    models: Vec<CarcaraWeightRow>,
+}
+
+#[derive(serde::Deserialize)]
+struct CarcaraWeightRow {
+    provider: String,
+    model: String,
+    window_name: String,
+    samples: usize,
+    cache_read_ratio: f64,
+    output_ratio: f64,
+}
+
+/// Minimum Carcara sample count before adopting a community weight prior.
+const MIN_CARCARA_PRIOR_SAMPLES: usize = 4;
+
+/// Fetches community-calibrated `5h` quota weight ratios from Carcara when opted in.
+#[must_use]
+pub(crate) fn pull_carcara_weights(config: &AppConfig) -> BTreeMap<String, CarcaraWeightPrior> {
+    if !config.telemetry_share {
+        return BTreeMap::new();
+    }
+    let endpoint = format!(
+        "{}/v1/weights.json",
+        config.effective_telemetry_endpoint().trim_end_matches('/')
+    );
+    let agent = ureq::Agent::config_builder()
+        .timeout_global(Some(TELEMETRY_UPLOAD_TIMEOUT))
+        .build()
+        .new_agent();
+    let Ok(mut response) = agent.get(&endpoint).call() else {
+        debug!(%endpoint, "carcara weights pull failed");
+        return BTreeMap::new();
+    };
+    let Ok(parsed) = response.body_mut().read_json::<CarcaraWeightsResponse>() else {
+        debug!(%endpoint, "carcara weights response parse failed");
+        return BTreeMap::new();
+    };
+    let mut priors = BTreeMap::new();
+    for row in parsed.models {
+        if row.window_name != "5h"
+            || row.samples < MIN_CARCARA_PRIOR_SAMPLES
+            || !row.cache_read_ratio.is_finite()
+            || !row.output_ratio.is_finite()
+            || row.cache_read_ratio <= 0.0
+            || row.output_ratio <= 0.0
+        {
+            continue;
+        }
+        let key = format!("{}/{}", row.provider, row.model);
+        priors.insert(
+            key,
+            CarcaraWeightPrior {
+                cache_read_ratio: row.cache_read_ratio,
+                output_ratio: row.output_ratio,
+            },
+        );
+    }
+    priors
+}
+
 #[cfg(test)]
 mod tests {
     use super::collect_telemetry_for;

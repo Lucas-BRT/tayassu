@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "apps/toly",
+    "apps/toly-mirror",
     "crates/toly-core",
     "crates/toly-macros",
     "crates/toly-mascot",
