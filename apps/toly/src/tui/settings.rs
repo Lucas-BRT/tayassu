@@ -19,7 +19,7 @@ use toly_store::{
     AnimationSetting, AppConfig, AutocompactSettings, CalibrationInterval, CalibrationType,
     MascotSetting, ObservedModelStats, RefreshInterval, RefreshSettings, StatuslineColor,
     StatuslineDirection, StatuslineSettings, StatuslineStyle, StatuslineTelemetryDetail,
-    StatuslineTelemetryStyle, TelemetryMetric, ThemeSetting,
+    StatuslineTelemetryStyle, TelemetryMetric, ThemeSetting, UpdateChannel,
 };
 
 pub(super) use view::SettingsFrame;
@@ -54,6 +54,7 @@ const STATUSLINE_PROVIDERS: [ProviderKind; 4] = [
 
 /// The settings as they stand.
 #[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::struct_excessive_bools)]
 pub(crate) struct Preferences {
     pub(crate) default_policy: SelectionPolicy,
     pub(crate) autocompact: AutocompactSettings,
@@ -65,6 +66,8 @@ pub(crate) struct Preferences {
     pub(crate) refresh: RefreshSettings,
     pub(crate) statusline: StatuslineSettings,
     pub(crate) update_check: bool,
+    pub(crate) update_channel: UpdateChannel,
+    pub(crate) telemetry_share: bool,
     /// Real-world per-`<provider>/<model>` observations loaded from `telemetry.json`.
     pub(crate) observed_models: BTreeMap<String, ObservedModelStats>,
     /// Empirical per-`<provider>/<model>` calibration reports for the active preset.
@@ -98,6 +101,8 @@ impl Preferences {
             refresh: config.refresh,
             statusline: config.effective_statusline(),
             update_check: config.update_check,
+            update_channel: config.update_channel,
+            telemetry_share: config.telemetry_share,
             observed_models: BTreeMap::new(),
             calibration_reports: Vec::new(),
             autocompact_accounts,
@@ -278,6 +283,8 @@ pub(crate) enum PreferenceChange {
     StatuslineMetricStyle(TelemetryMetric, StatuslineTelemetryStyle),
     StatuslineProvider(ProviderKind, bool),
     UpdateCheck(bool),
+    UpdateChannel(UpdateChannel),
+    TelemetryShare(bool),
 }
 
 impl PreferenceChange {
@@ -396,6 +403,8 @@ impl PreferenceChange {
                 config.statusline.providers.set(provider, enabled);
             }
             Self::UpdateCheck(check) => config.update_check = check,
+            Self::UpdateChannel(channel) => config.update_channel = channel,
+            Self::TelemetryShare(share) => config.telemetry_share = share,
         }
     }
 }
@@ -554,7 +563,11 @@ impl Tab {
                 }
                 rows
             }
-            Self::Updates => vec![Setting::UpdateCheck],
+            Self::Updates => vec![
+                Setting::UpdateCheck,
+                Setting::UpdateChannel,
+                Setting::TelemetryShare,
+            ],
             Self::Routing => vec![Setting::DefaultPolicy],
         }
     }
@@ -618,6 +631,8 @@ pub(super) enum Setting {
     StatuslineMetricStyle(TelemetryMetric),
     StatuslineProvider(ProviderKind),
     UpdateCheck,
+    UpdateChannel,
+    TelemetryShare,
 }
 
 /// A value a setting can take, and whether it is the one in force.
@@ -723,6 +738,8 @@ impl Setting {
             Self::StatuslineMetricEnabled(metric) => format!("  {}", metric.label()),
             Self::StatuslineMetricStyle(metric) => format!("  {} style", metric.label()),
             Self::UpdateCheck => "check for updates".to_owned(),
+            Self::UpdateChannel => "update channel".to_owned(),
+            Self::TelemetryShare => "share quota telemetry".to_owned(),
         }
     }
 
@@ -890,6 +907,12 @@ impl Setting {
             }
             Self::StatuslineProvider(_) => "Enable or disable the status line for this provider.",
             Self::UpdateCheck => "Applies the next time toly starts.",
+            Self::UpdateChannel => {
+                "stable: tagged releases from main. preview: rolling developer builds from develop."
+            }
+            Self::TelemetryShare => {
+                "Opt-in: send anonymized numeric quota-drop samples to Carcara (no IDs, paths, or prompts)."
+            }
         }
     }
 
@@ -995,6 +1018,12 @@ impl Setting {
             | Self::StatuslineMetricStyle(_)
             | Self::StatuslineProvider(_) => statusline_choices(self, now),
             Self::UpdateCheck => switch(now.update_check, PreferenceChange::UpdateCheck),
+            Self::UpdateChannel => choice_list(
+                &[UpdateChannel::Stable, UpdateChannel::Preview],
+                now.update_channel,
+                PreferenceChange::UpdateChannel,
+            ),
+            Self::TelemetryShare => switch(now.telemetry_share, PreferenceChange::TelemetryShare),
         }
     }
 }

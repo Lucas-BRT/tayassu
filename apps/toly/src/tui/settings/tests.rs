@@ -91,7 +91,14 @@ fn each_tab_shows_its_settings_and_their_values() {
         ],
     );
     press(&mut state, KeyCode::Tab);
-    shows(&state, &["> check for updates on", "next time toly starts"]);
+    shows(
+        &state,
+        &[
+            "> check for updates on",
+            "update channel stable",
+            "next time toly starts",
+        ],
+    );
     press(&mut state, KeyCode::Tab);
     shows(&state, &["> default policy most-quota"]);
     press(&mut state, KeyCode::Tab);
@@ -1052,4 +1059,30 @@ fn autocompact_hint_shows_only_selected_mode_description() {
         !shown.contains("Auto-tune compaction thresholds"),
         "{shown}"
     );
+}
+
+#[test]
+fn update_channel_toggles_between_stable_and_preview() {
+    let mut config = AppConfig::default();
+    let mut state = opened();
+    for _ in 0..4 {
+        press(&mut state, KeyCode::Tab);
+    }
+    press(&mut state, KeyCode::Down);
+    shows(
+        &state,
+        &["> update channel stable", "rolling developer builds"],
+    );
+
+    press(&mut state, KeyCode::Enter);
+    press(&mut state, KeyCode::Down);
+    let SettingsEffect::Save(change) = press(&mut state, KeyCode::Enter) else {
+        panic!("expected update channel save");
+    };
+    assert_eq!(
+        change,
+        PreferenceChange::UpdateChannel(toly_store::UpdateChannel::Preview)
+    );
+    change.apply(&mut config);
+    assert_eq!(config.update_channel, toly_store::UpdateChannel::Preview);
 }

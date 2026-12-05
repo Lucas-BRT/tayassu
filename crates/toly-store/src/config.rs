@@ -1133,6 +1133,9 @@ pub fn resolve_autocompact_mode_for_model(
     }
 }
 
+/// Default public Carcara endpoint for opt-in anonymized quota telemetry sharing.
+pub const DEFAULT_TELEMETRY_ENDPOINT: &str = "https://carcara.69.62.96.65.sslip.io";
+
 /// Release channel checked and installed by `toly update`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -1220,6 +1223,12 @@ pub struct AppConfig {
     /// Optional side-by-side telemetry panel next to quota in Account Details.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub telemetry_panel: bool,
+    /// Opt-in sharing of anonymized numeric quota-drop samples to the public Carcara server.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub telemetry_share: bool,
+    /// Optional custom endpoint for opt-in telemetry sharing (defaults to `DEFAULT_TELEMETRY_ENDPOINT`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telemetry_endpoint: Option<String>,
     /// Named cross-provider fallback chains (e.g. `claude = ["agy:claude", "claude:default"]`).
     #[serde(default)]
     pub fallback_chains: BTreeMap<ChainName, Vec<FallbackTarget>>,
@@ -1247,6 +1256,8 @@ impl Default for AppConfig {
             statusline: StatuslineSettings::default(),
             autocompact: AutocompactSettings::default(),
             telemetry_panel: false,
+            telemetry_share: false,
+            telemetry_endpoint: None,
             refresh: RefreshSettings::default(),
             fallback_chains: BTreeMap::new(),
             model_equivalents: Vec::new(),
@@ -1262,6 +1273,15 @@ impl Persistable for AppConfig {
 
 impl AppConfig {
     /// Effective status line settings, honouring legacy `statusline_bridge = true`.
+    #[must_use]
+    pub fn effective_telemetry_endpoint(&self) -> &str {
+        self.telemetry_endpoint
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(DEFAULT_TELEMETRY_ENDPOINT)
+    }
+
     #[must_use]
     pub const fn effective_statusline(&self) -> StatuslineSettings {
         StatuslineSettings {

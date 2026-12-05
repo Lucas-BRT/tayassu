@@ -4,7 +4,8 @@ use crate::app::App;
 use chrono::Utc;
 use std::collections::BTreeMap;
 use std::fs;
-use toly_core::{AccountId, AccountTelemetrySummary, TelemetryProvenance};
+use std::time::Duration;
+use toly_core::{AccountId, AccountTelemetrySummary, QuotaBurnSample, TelemetryProvenance};
 use toly_providers::AdapterRegistry;
 use toly_store::{
     AppConfig, RuntimeState, TelemetryCaptureContext, TelemetryLedger, TelemetryStore, XdgPaths,
@@ -14,6 +15,10 @@ use tracing::{debug, warn};
 
 /// Path on Linux holding the local hostname for anonymous machine fingerprinting.
 const ETC_HOSTNAME_PATH: &str = "/etc/hostname";
+/// Timeout for best-effort opt-in telemetry uploads to Carcara.
+const TELEMETRY_UPLOAD_TIMEOUT: Duration = Duration::from_secs(3);
+/// Maximum recent quota-burn samples sent per upload batch.
+const MAX_UPLOAD_SAMPLES: usize = 100;
 
 /// Builds provenance capture metadata for the running `toly` binary and host.
 #[must_use]
@@ -77,7 +82,7 @@ pub(crate) fn collect_telemetry_for(
             .unwrap_or_default();
         let capture = capture_context();
         let now = Utc::now();
-        if let Err(err) = TelemetryStore::update_locked(&paths.telemetry_file, |store| {
+        match TelemetryStore::update_locked(&paths.telemetry_file, |store| {
             let (_, entries) =
                 store.record_accounts_with_quotas(&summaries, &statuses, &capture, now);
             if (!entries.is_empty() || !store.pending_ledger_entries.is_empty())
@@ -91,7 +96,12 @@ pub(crate) fn collect_telemetry_for(
                 );
             }
         }) {
-            debug!(%err, path = %paths.telemetry_file.display(), "failed to persist telemetry history");
+            Ok((store, ())) => {
+                share_quota_samples_if_enabled(config, &store.quota_burn_samples);
+            }
+            Err(err) => {
+                debug!(%err, path = %paths.telemetry_file.display(), "failed to persist telemetry history");
+            }
         }
     } else if TelemetryStore::load(&paths.telemetry_file)
         .is_ok_and(|store| !store.pending_ledger_entries.is_empty())
@@ -108,6 +118,61 @@ pub(crate) fn collect_telemetry_for(
         });
     }
     summaries
+}
+
+/// Sends anonymized numeric quota-drop samples to Carcara when the user opted in.
+fn share_quota_samples_if_enabled(config: &AppConfig, samples: &[QuotaBurnSample]) {
+    if !config.telemetry_share || samples.is_empty() {
+        return;
+    }
+    let endpoint = format!(
+        "{}/v1/samples",
+        config.effective_telemetry_endpoint().trim_end_matches('/')
+    );
+    let recent = samples
+        .iter()
+        .rev()
+        .take(MAX_UPLOAD_SAMPLES)
+        .filter(|s| s.quota_delta_pct > 0 && s.turns_delta > 0)
+        .map(|s| {
+            let cache_write = s
+                .tokens_delta
+                .cache_write_5m
+                .saturating_add(s.tokens_delta.cache_write_1h)
+                .saturating_add(s.tokens_delta.cache_write_unknown);
+            serde_json::json!({
+                "toly_version": s.provenance.toly_version,
+                "parser_revision": s.provenance.parser_revision,
+                "provider": s.provider.as_str(),
+                "model": s.model,
+                "plan_kind": format!("{:?}", s.provenance.plan_kind).to_ascii_lowercase(),
+                "window_name": s.window_name,
+                "bucket": s.bucket,
+                "quota_delta_pct": s.quota_delta_pct,
+                "uncached_input": s.tokens_delta.uncached_input,
+                "cache_read": s.tokens_delta.cache_read,
+                "cache_write": cache_write,
+                "output_tokens": s.tokens_delta.output,
+                "turns_delta": s.turns_delta,
+                "peak_context_tokens": s.peak_context_tokens,
+                "cold_miss_turns": s.cold_miss_turns,
+                "compactions_in_interval": s.compactions_in_interval,
+                "single_model": true,
+                "interval_key": s.timestamp_end.format("%Y-%m-%dT%H:%M").to_string(),
+            })
+        })
+        .collect::<Vec<_>>();
+    if recent.is_empty() {
+        return;
+    }
+    let body = serde_json::json!({ "samples": recent });
+    let agent = ureq::Agent::config_builder()
+        .timeout_global(Some(TELEMETRY_UPLOAD_TIMEOUT))
+        .build()
+        .new_agent();
+    if let Err(err) = agent.post(&endpoint).send_json(&body) {
+        debug!(%err, %endpoint, "opt-in telemetry upload failed");
+    }
 }
 
 /// Default session cap used by the dashboard telemetry views.

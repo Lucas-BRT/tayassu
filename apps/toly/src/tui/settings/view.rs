@@ -194,9 +194,9 @@ impl SettingsFrame<'_> {
                 let wrapped = wrapped_line_count(&lines, body_area.width);
                 let list_rows = u16::try_from(wrapped)
                     .unwrap_or(body_area.height)
-                    .min(body_area.height.saturating_sub(4));
+                    .min(body_area.height.saturating_sub(5));
                 let [list_area, table_area] =
-                    Layout::vertical([Constraint::Length(list_rows), Constraint::Min(4)])
+                    Layout::vertical([Constraint::Length(list_rows), Constraint::Min(5)])
                         .areas(body_area);
                 frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), list_area);
                 self.render_calibration_table(frame, table_area, preferences);
@@ -349,12 +349,15 @@ impl SettingsFrame<'_> {
     }
 
     fn render_calibration_table(&self, frame: &mut Frame<'_>, area: Rect, now: &Preferences) {
-        if area.height < 2 || area.width < 20 {
+        if area.height < 3 || area.width < 20 {
             return;
         }
         let cols = CalibrationCols::for_width(area.width);
         let selected_key = self.state.selected_model_key(now);
-        let mut lines = vec![Line::styled(cols.header(), self.theme.muted())];
+        let mut lines = vec![
+            Line::styled("─".repeat(usize::from(area.width)), self.theme.line()),
+            Line::styled(cols.header(), self.theme.muted()),
+        ];
         if now.calibration_reports.is_empty() {
             lines.push(Line::styled(
                 "No session logs calibrated yet; select [auto-calibrate] to preview before saving.",
@@ -363,7 +366,7 @@ impl SettingsFrame<'_> {
             frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }), area);
             return;
         }
-        let max_rows = usize::from(area.height.saturating_sub(1));
+        let max_rows = usize::from(area.height.saturating_sub(2));
         for report in now.calibration_reports.iter().take(max_rows) {
             let is_selected = report.model_key == selected_key;
             let model_col = compact_model_label(&report.model_key, cols.model_w);
