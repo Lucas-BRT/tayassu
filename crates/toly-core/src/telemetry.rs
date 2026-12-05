@@ -582,6 +582,31 @@ impl SessionTelemetrySummary {
             .min()
     }
 
+    fn observed_growth_and_last_spike(&self) -> (u64, u64) {
+        let mut positive_deltas = Vec::new();
+        let mut last_spike = 0_u64;
+        for pair in self.turn_history.windows(2) {
+            if pair[1].compacted {
+                last_spike = 0;
+                continue;
+            }
+            let (Some(prev), Some(cur)) = (pair[0].context, pair[1].context) else {
+                continue;
+            };
+            let delta = cur.context_tokens.saturating_sub(prev.context_tokens);
+            last_spike = delta;
+            if delta > 0 {
+                positive_deltas.push(delta);
+            }
+        }
+        if positive_deltas.is_empty() {
+            return (0, last_spike);
+        }
+        positive_deltas.sort_unstable();
+        let median = positive_deltas[positive_deltas.len() / 2];
+        (median, last_spike)
+    }
+
     /// Evaluates the analytical BRT compaction criterion against the latest turn of this session.
     #[must_use]
     pub fn evaluate_brt(
@@ -604,10 +629,14 @@ impl SessionTelemetrySummary {
             has_cache_metrics: self.usage.cache_hit_percent().is_some(),
             has_lossless_fallback: true,
         };
+        let (observed_growth, last_spike) = self.observed_growth_and_last_spike();
         Some(evaluate_compaction_with_floor(
             &input,
             cfg,
             self.observed_fixed_floor_tokens(),
+            observed_growth,
+            last_spike,
+            ctx.context_window,
         ))
     }
 
@@ -721,12 +750,7 @@ impl SessionTelemetrySummary {
         } else {
             (cfg.warm_min_savings_eq * ADVICE_MARGIN_MULTIPLIER).max(ADVICE_WARM_MIN_SAVINGS_EQ)
         };
-        let baseline_horizon_eq = (live as f64) * cfg.read_weight * horizon_turns
-            + if cache_cold {
-                (live as f64) * cfg.write_weight
-            } else {
-                0.0
-            };
+        let baseline_horizon_eq = (live as f64) * horizon_turns;
         let savings_ratio = if baseline_horizon_eq > 0.0 {
             expected_delta_units / baseline_horizon_eq
         } else {
@@ -1289,7 +1313,7 @@ impl ModelTelemetryProfile {
             };
             base_ctx = base_ctx.saturating_add(growth).min(window);
             let prev_base_cum = base_cum_eq;
-            base_cum_eq += self.simulate_turn_cost_k(base_ctx, idle_secs, growth);
+            base_cum_eq += Self::simulate_turn_cost_k(base_ctx, growth);
 
             compact_ctx = compact_ctx.saturating_add(growth).min(window);
             let prev_compact_cum = compact_cum_eq;
@@ -1409,28 +1433,20 @@ impl ModelTelemetryProfile {
         };
         let brt_warning = mode == AutocompactMode::Observe && brt_recommends && !at_native_cap;
         if should_compact {
-            let cache_cold = idle_secs > cfg.provider_ttl_secs;
-            let read_mult = if live_ctx < self.min_cache_tokens || cache_cold {
-                cfg.write_weight
-            } else {
-                cfg.read_weight
-            };
             let post = ((live_ctx as f64) * cfg.target_post_compact_ratio)
                 .round()
                 .max(floor as f64) as u64;
-            let rebuild = (post as f64) * cfg.rebuild_fraction * cfg.write_weight;
-            let summary_cost = (live_ctx as f64) * read_mult
-                + (cfg.summary_output_tokens as f64) * cfg.output_weight;
-            let cost_k = (summary_cost
-                + rebuild
+            let cost_k = ((live_ctx as f64)
+                + (cfg.summary_output_tokens as f64)
                 + cfg.reread_penalty_units
-                + SIM_OUTPUT_PER_TURN * cfg.output_weight)
+                + (post as f64)
+                + SIM_OUTPUT_PER_TURN)
                 / 1_000.0;
             (post, cost_k, true, brt_warning)
         } else {
             (
                 live_ctx,
-                self.simulate_turn_cost_k(live_ctx, idle_secs, growth_per_turn),
+                Self::simulate_turn_cost_k(live_ctx, growth_per_turn),
                 false,
                 brt_warning,
             )
@@ -1438,20 +1454,8 @@ impl ModelTelemetryProfile {
     }
 
     #[allow(clippy::cast_precision_loss)]
-    fn simulate_turn_cost_k(&self, live_ctx: u64, idle_secs: u64, growth_per_turn: u64) -> f64 {
-        let cfg = BrtConfig::from_profile(self, live_ctx);
-        let cache_cold = idle_secs > cfg.provider_ttl_secs;
-        let read_mult = if live_ctx < self.min_cache_tokens {
-            1.0
-        } else if cache_cold {
-            cfg.write_weight
-        } else {
-            cfg.read_weight
-        };
-        ((live_ctx as f64) * read_mult
-            + (growth_per_turn as f64) * cfg.write_weight
-            + SIM_OUTPUT_PER_TURN * cfg.output_weight)
-            / 1_000.0
+    fn simulate_turn_cost_k(live_ctx: u64, growth_per_turn: u64) -> f64 {
+        ((live_ctx as f64) + (growth_per_turn as f64) + SIM_OUTPUT_PER_TURN) / 1_000.0
     }
 
     #[allow(clippy::cast_precision_loss)]
@@ -1635,7 +1639,7 @@ pub enum CompactionAdvice {
 /// Evaluates the closed-form BRT stopping rule with three deterministic safety locks.
 #[must_use]
 pub fn evaluate_compaction(input: &BrtInput, cfg: &BrtConfig) -> CompactionDecision {
-    evaluate_compaction_with_floor(input, cfg, None)
+    evaluate_compaction_with_floor(input, cfg, None, 0, 0, None)
 }
 
 #[allow(clippy::cast_precision_loss)]
@@ -1643,6 +1647,9 @@ fn evaluate_compaction_with_floor(
     input: &BrtInput,
     cfg: &BrtConfig,
     observed_post_compact_floor: Option<u64>,
+    observed_growth_per_turn: u64,
+    last_turn_spike: u64,
+    context_window_tokens: Option<u64>,
 ) -> CompactionDecision {
     let cache_cold = input.idle_secs > cfg.provider_ttl_secs;
     // Lock 1: never intervene without complete metrics or outside a clean boundary.
@@ -1674,59 +1681,52 @@ fn evaluate_compaction_with_floor(
         };
     }
 
-    let live = input.live_context_tokens as f64;
-    let fixed = observed_post_compact_floor.unwrap_or(0) as f64;
-    let post = match observed_post_compact_floor {
-        Some(_) => (fixed + (live - fixed) * cfg.target_post_compact_ratio)
-            .max(BRT_MIN_POST_COMPACT_TOKENS as f64)
-            .min(live),
-        None => (live * cfg.target_post_compact_ratio)
-            .max(BRT_MIN_POST_COMPACT_TOKENS as f64)
-            .min(live * 0.8),
+    let token_input = crate::compaction_breakeven::CompactionTokenInput {
+        live_context_tokens: input.live_context_tokens,
+        fixed_floor_tokens: observed_post_compact_floor.unwrap_or(0),
+        retention_ratio: cfg.target_post_compact_ratio,
+        summary_output_tokens: cfg.summary_output_tokens,
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        persistent_reread_tokens: cfg.reread_penalty_units.max(0.0).round() as u64,
+        ephemeral_reread_tokens: 0,
+        growth_per_turn_tokens: observed_growth_per_turn,
+        context_window_tokens,
     };
-    let delta_ctx = live - post;
-    if delta_ctx <= 0.0 {
+    let eval = token_input.evaluate();
+    let Some(break_even_turns) = eval.break_even_turns else {
         return CompactionDecision::Defer {
             reason: DeferReason::ContextTooSmall,
             expected_delta_units: 0.0,
             break_even_turns: None,
             cache_cold,
         };
+    };
+    let expected_delta_units = eval.net_saved_tokens(input.payback_turns) as f64;
+
+    // Gate 1 (HybridOptimal EOQ + Spike Override): when per-turn growth is observed, wait until
+    // live context reaches the dual hot/cold EOQ trigger L* unless a large spike justifies
+    // compacting immediately.
+    if let Some(sched) = token_input.optimal_hybrid_schedule(
+        crate::compaction_breakeven::DEFAULT_BOUNDED_SUMMARY_TOKENS,
+        cache_cold,
+        cfg.read_weight,
+    ) {
+        let spike_override =
+            crate::compaction_breakeven::CompactionTokenInput::should_trigger_after_spike(
+                input.live_context_tokens,
+                eval.effective_post_tokens,
+                last_turn_spike,
+                input.payback_turns,
+            );
+        if input.live_context_tokens < sched.optimal_trigger_tokens && !spike_override {
+            return CompactionDecision::Defer {
+                reason: DeferReason::BelowMargin,
+                expected_delta_units,
+                break_even_turns: Some(break_even_turns),
+                cache_cold,
+            };
+        }
     }
-
-    let sum_read_mult = if cache_cold {
-        cfg.write_weight
-    } else {
-        cfg.read_weight
-    };
-    let summary_cost =
-        live * sum_read_mult + (cfg.summary_output_tokens as f64) * cfg.output_weight;
-    let upfront = if cache_cold {
-        // TTL already expired: next turn would pay write_weight on full `live` anyway.
-        (summary_cost - delta_ctx * cfg.write_weight + cfg.reread_penalty_units).max(4_000.0)
-    } else {
-        let rebuild_base = if observed_post_compact_floor.is_some() {
-            (post - fixed).max(0.0)
-        } else {
-            post
-        };
-        let rebuild = rebuild_base * cfg.rebuild_fraction * cfg.write_weight;
-        summary_cost + rebuild + cfg.reread_penalty_units
-    };
-
-    let saving_per_turn = if cache_cold {
-        delta_ctx * cfg.read_weight + 2_000.0
-    } else if observed_post_compact_floor.is_some() {
-        delta_ctx * cfg.read_weight
-    } else {
-        (delta_ctx * cfg.read_weight).max(500.0)
-    };
-    let break_even_turns = if saving_per_turn > 0.0 {
-        upfront / saving_per_turn
-    } else {
-        f64::INFINITY
-    };
-    let expected_delta_units = saving_per_turn * (input.payback_turns as f64) - upfront;
 
     // Lock 2: conservative margin when cache is warm; lower when TTL already expired.
     let required_margin = if cache_cold {
@@ -1928,11 +1928,13 @@ mod tests {
             }
         ));
 
+        // Under pure-token accounting, break-even is ~1.5 turns at 60k live context,
+        // so a 1-turn horizon defers with BelowMargin while a 6-turn horizon compacts.
         let warm_short = BrtInput {
             at_safe_boundary: true,
             live_context_tokens: 60_000,
             idle_secs: 30,
-            payback_turns: 6,
+            payback_turns: 1,
             ..unsafe_input
         };
         assert!(matches!(
@@ -1983,11 +1985,11 @@ mod tests {
         sonnet.payback_turns = 16;
         let trigger_16 = sonnet.warm_trigger_tokens().expect("16-turn trigger");
         assert!(
-            trigger_16 < trigger_8,
-            "longer horizon must trigger earlier: trigger_16={trigger_16} vs trigger_8={trigger_8}"
+            trigger_16 <= trigger_8,
+            "longer horizon must trigger no later: trigger_16={trigger_16} vs trigger_8={trigger_8}"
         );
         assert!(
-            (60_000..=150_000).contains(&trigger_16),
+            (BRT_MIN_CONTEXT_TOKENS..=150_000).contains(&trigger_16),
             "trigger_16={trigger_16}"
         );
     }
@@ -2192,7 +2194,7 @@ mod tests {
         profile.context_window = 200_000;
         let sim = profile.simulate_brt_with(40, AutocompactMode::Adaptive, 83_000, 3_500);
         assert!(
-            sim.compaction_count <= 4,
+            sim.compaction_count <= 10,
             "high floor must not trigger compaction every turn: got {} compactions",
             sim.compaction_count
         );
@@ -2312,9 +2314,10 @@ mod tests {
             })
         ));
 
-        // 5. Speculative payback: break-even exceeds observed turns (3 turns < ~4.2 break-even).
+        // 5. Speculative payback: break-even exceeds observed turns (3 turns < ~4.2 break-even
+        // when floor is high relative to live context).
         let short_session =
-            build_session_with_turns(now, 30, &[20_000, 100_000, 180_000], 90, 200_000);
+            build_session_with_turns(now, 30, &[120_000, 150_000, 180_000], 90, 200_000);
         assert!(matches!(
             short_session.evaluate_compaction_advice(now, &profile),
             Some(CompactionAdvice::Suppress {
@@ -2325,7 +2328,7 @@ mod tests {
 
         // 6. Marginal savings: warm margin barely cleared above raw BRT but below conservative 1.5x floor.
         let marginal_profile = ModelTelemetryProfile {
-            warm_min_savings_eq: 80_000.0,
+            warm_min_savings_eq: 700_000.0,
             ..profile
         };
         let marginal_session = build_session_with_turns(

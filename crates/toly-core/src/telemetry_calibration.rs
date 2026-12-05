@@ -622,6 +622,42 @@ fn valid_quota_samples<'a>(samples: &[&'a QuotaBurnSample]) -> Vec<&'a QuotaBurn
 }
 
 #[allow(clippy::cast_precision_loss)]
+fn quota_rates_by_window<'a>(
+    valid: &[&'a QuotaBurnSample],
+    rw: f64,
+    ww: f64,
+    ow: f64,
+) -> std::collections::BTreeMap<&'a str, f64> {
+    let mut sums: std::collections::BTreeMap<&'a str, (f64, f64)> =
+        std::collections::BTreeMap::new();
+    for sample in valid {
+        let eq = sample_eq_tokens(sample, rw, ww, ow) / TOKENS_PER_MTOK;
+        let entry = sums
+            .entry(sample.window_name.as_str())
+            .or_insert((0.0, 0.0));
+        entry.0 += f64::from(sample.quota_delta_pct);
+        entry.1 += eq;
+    }
+    sums.into_iter()
+        .filter_map(|(win, (num, den))| (den > 0.0 && num > 0.0).then_some((win, num / den)))
+        .collect()
+}
+
+fn primary_quota_window<'a>(valid: &[&'a QuotaBurnSample]) -> Option<&'a str> {
+    let mut counts: std::collections::BTreeMap<&'a str, (usize, u64)> =
+        std::collections::BTreeMap::new();
+    for sample in valid {
+        let entry = counts.entry(sample.window_name.as_str()).or_insert((0, 0));
+        entry.0 += 1;
+        entry.1 = entry.1.saturating_add(u64::from(sample.quota_delta_pct));
+    }
+    counts
+        .into_iter()
+        .max_by_key(|(_, (cnt, dq))| (*cnt, *dq))
+        .map(|(win, _)| win)
+}
+
+#[allow(clippy::cast_precision_loss)]
 fn fit_quota_weights(
     base_profile: &ModelTelemetryProfile,
     quota_samples: &[&QuotaBurnSample],
@@ -636,19 +672,16 @@ fn fit_quota_weights(
         );
     }
 
-    let rate_for = |rw: f64, ow: f64| -> f64 {
-        let mut num = 0.0_f64;
-        let mut den = 0.0_f64;
-        for sample in &valid {
-            let eq = sample_eq_tokens(sample, rw, base_profile.write_weight, ow) / TOKENS_PER_MTOK;
-            num += f64::from(sample.quota_delta_pct);
-            den += eq;
-        }
-        if den > 0.0 { num / den } else { 0.0 }
-    };
+    let rates_by_window =
+        |rw: f64, ow: f64| quota_rates_by_window(&valid, rw, base_profile.write_weight, ow);
+
+    let primary_window = primary_quota_window(&valid);
 
     if valid.len() < MIN_QUOTA_SAMPLES_FOR_WEIGHT_FIT {
-        let rate = rate_for(base_profile.read_weight, base_profile.output_weight);
+        let rates = rates_by_window(base_profile.read_weight, base_profile.output_weight);
+        let rate = primary_window
+            .and_then(|w| rates.get(w).copied())
+            .unwrap_or(0.0);
         return (
             (rate > 0.0).then_some(rate),
             base_profile.read_weight,
@@ -667,11 +700,15 @@ fn fit_quota_weights(
     while read_w <= READ_WEIGHT_MAX + f64::EPSILON {
         let mut out_w = OUTPUT_WEIGHT_MIN;
         while out_w <= OUTPUT_WEIGHT_MAX + f64::EPSILON {
-            let rate = rate_for(read_w, out_w);
-            if rate > 0.0 {
+            let rates = rates_by_window(read_w, out_w);
+            if !rates.is_empty() {
                 let mse = valid
                     .iter()
                     .map(|sample| {
+                        let rate = rates
+                            .get(sample.window_name.as_str())
+                            .copied()
+                            .unwrap_or(0.0);
                         let pred =
                             (sample_eq_tokens(sample, read_w, base_profile.write_weight, out_w)
                                 / TOKENS_PER_MTOK)
@@ -709,7 +746,10 @@ fn fit_quota_weights(
         base_profile.output_weight,
         PRIOR_WEIGHT_FIT_STRENGTH,
     );
-    let final_rate = rate_for(shrunk_read_w, shrunk_out_w);
+    let final_rates = rates_by_window(shrunk_read_w, shrunk_out_w);
+    let final_rate = primary_window
+        .and_then(|w| final_rates.get(w).copied())
+        .unwrap_or(0.0);
     (
         (final_rate > 0.0).then_some(final_rate),
         (shrunk_read_w * 1_000.0).round() / 1_000.0,

@@ -3,6 +3,7 @@
 pub mod account;
 mod account_values;
 mod chain_name;
+pub mod compaction_breakeven;
 pub mod context;
 pub mod error;
 mod model_name;
