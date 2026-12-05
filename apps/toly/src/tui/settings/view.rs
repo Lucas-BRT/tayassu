@@ -12,8 +12,12 @@ use toly_core::{
     ProviderKind,
 };
 
-/// Left gutter width reserved for Y-axis labels in the Token Economy charts.
+/// Left gutter width reserved for Y-axis labels + spine in the Token Economy charts.
 const Y_AXIS_WIDTH: u16 = 8;
+/// Eighths-block glyphs from bottom-anchored 1/8 to full cell.
+const UP_EIGHTHS: [&str; 8] = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
+/// Minimum fraction of `max_pos` reserved for the negative savings scale when costs exist.
+const MIN_NEG_SCALE_RATIO: f64 = 0.22;
 
 /// Minimum width of the left column to include the `flr/g` column in the calibration table.
 const WIDE_CAL_TABLE_WIDTH: u16 = 46;
@@ -632,15 +636,15 @@ impl SettingsFrame<'_> {
         let legend = Line::from(vec![
             Span::styled("█ context  ", self.theme.accent()),
             Span::styled("█ compact  ", self.theme.warn()),
-            Span::styled("· no compact  ", self.theme.muted()),
+            Span::styled("╌ no compact  ", self.theme.muted()),
             Span::styled("│  ", self.theme.line()),
             Span::styled("█ net savings (+)  ", self.theme.leaf()),
-            Span::styled("█ cost (-)", self.theme.danger()),
+            Span::styled("▀ cost (-)", self.theme.danger()),
         ]);
         let [hdr_area, legend_area, body_area, footer_area] = Layout::vertical([
             Constraint::Length(2),
             Constraint::Length(1),
-            Constraint::Min(8),
+            Constraint::Min(9),
             Constraint::Length(2),
         ])
         .areas(pad);
@@ -649,9 +653,14 @@ impl SettingsFrame<'_> {
             hdr_area,
         );
         frame.render_widget(Paragraph::new(legend), legend_area);
-        let [ctx_area, savings_area] =
-            Layout::vertical([Constraint::Percentage(55), Constraint::Fill(1)]).areas(body_area);
+        let [ctx_area, sep_area, savings_area] = Layout::vertical([
+            Constraint::Percentage(52),
+            Constraint::Length(1),
+            Constraint::Fill(1),
+        ])
+        .areas(body_area);
         self.render_sawtooth_chart(frame, ctx_area, &sim);
+        render_chart_divider(frame.buffer_mut(), sep_area, self.theme);
         self.render_diverging_savings_chart(frame, savings_area, &sim);
         render_footer(
             frame,
@@ -685,81 +694,88 @@ impl SettingsFrame<'_> {
             );
             return;
         }
-        if area.height < 4 || area.width <= Y_AXIS_WIDTH + 4 || sim.turns.is_empty() {
+        if area.height < 5 || area.width <= Y_AXIS_WIDTH + 4 || sim.turns.is_empty() {
             return;
         }
-        let plot_h = area.height;
+        let plot_h = area.height.saturating_sub(1);
         let plot_w = area.width.saturating_sub(Y_AXIS_WIDTH);
         let plot = Rect::new(area.x + Y_AXIS_WIDTH, area.y, plot_w, plot_h);
-        let zero_row = plot.y + plot.height / 2;
 
         let deltas: Vec<f64> = sim
             .turns
             .iter()
             .map(|pt| pt.base_cum_k_eq - pt.compact_cum_k_eq)
             .collect();
-        let max_abs = deltas
+        let max_pos = deltas.iter().copied().fold(1.0_f64, f64::max).ceil();
+        let max_neg = deltas
             .iter()
-            .map(|d| d.abs())
-            .fold(1.0_f64, f64::max)
+            .map(|d| (-d).max(0.0))
+            .fold(0.0_f64, f64::max)
             .ceil();
+        let has_neg = max_neg > 0.0;
+        let neg_scale = if has_neg {
+            max_neg.max((max_pos * MIN_NEG_SCALE_RATIO).ceil())
+        } else {
+            1.0
+        };
+
+        let zero_row = if !has_neg || plot.height < 4 {
+            plot.y + plot.height.saturating_sub(1)
+        } else {
+            let usable = plot.height.saturating_sub(1);
+            let min_down = 2.min(usable / 2);
+            let max_down = usable.saturating_sub(2).max(min_down);
+            let raw_down = ((neg_scale / (max_pos + neg_scale)) * f64::from(usable)).round() as u16;
+            let down = raw_down.clamp(min_down, max_down);
+            plot.y + usable - down
+        };
+        let bot_row = plot.y + plot.height.saturating_sub(1);
 
         let buf = frame.buffer_mut();
-        let top_label = format!("+{max_abs:.0}k");
-        let bot_label = format!("-{max_abs:.0}k");
-        buf.set_stringn(
-            area.x,
-            plot.y,
-            &top_label,
-            usize::from(Y_AXIS_WIDTH),
-            self.theme.muted(),
-        );
-        buf.set_stringn(
-            area.x,
-            zero_row,
-            "0",
-            usize::from(Y_AXIS_WIDTH),
-            self.theme.muted(),
-        );
-        buf.set_stringn(
-            area.x,
-            plot.y + plot.height.saturating_sub(1),
-            &bot_label,
-            usize::from(Y_AXIS_WIDTH),
-            self.theme.muted(),
-        );
+        let tick_rows: &[u16] = if has_neg && zero_row < bot_row {
+            &[plot.y, zero_row, bot_row]
+        } else {
+            &[plot.y, zero_row]
+        };
+        draw_y_axis_spine(buf, area.x, plot.y, plot.height, tick_rows, self.theme);
+        draw_y_axis_label(buf, area.x, plot.y, &format!("+{max_pos:.0}k"), self.theme);
+        draw_y_axis_label(buf, area.x, zero_row, "0", self.theme);
+        if has_neg && zero_row < bot_row {
+            draw_y_axis_label(
+                buf,
+                area.x,
+                bot_row,
+                &format!("-{neg_scale:.0}k"),
+                self.theme,
+            );
+        }
 
         let up_rows = usize::from(zero_row.saturating_sub(plot.y));
         let down_rows = usize::from((plot.y + plot.height).saturating_sub(zero_row + 1));
         for col in 0..plot.width {
-            let idx = (usize::from(col) * deltas.len()) / usize::from(plot.width.max(1));
-            let val = deltas[idx.min(deltas.len() - 1)];
+            buf.set_stringn(plot.x + col, zero_row, "─", 1, self.theme.line());
+        }
+        for (col, idx) in turn_column_slots(plot.width, deltas.len()) {
+            let val = deltas[idx];
             let x = plot.x + col;
-            buf.set_stringn(x, zero_row, "─", 1, self.theme.line());
             if val > 0.0 && up_rows > 0 {
-                let half_cells = ((val / max_abs) * (up_rows as f64 * 2.0)).round() as usize;
-                let full = half_cells / 2;
-                let rem = half_cells % 2;
-                for r in 0..full.min(up_rows) {
-                    let y = zero_row - 1 - r as u16;
-                    buf.set_stringn(x, y, "█", 1, self.theme.leaf());
-                }
-                if rem == 1 && full < up_rows {
-                    let y = zero_row - 1 - full as u16;
-                    buf.set_stringn(x, y, "▄", 1, self.theme.leaf());
-                }
+                draw_up_eighths(
+                    buf,
+                    x,
+                    zero_row - 1,
+                    up_rows,
+                    val / max_pos,
+                    self.theme.leaf(),
+                );
             } else if val < 0.0 && down_rows > 0 {
-                let half_cells = (((-val) / max_abs) * (down_rows as f64 * 2.0)).round() as usize;
-                let full = half_cells / 2;
-                let rem = half_cells % 2;
-                for r in 0..full.min(down_rows) {
-                    let y = zero_row + 1 + r as u16;
-                    buf.set_stringn(x, y, "█", 1, self.theme.danger());
-                }
-                if rem == 1 && full < down_rows {
-                    let y = zero_row + 1 + full as u16;
-                    buf.set_stringn(x, y, "▀", 1, self.theme.danger());
-                }
+                draw_down_blocks(
+                    buf,
+                    x,
+                    zero_row + 1,
+                    down_rows,
+                    (-val) / neg_scale,
+                    self.theme.danger(),
+                );
             }
         }
         render_turn_x_axis(buf, plot, area.y + plot_h, self.theme);
@@ -774,9 +790,8 @@ impl SettingsFrame<'_> {
         if area.height < 4 || area.width <= Y_AXIS_WIDTH + 4 || sim.turns.is_empty() {
             return;
         }
-        let plot_h = area.height;
         let plot_w = area.width.saturating_sub(Y_AXIS_WIDTH);
-        let plot = Rect::new(area.x + Y_AXIS_WIDTH, area.y, plot_w, plot_h);
+        let plot = Rect::new(area.x + Y_AXIS_WIDTH, area.y, plot_w, area.height);
 
         let mut max_y = sim
             .turns
@@ -789,66 +804,196 @@ impl SettingsFrame<'_> {
         }
         let top_y = (max_y * 1.08).ceil();
         let mid_y = top_y / 2.0;
+        let mid_row = plot.y + plot.height / 2;
+        let bot_row = plot.y + plot.height.saturating_sub(1);
 
         let buf = frame.buffer_mut();
-        buf.set_stringn(
+        draw_y_axis_spine(
+            buf,
             area.x,
             plot.y,
-            format!("{top_y:.0}k"),
-            usize::from(Y_AXIS_WIDTH),
-            self.theme.muted(),
+            plot.height,
+            &[plot.y, mid_row, bot_row],
+            self.theme,
         );
-        buf.set_stringn(
-            area.x,
-            plot.y + plot.height / 2,
-            format!("{mid_y:.0}k"),
-            usize::from(Y_AXIS_WIDTH),
-            self.theme.muted(),
-        );
-        buf.set_stringn(
-            area.x,
-            plot.y + plot.height.saturating_sub(1),
-            "0k",
-            usize::from(Y_AXIS_WIDTH),
-            self.theme.muted(),
-        );
+        draw_y_axis_label(buf, area.x, plot.y, &format!("{top_y:.0}k"), self.theme);
+        draw_y_axis_label(buf, area.x, mid_row, &format!("{mid_y:.0}k"), self.theme);
+        draw_y_axis_label(buf, area.x, bot_row, "0k", self.theme);
 
         let rows = usize::from(plot.height);
         let cliff_row = cliff_k.map(|c| {
             let from_bottom = ((c / top_y) * (rows as f64 - 1.0)).round() as u16;
             plot.y + plot.height.saturating_sub(1 + from_bottom)
         });
-        for col in 0..plot.width {
-            let idx = (usize::from(col) * sim.turns.len()) / usize::from(plot.width.max(1));
-            let pt = &sim.turns[idx.min(sim.turns.len() - 1)];
-            let x = plot.x + col;
-            if let Some(cy) = cliff_row {
-                buf.set_stringn(x, cy, "─", 1, self.theme.warn());
+        if let Some(cy) = cliff_row {
+            for col in 0..plot.width {
+                buf.set_stringn(plot.x + col, cy, "┈", 1, self.theme.warn());
             }
-            if sim.compaction_count > 0 {
+        }
+        if sim.compaction_count > 0 {
+            for col in 0..plot.width {
+                let idx = (usize::from(col) * sim.turns.len()) / usize::from(plot.width.max(1));
+                let pt = &sim.turns[idx.min(sim.turns.len() - 1)];
                 let base_from_bottom =
                     ((pt.base_ctx_k / top_y) * (rows as f64 - 1.0)).round() as u16;
                 let base_y = plot.y + plot.height.saturating_sub(1 + base_from_bottom);
-                buf.set_stringn(x, base_y, "·", 1, self.theme.muted());
+                buf.set_stringn(plot.x + col, base_y, "╌", 1, self.theme.muted());
             }
-
-            let half_cells = ((pt.compact_ctx_k / top_y) * (rows as f64 * 2.0)).round() as usize;
-            let full = half_cells / 2;
-            let rem = half_cells % 2;
+        }
+        for (col, idx) in turn_column_slots(plot.width, sim.turns.len()) {
+            let pt = &sim.turns[idx];
             let style = if pt.compacted {
                 self.theme.warn()
             } else {
                 self.theme.accent()
             };
-            for r in 0..full.min(rows) {
-                let y = plot.y + plot.height - 1 - r as u16;
-                buf.set_stringn(x, y, "█", 1, style);
-            }
-            if rem == 1 && full < rows {
-                let y = plot.y + plot.height - 1 - full as u16;
-                buf.set_stringn(x, y, "▄", 1, style);
-            }
+            draw_up_eighths(
+                buf,
+                plot.x + col,
+                bot_row,
+                rows,
+                pt.compact_ctx_k / top_y,
+                style,
+            );
         }
+        if let (Some(cy), Some(ck)) = (cliff_row, cliff_k)
+            && plot.width >= 20
+        {
+            let tag = format!(" cliff {ck:.0}k");
+            let tag_w = tag.len() as u16;
+            buf.set_stringn(
+                plot.x + plot.width.saturating_sub(tag_w),
+                cy,
+                tag,
+                usize::from(tag_w),
+                self.theme.warn(),
+            );
+        }
+    }
+}
+
+fn turn_column_slots(plot_width: u16, turns: usize) -> Vec<(u16, usize)> {
+    let w = usize::from(plot_width);
+    if w == 0 || turns == 0 {
+        return Vec::new();
+    }
+    if w >= turns * 2 {
+        (0..turns)
+            .map(|idx| (u16::try_from((idx * w) / turns).unwrap_or(plot_width), idx))
+            .collect()
+    } else {
+        (0..w)
+            .map(|col| {
+                (
+                    u16::try_from(col).unwrap_or(plot_width),
+                    ((col * turns) / w).min(turns - 1),
+                )
+            })
+            .collect()
+    }
+}
+
+fn draw_y_axis_spine(
+    buf: &mut ratatui::buffer::Buffer,
+    label_x: u16,
+    top_y: u16,
+    height: u16,
+    tick_rows: &[u16],
+    theme: &Theme,
+) {
+    let spine_x = label_x + Y_AXIS_WIDTH.saturating_sub(1);
+    for dy in 0..height {
+        let y = top_y + dy;
+        let glyph = if tick_rows.contains(&y) { "┤" } else { "│" };
+        buf.set_stringn(spine_x, y, glyph, 1, theme.line());
+    }
+}
+
+fn draw_y_axis_label(
+    buf: &mut ratatui::buffer::Buffer,
+    label_x: u16,
+    y: u16,
+    text: &str,
+    theme: &Theme,
+) {
+    let max_w = usize::from(Y_AXIS_WIDTH.saturating_sub(1));
+    let padded = format!("{text:>max_w$}");
+    buf.set_stringn(label_x, y, padded, max_w, theme.muted());
+}
+
+fn render_chart_divider(buf: &mut ratatui::buffer::Buffer, area: Rect, theme: &Theme) {
+    if area.height == 0 || area.width <= Y_AXIS_WIDTH {
+        return;
+    }
+    let spine_x = area.x + Y_AXIS_WIDTH.saturating_sub(1);
+    buf.set_stringn(spine_x, area.y, "│", 1, theme.line());
+    let rule_w = usize::from(area.width.saturating_sub(Y_AXIS_WIDTH));
+    buf.set_stringn(
+        area.x + Y_AXIS_WIDTH,
+        area.y,
+        "╌".repeat(rule_w),
+        rule_w,
+        theme.line(),
+    );
+}
+
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss
+)]
+fn draw_up_eighths(
+    buf: &mut ratatui::buffer::Buffer,
+    x: u16,
+    bottom_y: u16,
+    max_rows: usize,
+    ratio: f64,
+    style: ratatui::style::Style,
+) {
+    if max_rows == 0 || ratio <= 0.0 {
+        return;
+    }
+    let total_eighths = ((ratio.clamp(0.0, 1.0)) * (max_rows as f64 * 8.0)).round() as usize;
+    if total_eighths == 0 {
+        return;
+    }
+    let full = total_eighths / 8;
+    let rem = total_eighths % 8;
+    for r in 0..full.min(max_rows) {
+        buf.set_stringn(x, bottom_y - r as u16, "█", 1, style);
+    }
+    if rem > 0 && full < max_rows {
+        buf.set_stringn(x, bottom_y - full as u16, UP_EIGHTHS[rem - 1], 1, style);
+    }
+}
+
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss
+)]
+fn draw_down_blocks(
+    buf: &mut ratatui::buffer::Buffer,
+    x: u16,
+    top_y: u16,
+    max_rows: usize,
+    ratio: f64,
+    style: ratatui::style::Style,
+) {
+    if max_rows == 0 || ratio <= 0.0 {
+        return;
+    }
+    let total_eighths = ((ratio.clamp(0.0, 1.0)) * (max_rows as f64 * 8.0))
+        .round()
+        .max(1.0) as usize;
+    let full = total_eighths / 8;
+    let rem = total_eighths % 8;
+    for r in 0..full.min(max_rows) {
+        buf.set_stringn(x, top_y + r as u16, "█", 1, style);
+    }
+    if rem > 0 && full < max_rows {
+        let glyph = if rem <= 2 { "▔" } else { "▀" };
+        buf.set_stringn(x, top_y + full as u16, glyph, 1, style);
     }
 }
 
