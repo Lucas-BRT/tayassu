@@ -110,13 +110,16 @@ jobs:
             --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
             --title "Toly $RELEASE_VERSION"
       - name: Publish stable assets to self-hosted mirror
-        if: ${{ secrets.TOLY_MIRROR_URL != '' && secrets.TOLY_MIRROR_TOKEN != '' }}
         working-directory: dist
         env:
           TOLY_MIRROR_URL: ${{ secrets.TOLY_MIRROR_URL }}
           TOLY_MIRROR_TOKEN: ${{ secrets.TOLY_MIRROR_TOKEN }}
           RELEASE_VERSION: ${{ needs.validate.outputs.version }}
         run: |
+          if [[ -z "$TOLY_MIRROR_URL" || -z "$TOLY_MIRROR_TOKEN" ]]; then
+            echo "Mirror credentials missing; skipping mirror publish."
+            exit 0
+          fi
           base="${TOLY_MIRROR_URL%/}"
           for file in ./*.tar.gz ./*.tar.gz.sha256; do
             name="$(basename "$file")"
