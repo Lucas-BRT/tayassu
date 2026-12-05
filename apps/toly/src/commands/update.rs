@@ -2,9 +2,10 @@ use crate::app::{App, Execute};
 use crate::integrations::artifacts::{ManagedArtifact, ShellActivation, SystemdTimer};
 use crate::integrations::systemd::{Systemctl, SystemdUnits};
 use crate::release::registry::{
-    BIN_NAME, CHECKSUMS_ASSET_NAME, GitHubReleases, Release, ReleaseSource, archive_name,
-    asset_checksum_name, commits_match, current_build_commit, current_channel, current_target,
-    current_version, extract_binary, is_cargo_install, replace_binary_atomically, verify_sha256,
+    BIN_NAME, CHECKSUMS_ASSET_NAME, GitHubReleases, Release, ReleaseAsset, ReleaseSource,
+    archive_name, asset_checksum_name, commits_match, current_build_commit, current_channel,
+    current_target, current_version, extract_binary, is_cargo_install, replace_binary_atomically,
+    verify_sha256,
 };
 use anyhow::{Context, Result, bail};
 use clap::{Args, ValueEnum};
@@ -149,28 +150,12 @@ impl Update {
         out.flush()?;
         let sums_bytes = source.download(&sums_asset.download_url)?;
         let sums_txt = String::from_utf8(sums_bytes).context("SHA256SUMS is not valid UTF-8")?;
-        let mirror_archive = env::var(MIRROR_URL_ENV).ok().and_then(|base| {
-            let base = base.trim().trim_end_matches('/');
-            if !base.starts_with("https://") && !base.starts_with("http://") {
-                return None;
-            }
-            let channel = if release.tag.is_preview() {
-                "preview"
-            } else {
-                "stable"
-            };
-            let url = format!("{base}/releases/{channel}/{asset_name}");
-            let bytes = source.download(&url).ok()?;
-            verify_sha256(&bytes, &sums_txt, &asset_name).ok()?;
-            Some(bytes)
-        });
-        let archive_bytes = if let Some(bytes) = mirror_archive {
-            bytes
+        let channel = if release.tag.is_preview() {
+            "preview"
         } else {
-            let bytes = source.download(&archive_asset.download_url)?;
-            verify_sha256(&bytes, &sums_txt, &asset_name)?;
-            bytes
+            "stable"
         };
+        let archive_bytes = Self::download_archive(source, channel, archive_asset, &sums_txt)?;
         let binary_bytes = extract_binary(&archive_bytes, BIN_NAME)?;
 
         replace_binary_atomically(exe, &binary_bytes)?;
@@ -190,6 +175,27 @@ impl Update {
             }
         }
         Ok(())
+    }
+
+    fn download_archive(
+        source: &dyn ReleaseSource,
+        channel: &str,
+        asset: &ReleaseAsset,
+        sums: &str,
+    ) -> Result<Vec<u8>> {
+        if let Ok(base) = env::var(MIRROR_URL_ENV) {
+            let base = base.trim().trim_end_matches('/');
+            if (base.starts_with("https://") || base.starts_with("http://"))
+                && let Ok(bytes) =
+                    source.download(&format!("{base}/releases/{channel}/{}", asset.name))
+                && verify_sha256(&bytes, sums, &asset.name).is_ok()
+            {
+                return Ok(bytes);
+            }
+        }
+        let bytes = source.download(&asset.download_url)?;
+        verify_sha256(&bytes, sums, &asset.name)?;
+        Ok(bytes)
     }
 
     /// The update of the dashboard: to the release the user was shown and confirmed.
