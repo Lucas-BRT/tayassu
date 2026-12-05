@@ -1053,3 +1053,25 @@ proptest::proptest! {
         }
     }
 }
+
+#[test]
+fn autocompact_hint_shows_only_selected_mode_description() {
+    let mut cfg = AppConfig::default();
+    cfg.autocompact.mode = AutocompactMode::Observe;
+    let mut state = SettingsState::default();
+    state.open();
+    state.show(Preferences::of(&cfg));
+    press(&mut state, KeyCode::Tab);
+    press(&mut state, KeyCode::Tab);
+    press(&mut state, KeyCode::Tab);
+    let shown = screen(&state);
+    assert!(
+        shown.contains("Track context and advise when compaction pays off."),
+        "{shown}"
+    );
+    assert!(!shown.contains("native ="), "{shown}");
+    assert!(
+        !shown.contains("Auto-tune compaction thresholds"),
+        "{shown}"
+    );
+}
