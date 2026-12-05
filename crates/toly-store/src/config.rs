@@ -1134,7 +1134,7 @@ pub fn resolve_autocompact_mode_for_model(
 }
 
 /// Default public Carcara endpoint for opt-in anonymized quota telemetry sharing.
-pub const DEFAULT_TELEMETRY_ENDPOINT: &str = "https://carcara.69.62.96.65.sslip.io";
+pub const DEFAULT_TELEMETRY_ENDPOINT: &str = "https://carcara.lucasbrt.dev";
 
 /// Release channel checked and installed by `toly update`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
