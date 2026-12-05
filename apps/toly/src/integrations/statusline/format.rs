@@ -33,6 +33,28 @@ const MILLION_TOKENS: u64 = 1_000_000;
 const THOUSAND_TOKENS: u64 = 1_000;
 /// Number of cells in ASCII and block progress bars.
 const BAR_CELLS: usize = 5;
+/// Sub-cell eighth-block glyphs (`1/8` through `8/8`) for pixel-sharp block bars.
+const EIGHTH_BLOCKS: [char; 8] = ['▏', '▎', '▍', '▌', '▋', '▊', '▉', '█'];
+/// Deep warm espresso foreground RGB for text inside the gold metallic compaction badge.
+const SHIMMER_FG_RGB: (u8, u8, u8) = (42, 26, 4);
+/// Base dark-mode muted amber background RGB for badge edges.
+const SHIMMER_BASE_RGB: (f64, f64, f64) = (184.0, 132.0, 46.0);
+/// Specular highlight dark-mode amber background RGB peak for badge center.
+const SHIMMER_PEAK_RGB: (f64, f64, f64) = (244.0, 202.0, 102.0);
+/// Dark-mode calm steel-blue RGB for account identity accent.
+const TRUECOLOR_ACCENT_RGB: (u8, u8, u8) = (126, 174, 224);
+/// Dark-mode calm sage green RGB for healthy quota/telemetry segments.
+const TRUECOLOR_HEALTHY_RGB: (u8, u8, u8) = (92, 184, 132);
+/// Dark-mode calm amber RGB for low quota/telemetry segments.
+const TRUECOLOR_LOW_RGB: (u8, u8, u8) = (218, 165, 78);
+/// Dark-mode calm coral red RGB for critical quota/telemetry segments.
+const TRUECOLOR_CRITICAL_RGB: (u8, u8, u8) = (216, 102, 102);
+/// Blue-tinted cool gray RGB for muted labels and secondary telemetry.
+const TRUECOLOR_MUTED_RGB: (u8, u8, u8) = (138, 148, 166);
+/// Darker blue-tinted cool gray RGB for hairline group separators (`│`, `·`).
+const TRUECOLOR_SEPARATOR_RGB: (u8, u8, u8) = (82, 91, 107);
+/// Maximum percentage shown on the pre-compaction loading bar before advice triggers.
+const COMPACT_LOADING_MAX_PERCENT: u8 = 99;
 
 /// Semantic severity of a quota window, always derived from remaining percentage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,6 +83,7 @@ pub(crate) enum SegmentTone {
     Accent,
     Healthy,
     Low,
+    Shimmer,
     Critical,
     Muted,
     Plain,
@@ -175,7 +198,19 @@ impl StatusLineModel {
         let mut segments = vec![StyledSegment::new(account.as_str(), account_tone)];
         let mut sidebar_lines = vec![vec![StyledSegment::new(account.as_str(), account_tone)]];
 
+        let group_sep = if settings.style == StatuslineStyle::Blocks {
+            "│"
+        } else {
+            "|"
+        };
+        let item_sep = if settings.style == StatuslineStyle::Blocks {
+            "·"
+        } else {
+            "|"
+        };
+
         let mut lowest: Option<(u8, String, Severity)> = None;
+        let mut window_idx = 0usize;
         for window in windows {
             let Some(left) = window.remaining else {
                 continue;
@@ -185,7 +220,11 @@ impl StatusLineModel {
             let tone = window_tone(settings.color, coat, severity);
             let label = format_window_text(window, remaining, settings, now);
 
-            segments.push(StyledSegment::new("|", sep_tone));
+            segments.push(StyledSegment::new(
+                if window_idx == 0 { group_sep } else { item_sep },
+                sep_tone,
+            ));
+            window_idx += 1;
             segments.push(StyledSegment::new(label.clone(), tone));
             sidebar_lines.push(vec![StyledSegment::new(label, tone)]);
 
@@ -218,8 +257,11 @@ impl StatusLineModel {
                     compact_segments.push(StyledSegment::new("·", sep_tone));
                     compact_segments.push(first.clone());
                 }
-                for seg in telemetry_segs {
-                    segments.push(StyledSegment::new("|", sep_tone));
+                for (idx, seg) in telemetry_segs.into_iter().enumerate() {
+                    segments.push(StyledSegment::new(
+                        if idx == 0 { group_sep } else { item_sep },
+                        sep_tone,
+                    ));
                     segments.push(seg.clone());
                     sidebar_lines.push(vec![seg]);
                 }
@@ -238,7 +280,7 @@ impl StatusLineModel {
         {
             compact_segments.push(StyledSegment::new("·", sep_tone));
             compact_segments.push(compact_warn_seg);
-            segments.push(StyledSegment::new("|", sep_tone));
+            segments.push(StyledSegment::new(group_sep, sep_tone));
             segments.push(warn_seg.clone());
             sidebar_lines.push(vec![warn_seg]);
         }
@@ -274,7 +316,7 @@ impl StatusLineModel {
                 let tone = if settings.color == StatuslineColor::None {
                     SegmentTone::Plain
                 } else {
-                    SegmentTone::Low
+                    SegmentTone::Shimmer
                 };
                 let mut details = Vec::new();
                 if settings.show_compact_savings {
@@ -304,7 +346,7 @@ impl StatusLineModel {
                         .to_owned(),
                     );
                 }
-                let base = if style == StatuslineStyle::Compact {
+                let base = if matches!(style, StatuslineStyle::Compact | StatuslineStyle::Blocks) {
                     "compact advised"
                 } else {
                     "consider compacting"
@@ -329,7 +371,7 @@ impl StatusLineModel {
                 raw_decision,
             } => {
                 if !settings.show_compact_diagnostics {
-                    return None;
+                    return Self::compact_loading_segments(session, profile, settings, style);
                 }
                 let tone = separator_tone(settings.color);
                 let mut label = format!("compact skipped: {}", reason.label());
@@ -347,6 +389,38 @@ impl StatusLineModel {
                 ))
             }
         }
+    }
+
+    #[allow(clippy::cast_possible_truncation)]
+    fn compact_loading_segments(
+        session: &SessionTelemetrySummary,
+        profile: &ModelTelemetryProfile,
+        settings: StatuslineSettings,
+        style: StatuslineStyle,
+    ) -> Option<(StyledSegment, StyledSegment)> {
+        if style != StatuslineStyle::Blocks {
+            return None;
+        }
+        let ctx = session.latest_context?;
+        let trigger = profile.warm_trigger_tokens().filter(|&t| t > 0)?;
+        let floor = session
+            .observed_fixed_floor_tokens()
+            .filter(|&f| f < trigger)
+            .unwrap_or(0);
+        let span = trigger.saturating_sub(floor);
+        let progressed = ctx.context_tokens.saturating_sub(floor);
+        let pct = progressed
+            .saturating_mul(u64::from(MAX_REMAINING_PERCENT))
+            .checked_div(span)
+            .unwrap_or(0)
+            .min(u64::from(COMPACT_LOADING_MAX_PERCENT)) as u8;
+        let bar = render_bar(pct, '\0', '█', '░', '\0');
+        let label = format!("compact {bar} {pct}%");
+        let tone = separator_tone(settings.color);
+        Some((
+            StyledSegment::new(label.clone(), tone),
+            StyledSegment::new(label, tone),
+        ))
     }
 
     /// Formats session telemetry segments according to each metric's toggle and style.
@@ -702,6 +776,26 @@ const fn displayed_percent(remaining: u8, direction: StatuslineDirection) -> u8 
 }
 
 fn render_bar(percent: u8, open: char, filled_ch: char, empty_ch: char, close: char) -> String {
+    if filled_ch == '█' && open == '\0' && close == '\0' {
+        let total_eighths = BAR_CELLS * EIGHTH_BLOCKS.len();
+        let filled_eighths = ((usize::from(percent) * total_eighths
+            + usize::from(MAX_REMAINING_PERCENT) / 2)
+            / usize::from(MAX_REMAINING_PERCENT))
+        .min(total_eighths);
+        let full_cells = filled_eighths / EIGHTH_BLOCKS.len();
+        let rem_eighth = filled_eighths % EIGHTH_BLOCKS.len();
+        let mut bar = String::with_capacity(BAR_CELLS * 4);
+        for idx in 0..BAR_CELLS {
+            if idx < full_cells {
+                bar.push(EIGHTH_BLOCKS[EIGHTH_BLOCKS.len() - 1]);
+            } else if idx == full_cells && rem_eighth > 0 {
+                bar.push(EIGHTH_BLOCKS[rem_eighth - 1]);
+            } else {
+                bar.push(empty_ch);
+            }
+        }
+        return bar;
+    }
     let filled = (usize::from(percent) * BAR_CELLS + usize::from(MAX_REMAINING_PERCENT) / 2)
         / usize::from(MAX_REMAINING_PERCENT);
     let filled = filled.min(BAR_CELLS);
@@ -716,6 +810,34 @@ fn render_bar(percent: u8, open: char, filled_ch: char, empty_ch: char, close: c
         bar.push(close);
     }
     bar
+}
+
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss
+)]
+fn push_shimmer_ansi(out: &mut String, text: &str) {
+    let padded = format!(" {text} ");
+    let (fg_r, fg_g, fg_b) = SHIMMER_FG_RGB;
+    let len = padded.chars().count().max(1) as f64;
+    let center = (len - 1.0) / 2.0;
+    let sigma = (len / 3.5).max(2.0);
+    for (idx, ch) in padded.chars().enumerate() {
+        let dist = ((idx as f64) - center).abs();
+        let glow = (-0.5 * (dist / sigma).powi(2)).exp();
+        let r =
+            (SHIMMER_BASE_RGB.0 + (SHIMMER_PEAK_RGB.0 - SHIMMER_BASE_RGB.0) * glow).round() as u8;
+        let g =
+            (SHIMMER_BASE_RGB.1 + (SHIMMER_PEAK_RGB.1 - SHIMMER_BASE_RGB.1) * glow).round() as u8;
+        let b =
+            (SHIMMER_BASE_RGB.2 + (SHIMMER_PEAK_RGB.2 - SHIMMER_BASE_RGB.2) * glow).round() as u8;
+        let _ = write!(
+            out,
+            "\x1b[1;38;2;{fg_r};{fg_g};{fg_b};48;2;{r};{g};{b}m{ch}"
+        );
+    }
+    out.push_str("\x1b[0m");
 }
 
 fn push_ansi_segment(out: &mut String, seg: &StyledSegment, mode: ColorMode) {
@@ -740,21 +862,67 @@ fn push_ansi_segment(out: &mut String, seg: &StyledSegment, mode: ColorMode) {
             }
             ColorMode::Monochrome => out.push_str(&seg.text),
         },
-        SegmentTone::Accent => {
-            let _ = write!(out, "\x1b[1;36m{}\x1b[0m", seg.text);
-        }
-        SegmentTone::Healthy => {
-            let _ = write!(out, "\x1b[32m{}\x1b[0m", seg.text);
-        }
-        SegmentTone::Low => {
-            let _ = write!(out, "\x1b[33m{}\x1b[0m", seg.text);
-        }
-        SegmentTone::Critical => {
-            let _ = write!(out, "\x1b[31m{}\x1b[0m", seg.text);
-        }
-        SegmentTone::Muted => {
-            let _ = write!(out, "\x1b[2m{}\x1b[0m", seg.text);
-        }
+        SegmentTone::Accent => match mode {
+            ColorMode::TrueColor => {
+                let (r, g, b) = TRUECOLOR_ACCENT_RGB;
+                let _ = write!(out, "\x1b[1;38;2;{r};{g};{b}m{}\x1b[0m", seg.text);
+            }
+            ColorMode::Ansi256 => {
+                let _ = write!(out, "\x1b[1;36m{}\x1b[0m", seg.text);
+            }
+            ColorMode::Monochrome => out.push_str(&seg.text),
+        },
+        SegmentTone::Healthy => match mode {
+            ColorMode::TrueColor => {
+                let (r, g, b) = TRUECOLOR_HEALTHY_RGB;
+                let _ = write!(out, "\x1b[38;2;{r};{g};{b}m{}\x1b[0m", seg.text);
+            }
+            ColorMode::Ansi256 => {
+                let _ = write!(out, "\x1b[32m{}\x1b[0m", seg.text);
+            }
+            ColorMode::Monochrome => out.push_str(&seg.text),
+        },
+        SegmentTone::Low => match mode {
+            ColorMode::TrueColor => {
+                let (r, g, b) = TRUECOLOR_LOW_RGB;
+                let _ = write!(out, "\x1b[38;2;{r};{g};{b}m{}\x1b[0m", seg.text);
+            }
+            ColorMode::Ansi256 => {
+                let _ = write!(out, "\x1b[33m{}\x1b[0m", seg.text);
+            }
+            ColorMode::Monochrome => out.push_str(&seg.text),
+        },
+        SegmentTone::Shimmer => match mode {
+            ColorMode::TrueColor => push_shimmer_ansi(out, &seg.text),
+            ColorMode::Ansi256 => {
+                let _ = write!(out, "\x1b[1;33m{}\x1b[0m", seg.text);
+            }
+            ColorMode::Monochrome => out.push_str(&seg.text),
+        },
+        SegmentTone::Critical => match mode {
+            ColorMode::TrueColor => {
+                let (r, g, b) = TRUECOLOR_CRITICAL_RGB;
+                let _ = write!(out, "\x1b[38;2;{r};{g};{b}m{}\x1b[0m", seg.text);
+            }
+            ColorMode::Ansi256 => {
+                let _ = write!(out, "\x1b[31m{}\x1b[0m", seg.text);
+            }
+            ColorMode::Monochrome => out.push_str(&seg.text),
+        },
+        SegmentTone::Muted => match mode {
+            ColorMode::TrueColor => {
+                let (r, g, b) = if matches!(seg.text.as_str(), "|" | "│" | "·") {
+                    TRUECOLOR_SEPARATOR_RGB
+                } else {
+                    TRUECOLOR_MUTED_RGB
+                };
+                let _ = write!(out, "\x1b[38;2;{r};{g};{b}m{}\x1b[0m", seg.text);
+            }
+            ColorMode::Ansi256 => {
+                let _ = write!(out, "\x1b[2m{}\x1b[0m", seg.text);
+            }
+            ColorMode::Monochrome => out.push_str(&seg.text),
+        },
         SegmentTone::Plain => out.push_str(&seg.text),
     }
 }
@@ -764,7 +932,7 @@ fn codex_color(tone: SegmentTone) -> Option<String> {
         SegmentTone::Coat(rgb) => Some(rgb.to_string()),
         SegmentTone::Accent => Some("accent".to_owned()),
         SegmentTone::Healthy => Some("green".to_owned()),
-        SegmentTone::Low => Some("yellow".to_owned()),
+        SegmentTone::Low | SegmentTone::Shimmer => Some("yellow".to_owned()),
         SegmentTone::Critical => Some("red".to_owned()),
         SegmentTone::Muted => Some("status-metadata".to_owned()),
         SegmentTone::Plain => None,
@@ -776,7 +944,7 @@ fn json_color(tone: SegmentTone) -> Option<String> {
         SegmentTone::Coat(rgb) => Some(rgb.to_string()),
         SegmentTone::Accent => Some("accent".to_owned()),
         SegmentTone::Healthy => Some("healthy".to_owned()),
-        SegmentTone::Low => Some("low".to_owned()),
+        SegmentTone::Low | SegmentTone::Shimmer => Some("low".to_owned()),
         SegmentTone::Critical => Some("critical".to_owned()),
         SegmentTone::Muted => Some("muted".to_owned()),
         SegmentTone::Plain => None,
@@ -827,9 +995,9 @@ mod tests {
             "{ansi}"
         );
         assert!(ansi.contains("claude week [#####] 95% used"), "{ansi}");
-        // Coat RGB for account + healthy, red override for critical (5% left).
+        // Coat RGB for account + healthy, dark-mode coral red override for critical (5% left).
         assert!(ansi.contains("\x1b[38;2;63;174;148m"), "{ansi}");
-        assert!(ansi.contains("\x1b[31mclaude week"), "{ansi}");
+        assert!(ansi.contains("\x1b[38;2;216;102;102mclaude week"), "{ansi}");
 
         // ColorMode::Monochrome strips all ANSI escapes.
         let mono = model.render_ansi(ColorMode::Monochrome);
@@ -921,7 +1089,7 @@ mod tests {
         );
         let mono = full.render_ansi(ColorMode::Monochrome);
         assert!(mono.contains("cache ████░ 80%"), "{mono}");
-        assert!(mono.contains("context ███░░ 100k/200k (50%)"), "{mono}");
+        assert!(mono.contains("context ██▌░░ 100k/200k (50%)"), "{mono}");
         assert!(mono.contains("1 turn · cost $0.145"), "{mono}");
         assert!(!mono.contains("tokens "), "{mono}");
         assert!(!mono.contains("ttft "), "{mono}");

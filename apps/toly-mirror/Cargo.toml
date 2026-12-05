@@ -1,0 +1,23 @@
+[package]
+name = "toly-mirror"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Self-hosted release mirror and install.sh server for toly"
+
+[dependencies]
+axum = "0.8.4"
+hex = "0.4.3"
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio = { version = "1.45.1", features = ["macros", "rt-multi-thread", "signal"] }
+tower-http = { version = "0.6.4", features = ["limit", "trace"] }
+tracing.workspace = true
+tracing-subscriber = { version = "0.3.19", features = ["env-filter"] }
+
+[lints]
+workspace = true

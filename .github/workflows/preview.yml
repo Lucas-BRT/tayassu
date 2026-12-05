@@ -114,3 +114,20 @@ jobs:
               --title "Toly Preview (${version}-preview.${short_sha})" \
               --notes "$notes"
           fi
+      - name: Publish preview assets to self-hosted mirror
+        if: ${{ secrets.TOLY_MIRROR_URL != '' && secrets.TOLY_MIRROR_TOKEN != '' }}
+        working-directory: dist
+        env:
+          TOLY_MIRROR_URL: ${{ secrets.TOLY_MIRROR_URL }}
+          TOLY_MIRROR_TOKEN: ${{ secrets.TOLY_MIRROR_TOKEN }}
+        run: |
+          base="${TOLY_MIRROR_URL%/}"
+          for file in ./*.tar.gz ./*.tar.gz.sha256; do
+            name="$(basename "$file")"
+            curl -fsSL -X PUT -H "Authorization: Bearer $TOLY_MIRROR_TOKEN" \
+              --data-binary "@$file" "$base/v1/publish/preview/$name"
+          done
+          printf '{"channel":"preview","tag":"preview","commit":"%s"}\n' "$GITHUB_SHA" \
+            | curl -fsSL -X PUT -H "Authorization: Bearer $TOLY_MIRROR_TOKEN" \
+              -H "Content-Type: application/json" --data-binary @- \
+              "$base/v1/publish/preview/manifest"

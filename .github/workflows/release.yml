@@ -109,3 +109,22 @@ jobs:
           gh release create "$GITHUB_REF_NAME" ./*.tar.gz ./*.tar.gz.sha256 \
             --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
             --title "Toly $RELEASE_VERSION"
+      - name: Publish stable assets to self-hosted mirror
+        if: ${{ secrets.TOLY_MIRROR_URL != '' && secrets.TOLY_MIRROR_TOKEN != '' }}
+        working-directory: dist
+        env:
+          TOLY_MIRROR_URL: ${{ secrets.TOLY_MIRROR_URL }}
+          TOLY_MIRROR_TOKEN: ${{ secrets.TOLY_MIRROR_TOKEN }}
+          RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          base="${TOLY_MIRROR_URL%/}"
+          for file in ./*.tar.gz ./*.tar.gz.sha256; do
+            name="$(basename "$file")"
+            curl -fsSL -X PUT -H "Authorization: Bearer $TOLY_MIRROR_TOKEN" \
+              --data-binary "@$file" "$base/v1/publish/stable/$name"
+          done
+          printf '{"channel":"stable","tag":"%s","version":"%s","commit":"%s"}\n' \
+            "$GITHUB_REF_NAME" "$RELEASE_VERSION" "$GITHUB_SHA" \
+            | curl -fsSL -X PUT -H "Authorization: Bearer $TOLY_MIRROR_TOKEN" \
+              -H "Content-Type: application/json" --data-binary @- \
+              "$base/v1/publish/stable/manifest"
