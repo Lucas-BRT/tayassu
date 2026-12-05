@@ -710,7 +710,7 @@ fn autocompact_calibration_table_and_real_data_preview_render_observed_rates() {
     crate::tui::testing::assert_frame_invariants(
         120,
         36,
-        &["Token Economy", "from logs", "[1: Net savings]"],
+        &["Token Economy", "from logs", "█ context"],
         |frame| {
             SettingsFrame {
                 state: &state,
@@ -743,7 +743,7 @@ fn autocompact_view_preview_modal_opens_switches_views_and_closes() {
     crate::tui::testing::assert_frame_invariants(
         120,
         36,
-        &["Token Economy", "[1: Net savings]", "█ net savings (+)"],
+        &["Token Economy", "█ context", "█ net savings (+)"],
         |frame| {
             SettingsFrame {
                 state: &state,
@@ -753,11 +753,11 @@ fn autocompact_view_preview_modal_opens_switches_views_and_closes() {
         },
     );
 
-    press(&mut state, KeyCode::Char('2'));
+    press(&mut state, KeyCode::Right);
     crate::tui::testing::assert_frame_invariants(
         120,
         36,
-        &["[2: Context & trigger]", "█ with autocompact"],
+        &["Token Economy", "█ net savings (+)"],
         |frame| {
             SettingsFrame {
                 state: &state,

@@ -1,6 +1,6 @@
 //! Drawing the settings screen inside the 80x24 minimum.
 
-use super::{CalibrationPreviewState, Chooser, Preferences, PreviewChartMode, SettingsState, Tab};
+use super::{CalibrationPreviewState, Chooser, Preferences, SettingsState, Tab};
 use crate::tui::theme::Theme;
 use crate::tui::view::{choice_line, panel, render_footer, render_keys, wrapped_line_count};
 use ratatui::Frame;
@@ -629,60 +629,34 @@ impl SettingsFrame<'_> {
             &sim,
             self.theme,
         );
-        let mode_spans: Vec<Span<'static>> = PreviewChartMode::ALL
-            .into_iter()
-            .flat_map(|mode| {
-                let span = if mode == self.state.preview_chart_mode {
-                    Span::styled(format!("[{}]", mode.label()), self.theme.heading())
-                } else {
-                    Span::styled(format!(" {} ", mode.label()), self.theme.muted())
-                };
-                [span, Span::raw("  ")]
-            })
-            .collect();
-        let legend = match self.state.preview_chart_mode {
-            PreviewChartMode::NetSavings => Line::from(vec![
-                Span::styled("█ net savings (+)  ", self.theme.leaf()),
-                Span::styled("█ compaction cost (-)  ", self.theme.danger()),
-                Span::styled("── break-even (0)", self.theme.muted()),
-            ]),
-            PreviewChartMode::ContextSawtooth => Line::from(vec![
-                Span::styled("█ with autocompact  ", self.theme.accent()),
-                Span::styled("█ compaction turn  ", self.theme.warn()),
-                Span::styled("· no compact  ", self.theme.muted()),
-                Span::styled("── cliff", self.theme.warn()),
-            ]),
-        };
-        let [tabs_area, hdr_area, legend_area, body_area, footer_area] = Layout::vertical([
-            Constraint::Length(1),
+        let legend = Line::from(vec![
+            Span::styled("█ context  ", self.theme.accent()),
+            Span::styled("█ compact  ", self.theme.warn()),
+            Span::styled("· no compact  ", self.theme.muted()),
+            Span::styled("│  ", self.theme.line()),
+            Span::styled("█ net savings (+)  ", self.theme.leaf()),
+            Span::styled("█ cost (-)", self.theme.danger()),
+        ]);
+        let [hdr_area, legend_area, body_area, footer_area] = Layout::vertical([
             Constraint::Length(2),
             Constraint::Length(1),
-            Constraint::Min(6),
+            Constraint::Min(8),
             Constraint::Length(2),
         ])
         .areas(pad);
-        frame.render_widget(Paragraph::new(Line::from(mode_spans)), tabs_area);
         frame.render_widget(
             Paragraph::new(header_lines).wrap(Wrap { trim: true }),
             hdr_area,
         );
         frame.render_widget(Paragraph::new(legend), legend_area);
-        match self.state.preview_chart_mode {
-            PreviewChartMode::NetSavings => {
-                self.render_diverging_savings_chart(frame, body_area, &sim);
-            }
-            PreviewChartMode::ContextSawtooth => {
-                self.render_sawtooth_chart(frame, body_area, &sim);
-            }
-        }
+        let [ctx_area, savings_area] =
+            Layout::vertical([Constraint::Percentage(55), Constraint::Fill(1)]).areas(body_area);
+        self.render_sawtooth_chart(frame, ctx_area, &sim);
+        self.render_diverging_savings_chart(frame, savings_area, &sim);
         render_footer(
             frame,
             footer_area,
-            &[
-                ("1-2 / tab", "chart"),
-                ("←→", "model"),
-                ("esc / enter", "close"),
-            ],
+            &[("←→", "model"), ("esc / enter", "close")],
             self.theme,
         );
     }
@@ -714,7 +688,7 @@ impl SettingsFrame<'_> {
         if area.height < 4 || area.width <= Y_AXIS_WIDTH + 4 || sim.turns.is_empty() {
             return;
         }
-        let plot_h = area.height.saturating_sub(1);
+        let plot_h = area.height;
         let plot_w = area.width.saturating_sub(Y_AXIS_WIDTH);
         let plot = Rect::new(area.x + Y_AXIS_WIDTH, area.y, plot_w, plot_h);
         let zero_row = plot.y + plot.height / 2;
@@ -800,7 +774,7 @@ impl SettingsFrame<'_> {
         if area.height < 4 || area.width <= Y_AXIS_WIDTH + 4 || sim.turns.is_empty() {
             return;
         }
-        let plot_h = area.height.saturating_sub(1);
+        let plot_h = area.height;
         let plot_w = area.width.saturating_sub(Y_AXIS_WIDTH);
         let plot = Rect::new(area.x + Y_AXIS_WIDTH, area.y, plot_w, plot_h);
 
@@ -875,7 +849,6 @@ impl SettingsFrame<'_> {
                 buf.set_stringn(x, y, "▄", 1, style);
             }
         }
-        render_turn_x_axis(buf, plot, area.y + plot_h, self.theme);
     }
 }
 

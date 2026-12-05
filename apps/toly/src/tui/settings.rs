@@ -1511,29 +1511,6 @@ pub(super) enum SettingsEffect {
 }
 
 /// Chart layout shown inside the full-size BRT forecast modal.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) enum PreviewChartMode {
-    #[default]
-    NetSavings,
-    ContextSawtooth,
-}
-
-impl PreviewChartMode {
-    pub(super) const ALL: [Self; 2] = [Self::NetSavings, Self::ContextSawtooth];
-
-    pub(super) const fn label(self) -> &'static str {
-        match self {
-            Self::NetSavings => "1: Net savings",
-            Self::ContextSawtooth => "2: Context & trigger",
-        }
-    }
-
-    fn step(self, forward: bool) -> Self {
-        let idx = Self::ALL.iter().position(|m| *m == self).unwrap_or(0);
-        Self::ALL[stepped(idx, Self::ALL.len(), forward)]
-    }
-}
-
 /// Unsaved calibration consequences modal state.
 #[derive(Debug, Clone, Default)]
 pub(super) struct CalibrationPreviewState {
@@ -1556,7 +1533,6 @@ pub(super) struct SettingsState {
     statusline_advanced: bool,
     autocompact_advanced: bool,
     preview_modal: bool,
-    preview_chart_mode: PreviewChartMode,
     calibration_preview: Option<CalibrationPreviewState>,
     calibration_max_scroll: Cell<Option<usize>>,
     chooser: Option<Chooser>,
@@ -1797,12 +1773,6 @@ impl SettingsState {
         if self.preview_modal {
             match code {
                 KeyCode::Esc | KeyCode::Char('q') | KeyCode::Enter => self.preview_modal = false,
-                KeyCode::Tab => {
-                    self.preview_chart_mode = self.preview_chart_mode.step(true);
-                }
-                KeyCode::BackTab => {
-                    self.preview_chart_mode = self.preview_chart_mode.step(false);
-                }
                 KeyCode::Right | KeyCode::Char('l') => {
                     let count = self
                         .preferences
@@ -1821,8 +1791,6 @@ impl SettingsState {
                         self.model_cursor = stepped(self.model_cursor, count, false);
                     }
                 }
-                KeyCode::Char('1') => self.preview_chart_mode = PreviewChartMode::NetSavings,
-                KeyCode::Char('2') => self.preview_chart_mode = PreviewChartMode::ContextSawtooth,
                 _ => {}
             }
             return SettingsEffect::None;
