@@ -1511,31 +1511,6 @@ pub(super) enum SettingsEffect {
 }
 
 /// Chart layout shown inside the full-size BRT forecast modal.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) enum PreviewChartMode {
-    #[default]
-    Both,
-    Context,
-    PerTurnCost,
-}
-
-impl PreviewChartMode {
-    pub(super) const ALL: [Self; 3] = [Self::Both, Self::Context, Self::PerTurnCost];
-
-    pub(super) const fn label(self) -> &'static str {
-        match self {
-            Self::Both => "1: Context & Cumulative",
-            Self::Context => "2: Context size",
-            Self::PerTurnCost => "3: Per-turn est. cost",
-        }
-    }
-
-    fn step(self, forward: bool) -> Self {
-        let idx = Self::ALL.iter().position(|m| *m == self).unwrap_or(0);
-        Self::ALL[stepped(idx, Self::ALL.len(), forward)]
-    }
-}
-
 /// Unsaved calibration consequences modal state.
 #[derive(Debug, Clone, Default)]
 pub(super) struct CalibrationPreviewState {
@@ -1558,7 +1533,6 @@ pub(super) struct SettingsState {
     statusline_advanced: bool,
     autocompact_advanced: bool,
     preview_modal: bool,
-    preview_chart_mode: PreviewChartMode,
     calibration_preview: Option<CalibrationPreviewState>,
     calibration_max_scroll: Cell<Option<usize>>,
     chooser: Option<Chooser>,
@@ -1799,15 +1773,24 @@ impl SettingsState {
         if self.preview_modal {
             match code {
                 KeyCode::Esc | KeyCode::Char('q') | KeyCode::Enter => self.preview_modal = false,
-                KeyCode::Right | KeyCode::Tab => {
-                    self.preview_chart_mode = self.preview_chart_mode.step(true);
+                KeyCode::Right | KeyCode::Char('l') => {
+                    let count = self
+                        .preferences
+                        .as_ref()
+                        .map_or(0, |prefs| known_models(prefs).len());
+                    if count > 0 {
+                        self.model_cursor = stepped(self.model_cursor, count, true);
+                    }
                 }
-                KeyCode::Left | KeyCode::BackTab => {
-                    self.preview_chart_mode = self.preview_chart_mode.step(false);
+                KeyCode::Left | KeyCode::Char('h') => {
+                    let count = self
+                        .preferences
+                        .as_ref()
+                        .map_or(0, |prefs| known_models(prefs).len());
+                    if count > 0 {
+                        self.model_cursor = stepped(self.model_cursor, count, false);
+                    }
                 }
-                KeyCode::Char('1') => self.preview_chart_mode = PreviewChartMode::Both,
-                KeyCode::Char('2') => self.preview_chart_mode = PreviewChartMode::Context,
-                KeyCode::Char('3') => self.preview_chart_mode = PreviewChartMode::PerTurnCost,
                 _ => {}
             }
             return SettingsEffect::None;
