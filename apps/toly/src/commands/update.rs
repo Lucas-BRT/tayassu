@@ -2,9 +2,10 @@ use crate::app::{App, Execute};
 use crate::integrations::artifacts::{ManagedArtifact, ShellActivation, SystemdTimer};
 use crate::integrations::systemd::{Systemctl, SystemdUnits};
 use crate::release::registry::{
-    BIN_NAME, CHECKSUMS_ASSET_NAME, GitHubReleases, Release, ReleaseSource, archive_name,
-    asset_checksum_name, commits_match, current_build_commit, current_channel, current_target,
-    current_version, extract_binary, is_cargo_install, replace_binary_atomically, verify_sha256,
+    BIN_NAME, CHECKSUMS_ASSET_NAME, GitHubReleases, Release, ReleaseAsset, ReleaseSource,
+    archive_name, asset_checksum_name, commits_match, current_build_commit, current_channel,
+    current_target, current_version, extract_binary, is_cargo_install, replace_binary_atomically,
+    verify_sha256,
 };
 use anyhow::{Context, Result, bail};
 use clap::{Args, ValueEnum};
@@ -12,6 +13,9 @@ use std::env;
 use std::io::Write;
 use std::path::Path;
 use toly_store::UpdateChannel;
+
+/// Optional release archive mirror. GitHub still supplies release metadata and checksums.
+const MIRROR_URL_ENV: &str = "TOLY_MIRROR_URL";
 
 /// CLI value selector for `toly update --channel`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -146,8 +150,12 @@ impl Update {
         out.flush()?;
         let sums_bytes = source.download(&sums_asset.download_url)?;
         let sums_txt = String::from_utf8(sums_bytes).context("SHA256SUMS is not valid UTF-8")?;
-        let archive_bytes = source.download(&archive_asset.download_url)?;
-        verify_sha256(&archive_bytes, &sums_txt, &asset_name)?;
+        let channel = if release.tag.is_preview() {
+            "preview"
+        } else {
+            "stable"
+        };
+        let archive_bytes = Self::download_archive(source, channel, archive_asset, &sums_txt)?;
         let binary_bytes = extract_binary(&archive_bytes, BIN_NAME)?;
 
         replace_binary_atomically(exe, &binary_bytes)?;
@@ -167,6 +175,27 @@ impl Update {
             }
         }
         Ok(())
+    }
+
+    fn download_archive(
+        source: &dyn ReleaseSource,
+        channel: &str,
+        asset: &ReleaseAsset,
+        sums: &str,
+    ) -> Result<Vec<u8>> {
+        if let Ok(base) = env::var(MIRROR_URL_ENV) {
+            let base = base.trim().trim_end_matches('/');
+            if (base.starts_with("https://") || base.starts_with("http://"))
+                && let Ok(bytes) =
+                    source.download(&format!("{base}/releases/{channel}/{}", asset.name))
+                && verify_sha256(&bytes, sums, &asset.name).is_ok()
+            {
+                return Ok(bytes);
+            }
+        }
+        let bytes = source.download(&asset.download_url)?;
+        verify_sha256(&bytes, sums, &asset.name)?;
+        Ok(bytes)
     }
 
     /// The update of the dashboard: to the release the user was shown and confirmed.
