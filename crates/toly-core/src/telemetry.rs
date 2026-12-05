@@ -555,13 +555,31 @@ impl SessionTelemetrySummary {
     }
 
     /// Context token count recorded at the latest observed compaction drop.
+    ///
+    /// When the compaction marker itself is a summary-only turn (such as `agy`'s
+    /// `CHECKPOINT` entry, which records only the compacted summary without the
+    /// fixed system prompt / tool definitions), prefer the first subsequent real
+    /// turn so the fixed non-compactable floor reflects the actual post-compaction
+    /// prompt size.
     #[must_use]
     pub fn latest_post_compact_tokens(&self) -> Option<u64> {
-        self.turn_history
+        let idx = self
+            .turn_history
             .iter()
-            .rev()
-            .find(|point| point.compacted)
-            .and_then(|point| point.context.map(|ctx| ctx.context_tokens))
+            .rposition(|point| point.compacted)?;
+        let compacted = &self.turn_history[idx];
+        if compacted.is_summary_turn
+            && let Some(first_real) = self.turn_history[idx + 1..]
+                .iter()
+                .find(|point| !point.is_summary_turn)
+                .and_then(|point| point.context.map(|ctx| ctx.context_tokens))
+                .filter(|&tokens| tokens > 0)
+        {
+            return Some(first_real);
+        }
+        compacted
+            .context
+            .map(|ctx| ctx.context_tokens)
             .filter(|&tokens| tokens > 0)
     }
 
