@@ -59,6 +59,10 @@ const GLOSSARY: &[(&str, &str)] = &[
         "Payback (t)",
         "Turns needed for compaction savings to recover cache rebuild cost.",
     ),
+    (
+        "Compacts (auto/adv)",
+        "auto = triggered automatically; adv = advised by status bar; kept = deferred.",
+    ),
 ];
 
 /// Maximum width of the telemetry help & glossary popup.
@@ -360,8 +364,8 @@ impl TelemetryFrame<'_> {
             self.theme.muted()
         };
         let total_width = usize::from(area.width);
-        let show_io = total_width >= 72;
-        let fixed_cols = if show_io { 53 } else { 39 };
+        let show_io = total_width >= 74;
+        let fixed_cols = if show_io { 57 } else { 42 };
         let acct_w = total_width.saturating_sub(fixed_cols).clamp(12, 22);
         let header = if show_io {
             format!(

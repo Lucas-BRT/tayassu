@@ -18,7 +18,7 @@ const LABEL_WIDTH: usize = 14;
 /// Columns a value may take.
 const VALUE_WIDTH: usize = 59;
 /// Rows the cached choice preview may take.
-const ACCOUNT_ROWS: usize = 2;
+const ACCOUNT_ROWS: usize = 3;
 /// Rows the equivalent command may take.
 const COMMAND_ROWS: usize = 3;
 /// Rows of the dry run above its buttons.

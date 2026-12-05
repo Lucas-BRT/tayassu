@@ -732,7 +732,7 @@ impl Setting {
         match self {
             Self::DefaultPolicy => "How an account is chosen where no project says otherwise.",
             Self::Autocompact => {
-                "native = CLI default; observe = track & advise only; adaptive = auto-tune compaction threshold."
+                "native = CLI default (off); observe = status-bar advice; adaptive = auto-tune Claude/Codex threshold."
             }
             Self::AutocompactPreset => {
                 "economic = compact earlier to cut cost; balanced = cost/interruption sweet spot; focus = fewer pauses."
@@ -1152,7 +1152,7 @@ fn autocompact_choices(setting: Setting, now: &Preferences) -> Vec<Choice> {
             .into_iter()
             .map(|units| {
                 (
-                    format!("{}k eq", units / 1_000),
+                    format!("{}k wt", units / 1_000),
                     PreferenceChange::AutocompactWarmMargin(units),
                     units == now.autocompact.warm_min_savings_eq,
                 )
@@ -1162,9 +1162,9 @@ fn autocompact_choices(setting: Setting, now: &Preferences) -> Vec<Choice> {
             .into_iter()
             .map(|units| {
                 let label = if units == 0 {
-                    "0 eq".to_owned()
+                    "0 wt".to_owned()
                 } else {
-                    format!("{}k eq", units / 1_000)
+                    format!("{}k wt", units / 1_000)
                 };
                 (
                     label,
@@ -1457,7 +1457,7 @@ fn model_choices(setting: Setting, now: &Preferences, model_key: &str) -> Vec<Ch
             &[5_000.0, 10_000.0, 15_000.0, 25_000.0, 40_000.0],
             ovr.and_then(|o| o.warm_min_savings_eq),
             1.0,
-            |u| format!("{:.0}k eq", u / 1_000.0),
+            |u| format!("{:.0}k wt", u / 1_000.0),
             |v| PreferenceChange::ModelWarmMargin(key.clone(), v),
         ),
         Setting::ModelColdMargin => f64_model_choices(
@@ -1465,7 +1465,7 @@ fn model_choices(setting: Setting, now: &Preferences, model_key: &str) -> Vec<Ch
             &[0.0, 2_000.0, 5_000.0, 10_000.0],
             ovr.and_then(|o| o.cold_min_savings_eq),
             1.0,
-            |u| format!("{:.0}k eq", u / 1_000.0),
+            |u| format!("{:.0}k wt", u / 1_000.0),
             |v| PreferenceChange::ModelColdMargin(key.clone(), v),
         ),
         Setting::ModelHorizon => u64_model_choices(
@@ -1627,6 +1627,36 @@ impl SettingsState {
     /// Replaces the answer to the last choice.
     pub(super) fn set_notice(&mut self, notice: impl Into<String>) {
         self.notice = Some(notice.into());
+    }
+
+    /// Returns `true` when `setting` has no effect under the current parent toggle/mode.
+    pub(super) fn is_setting_inactive(setting: Setting, now: &Preferences) -> bool {
+        match setting {
+            Setting::AutocompactPreset
+            | Setting::AutocompactCalibrationType
+            | Setting::AutocompactCalibrationInterval
+            | Setting::AutocompactCalibrate
+            | Setting::AutocompactHideDefer
+            | Setting::AutocompactTtl
+            | Setting::AutocompactWarmMargin
+            | Setting::AutocompactColdMargin
+            | Setting::AutocompactHorizon => now.autocompact.mode == AutocompactMode::Native,
+            Setting::StatuslineDirection
+            | Setting::StatuslineStyle
+            | Setting::StatuslineColor
+            | Setting::StatuslineShowReset
+            | Setting::StatuslineTelemetry
+            | Setting::StatuslineProvider(_)
+            | Setting::StatuslineCompactDiagnostics
+            | Setting::StatuslineCompactSavings
+            | Setting::StatuslineCompactBreakEven
+            | Setting::StatuslineMetricEnabled(_)
+            | Setting::StatuslineMetricStyle(_) => !now.statusline.enabled,
+            Setting::StatuslineTelemetryDetail | Setting::StatuslineTelemetryStyle => {
+                !now.statusline.enabled || !now.statusline.show_telemetry
+            }
+            _ => false,
+        }
     }
 
     /// Selected `<provider>/<model>` key in the autocompact model editor.

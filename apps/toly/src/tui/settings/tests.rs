@@ -477,6 +477,8 @@ proptest::proptest! {
         let tab_marker = format!("[{}]", state.tab.name());
         let expected_marker = if state.preview_modal {
             "Compaction Forecast Preview"
+        } else if state.calibration_preview.is_some() {
+            "Calibration Preview"
         } else {
             tab_marker.as_str()
         };
@@ -701,7 +703,7 @@ fn autocompact_calibration_table_and_real_data_preview_render_observed_rates() {
     press(&mut state, KeyCode::Tab);
     press(&mut state, KeyCode::Tab);
 
-    shows(&state, &["92k/64k", "+15%", "high", "22k / 4.2k"]);
+    shows(&state, &["92k/64k", "+15%", "HI", "22k/4.2k"]);
 
     let preview_idx = state
         .visible_settings()

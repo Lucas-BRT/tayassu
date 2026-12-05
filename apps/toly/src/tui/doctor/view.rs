@@ -3,7 +3,9 @@
 use super::{DoctorFocus, DoctorState};
 use crate::doctor::{CheckItem, CheckLevel};
 use crate::tui::theme::Theme;
-use crate::tui::view::{choice_line, panel, render_footer, render_keys, wrapped_line_count};
+use crate::tui::view::{
+    choice_line, panel, render_footer, render_keys, truncate_end, wrapped_line_count,
+};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Style;
@@ -86,8 +88,10 @@ impl DoctorFrame<'_> {
             padded(head),
         );
         if let Some(findings) = findings {
-            let rows = usize::from(list.height).max(1);
-            frame.render_widget(Paragraph::new(self.lines(findings, rows)), padded(list));
+            let list_area = padded(list);
+            let rows = usize::from(list_area.height).max(1);
+            let width = usize::from(list_area.width);
+            frame.render_widget(Paragraph::new(self.lines(findings, rows, width)), list_area);
             if let Some(finding) = findings.get(self.state.line) {
                 self.render_detail(frame, detail, finding);
             }
@@ -124,7 +128,7 @@ impl DoctorFrame<'_> {
     }
 
     /// The findings around the selected one, as many as `rows` hold.
-    fn lines(&self, findings: &[CheckItem], rows: usize) -> Vec<Line<'static>> {
+    fn lines(&self, findings: &[CheckItem], rows: usize, width: usize) -> Vec<Line<'static>> {
         let first = self.state.line.saturating_sub(rows - 1);
         findings
             .iter()
@@ -144,12 +148,17 @@ impl DoctorFrame<'_> {
                 } else {
                     finding.subject.clone()
                 };
-                let text = format!(
+                let full = format!(
                     "{:<6}{:<SUBJECT_WIDTH$} {}",
                     tag(finding.level),
                     subject,
                     finding.message
                 );
+                let text = if width > 2 {
+                    truncate_end(&full, width.saturating_sub(2))
+                } else {
+                    full
+                };
                 let line = choice_line(self.theme, selected, &text);
                 if selected {
                     line

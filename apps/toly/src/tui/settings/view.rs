@@ -16,7 +16,7 @@ use toly_core::{
 /// Minimum width of the left column to include the `flr/g` column in the calibration table.
 const WIDE_CAL_TABLE_WIDTH: u16 = 46;
 /// Minimum width of the left column to expand abbreviated headers and badges in the calibration table.
-const FULL_CAL_TABLE_WIDTH: u16 = 74;
+const FULL_CAL_TABLE_WIDTH: u16 = 78;
 /// Minimum body height needed to render the calibration table below the primary rows.
 const MIN_CAL_TABLE_HEIGHT: u16 = 11;
 /// Number of turns simulated in the synchronized Figura 5 charts.
@@ -176,11 +176,12 @@ impl SettingsFrame<'_> {
                 && self.state.chooser.is_none()
                 && body_area.height >= MIN_CAL_TABLE_HEIGHT;
             if show_cal_table {
-                let list_rows = u16::try_from(lines.len())
+                let wrapped = wrapped_line_count(&lines, body_area.width);
+                let list_rows = u16::try_from(wrapped)
                     .unwrap_or(body_area.height)
-                    .min(body_area.height.saturating_sub(3));
+                    .min(body_area.height.saturating_sub(4));
                 let [list_area, table_area] =
-                    Layout::vertical([Constraint::Length(list_rows), Constraint::Min(3)])
+                    Layout::vertical([Constraint::Length(list_rows), Constraint::Min(4)])
                         .areas(body_area);
                 frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), list_area);
                 self.render_calibration_table(frame, table_area, preferences);
@@ -276,13 +277,17 @@ impl SettingsFrame<'_> {
             .into_iter()
             .enumerate()
             .map(|(at, (name, value))| {
+                let selected = at == self.state.line;
                 let text = format!("{name:<name_width$}{value}");
-                let line = choice_line(self.theme, at == self.state.line, &text);
+                let mut line = choice_line(self.theme, selected, &text);
+                if !selected && SettingsState::is_setting_inactive(settings[at], preferences) {
+                    line = line.style(self.theme.muted());
+                }
                 let rows = wrapped_rows(&line, list_width);
                 (line, rows)
             })
             .collect();
-        let mut lines = visible_window(rendered, self.state.line, visible_rows);
+        let mut lines = visible_window(rendered, self.state.line, visible_rows, self.theme);
         if let Some(hint) = hint_line {
             lines.push(Line::raw(""));
             lines.push(hint);
@@ -317,7 +322,12 @@ impl SettingsFrame<'_> {
             })
             .collect();
         let mut lines = vec![heading, Line::raw("")];
-        lines.extend(visible_window(rendered, chooser.cursor, visible_rows));
+        lines.extend(visible_window(
+            rendered,
+            chooser.cursor,
+            visible_rows,
+            self.theme,
+        ));
         lines.push(Line::raw(""));
         lines.push(hint_line);
         lines
@@ -504,7 +514,7 @@ impl SettingsFrame<'_> {
                 )),
             ]),
             Line::styled(
-                "High confidence -> adaptive; medium/low -> observe. Manual overrides stay unchanged. Savings are estimated from local log replay.",
+                "High -> adaptive; medium/low -> observe. Manual overrides stay unchanged.",
                 self.theme.muted(),
             ),
         ];
@@ -1100,32 +1110,57 @@ fn wrapped_rows(line: &Line<'_>, width: usize) -> usize {
     rows
 }
 
-/// Returns the sub-slice of pre-measured `rendered` lines that fits `visible_rows` around `cursor`.
+/// Returns the sub-slice of pre-measured `rendered` lines that fits `visible_rows` around `cursor`,
+/// adding `↑ N above` / `↓ N more` indicators when rows are scrolled off-screen.
 fn visible_window(
     rendered: Vec<(Line<'static>, usize)>,
     cursor: usize,
     visible_rows: usize,
+    theme: &Theme,
 ) -> Vec<Line<'static>> {
-    let selected = cursor.min(rendered.len().saturating_sub(1));
+    let total_items = rendered.len();
+    if total_items == 0 {
+        return Vec::new();
+    }
+    let total_rows: usize = rendered.iter().map(|(_, r)| *r).sum();
+    if total_rows <= visible_rows {
+        return rendered.into_iter().map(|(line, _)| line).collect();
+    }
+    let selected = cursor.min(total_items - 1);
     let mut start = selected;
-    let mut used = rendered.get(selected).map_or(0, |(_, rows)| *rows);
-    while start > 0 && used + rendered[start - 1].1 <= visible_rows {
+    let mut used = rendered[selected].1;
+    let budget = visible_rows.saturating_sub(1);
+    while start > 0 && used + rendered[start - 1].1 + usize::from(start - 1 > 0) <= budget {
         start -= 1;
         used += rendered[start].1;
     }
-    let mut total = 0;
-    rendered
-        .into_iter()
-        .skip(start)
-        .take_while(|(_, rows)| {
-            let fits = total == 0 || total + *rows <= visible_rows;
-            if fits {
-                total += *rows;
-            }
-            fits
-        })
-        .map(|(line, _)| line)
-        .collect()
+    let has_top = start > 0;
+    let avail = visible_rows.saturating_sub(usize::from(has_top));
+    let mut end = start;
+    let mut acc = 0usize;
+    while end < total_items {
+        let rows = rendered[end].1;
+        let need_bottom = usize::from(end + 1 < total_items);
+        if end > start && acc + rows + need_bottom > avail {
+            break;
+        }
+        acc += rows;
+        end += 1;
+    }
+    let mut out = Vec::new();
+    if has_top {
+        out.push(Line::styled(format!("  ↑ {start} above"), theme.muted()));
+    }
+    for (line, _) in rendered.into_iter().skip(start).take(end - start) {
+        out.push(line);
+    }
+    if end < total_items {
+        out.push(Line::styled(
+            format!("  ↓ {} more", total_items - end),
+            theme.muted(),
+        ));
+    }
+    out
 }
 
 #[cfg(test)]

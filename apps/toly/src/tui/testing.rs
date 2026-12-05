@@ -87,11 +87,3 @@ pub(super) fn assert_frame_invariants(
     }
     text
 }
-
-/// Counts non-blank Unicode Braille cells rendered inside an in-memory frame buffer.
-pub(super) fn count_braille_cells(rows: &[String]) -> usize {
-    rows.iter()
-        .flat_map(|row| row.chars())
-        .filter(|&ch| ('\u{2801}'..='\u{28FF}').contains(&ch))
-        .count()
-}
