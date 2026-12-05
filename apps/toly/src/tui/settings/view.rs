@@ -267,7 +267,7 @@ impl SettingsFrame<'_> {
         let settings = self.state.visible_settings();
         let hint_line = settings
             .get(self.state.line)
-            .map(|setting| Line::styled(setting.hint(), self.theme.muted()));
+            .map(|setting| Line::styled(setting.hint(Some(preferences)), self.theme.muted()));
         let hint_rows = hint_line
             .as_ref()
             .map_or(0, |line| 1 + wrapped_rows(line, list_width));
@@ -316,7 +316,7 @@ impl SettingsFrame<'_> {
             chooser.setting.name(Some(preferences)).trim().to_owned(),
             self.theme.heading(),
         );
-        let hint_line = Line::styled(chooser.setting.hint(), self.theme.muted());
+        let hint_line = Line::styled(chooser.setting.hint(Some(preferences)), self.theme.muted());
         let overhead =
             1 + wrapped_rows(&heading, list_width) + 1 + wrapped_rows(&hint_line, list_width);
         let visible_rows = body_height.saturating_sub(overhead).max(1);

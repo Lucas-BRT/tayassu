@@ -728,17 +728,39 @@ impl Setting {
 
     /// What the line says about itself under the list.
     #[allow(clippy::too_many_lines)]
-    const fn hint(self) -> &'static str {
+    fn hint(self, now: Option<&Preferences>) -> &'static str {
         match self {
             Self::DefaultPolicy => "How an account is chosen where no project says otherwise.",
-            Self::Autocompact => {
-                "native = CLI default; observe = track & advise only; adaptive = auto-tune compaction threshold."
-            }
-            Self::AutocompactPreset => {
-                "economic = compact earlier to cut cost; balanced = cost/interruption sweet spot; focus = fewer pauses."
-            }
+            Self::Autocompact => match now.map(|prefs| prefs.autocompact.mode) {
+                Some(AutocompactMode::Native) => "Using the provider CLI's default compaction.",
+                Some(AutocompactMode::Observe) => {
+                    "Track context and advise when compaction pays off."
+                }
+                Some(AutocompactMode::Adaptive) | None => {
+                    "Auto-tune compaction thresholds from local session logs."
+                }
+            },
+            Self::AutocompactPreset => match now.map(|prefs| prefs.autocompact.preset) {
+                Some(AutocompactPreset::Economic) => "Compact earlier to cut estimated token cost.",
+                Some(AutocompactPreset::Balanced) | None => {
+                    "Balance token savings against compaction pauses."
+                }
+                Some(AutocompactPreset::Focus) => {
+                    "Compact less often to preserve uninterrupted context."
+                }
+            },
             Self::AutocompactCalibrationType => {
-                "When to recalibrate compaction thresholds from logs: manual, periodic (on interval), or auto (on start)."
+                match now.map(|prefs| prefs.autocompact.calibration_type) {
+                    Some(CalibrationType::Manual) => {
+                        "Recalibrate thresholds only when triggered manually."
+                    }
+                    Some(CalibrationType::Periodic) => {
+                        "Recalibrate thresholds automatically on the configured interval."
+                    }
+                    Some(CalibrationType::Auto) | None => {
+                        "Recalibrate thresholds automatically on startup."
+                    }
+                }
             }
             Self::AutocompactCalibrationInterval => {
                 "Minimum elapsed time between periodic automatic calibrations."
