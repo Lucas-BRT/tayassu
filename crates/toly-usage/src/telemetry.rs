@@ -631,14 +631,21 @@ pub fn parse_agy_transcript_bytes(
         }
         let window =
             default_model_profile(ProviderKind::Agy, summary.model.as_deref()).context_window;
-        summary.record_turn(
-            ts,
-            turn_usage,
+        let is_checkpoint = obj.get("type").and_then(Value::as_str) == Some("CHECKPOINT");
+        let context = if is_checkpoint {
+            // `CHECKPOINT` is agy's compaction summarizer call: its input_tokens + cache_read
+            // reflect the pre-compaction prompt, while output_tokens is the compacted summary.
+            (output > 0).then_some(ContextOccupancy {
+                context_tokens: output,
+                context_window: Some(window),
+            })
+        } else {
             Some(ContextOccupancy {
                 context_tokens: input.saturating_add(cache_read),
                 context_window: Some(window),
-            }),
-        );
+            })
+        };
+        summary.record_turn_with_kind(ts, turn_usage, context, is_checkpoint);
     }
 
     summary.harness_version = cli_version;
@@ -1186,5 +1193,30 @@ mod tests {
         let parsed_agy = parse_agy_transcript_bytes("agy-attr", agy.as_bytes()).expect("agy");
         assert_eq!(parsed_agy.attribution.by_mcp_server["gortex"].calls, 1);
         assert!(parsed_agy.attribution.by_skill["rupicola"] > 0);
+    }
+
+    #[test]
+    fn agy_checkpoint_clears_pre_compaction_context_immediately() {
+        let agy_after_compact = concat!(
+            r#"{"type":"PLANNER_RESPONSE","model":"gemini-4-neon-low","input_tokens":2000,"cache_read_tokens":293000,"output_tokens":500}"#,
+            "\n",
+            r#"{"type":"CHECKPOINT","input_tokens":2100,"cache_read_tokens":294700,"output_tokens":3000}"#,
+            "\n"
+        );
+        let parsed =
+            parse_agy_transcript_bytes("agy-ckpt", agy_after_compact.as_bytes()).expect("ckpt");
+        assert_eq!(
+            parsed.latest_context.map(|ctx| ctx.context_tokens),
+            Some(3_000)
+        );
+
+        let agy_with_next_turn = format!(
+            "{agy_after_compact}{}\n",
+            r#"{"type":"PLANNER_RESPONSE","model":"gemini-4-neon-low","input_tokens":3600,"cache_read_tokens":20200,"output_tokens":1000}"#
+        );
+        let parsed_next =
+            parse_agy_transcript_bytes("agy-ckpt-next", agy_with_next_turn.as_bytes())
+                .expect("ckpt-next");
+        assert_eq!(parsed_next.compaction_count(), 1);
     }
 }
