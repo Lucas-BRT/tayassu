@@ -703,7 +703,7 @@ impl SettingsFrame<'_> {
             let msg_area = Rect::new(area.x, top, area.width, 1);
             frame.render_widget(
                 Paragraph::new(Line::styled(
-                    "No compaction triggered within 40 turns — context stays below threshold.",
+                    "No compaction in 40 turns — context stays below threshold.",
                     self.theme.muted(),
                 ))
                 .centered(),
@@ -851,9 +851,12 @@ impl SettingsFrame<'_> {
             if let Some(cy) = cliff_row {
                 buf.set_stringn(x, cy, "─", 1, self.theme.warn());
             }
-            let base_from_bottom = ((pt.base_ctx_k / top_y) * (rows as f64 - 1.0)).round() as u16;
-            let base_y = plot.y + plot.height.saturating_sub(1 + base_from_bottom);
-            buf.set_stringn(x, base_y, "·", 1, self.theme.muted());
+            if sim.compaction_count > 0 {
+                let base_from_bottom =
+                    ((pt.base_ctx_k / top_y) * (rows as f64 - 1.0)).round() as u16;
+                let base_y = plot.y + plot.height.saturating_sub(1 + base_from_bottom);
+                buf.set_stringn(x, base_y, "·", 1, self.theme.muted());
+            }
 
             let half_cells = ((pt.compact_ctx_k / top_y) * (rows as f64 * 2.0)).round() as usize;
             let full = half_cells / 2;
@@ -943,7 +946,7 @@ fn preview_header_lines(
     ]);
     let line2 = if sim.compaction_count == 0 {
         Line::styled(
-            "No compaction triggered within 40 turns (est. savings +0%). Use ←/→ to switch model.",
+            "No compaction in 40 turns (est. save +0%). Use ←/→ to switch model.",
             theme.muted(),
         )
     } else {

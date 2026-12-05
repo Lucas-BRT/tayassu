@@ -468,6 +468,8 @@ proptest::proptest! {
         let tab_marker = format!("[{}]", state.tab.name());
         let expected_marker = if state.preview_modal {
             "Token Economy"
+        } else if state.calibration_preview.is_some() {
+            "Calibration Preview"
         } else {
             tab_marker.as_str()
         };
