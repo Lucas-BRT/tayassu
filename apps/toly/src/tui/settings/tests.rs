@@ -189,16 +189,7 @@ fn autocompact_tab_shows_live_brt_preview_panel() {
     press(&mut state, KeyCode::Enter);
     shows(
         &state,
-        &[
-            "Compaction Forecast Preview",
-            "claude-opus-5-5",
-            "break-even",
-            "est. save ",
-            "compacts ",
-            "Cum. est. cost",
-            "t=0",
-            "t=40",
-        ],
+        &["Token Economy", "claude-opus-5-5", "1000k window"],
     );
 }
 
@@ -239,7 +230,7 @@ fn autocompact_preview_uses_observed_context_window_when_unoverridden() {
         press(&mut state, KeyCode::Down);
     }
     press(&mut state, KeyCode::Enter);
-    shows(&state, &["200k(obs)"]);
+    shows(&state, &["200k window", "from logs"]);
 }
 
 #[test]
@@ -476,7 +467,7 @@ proptest::proptest! {
         let theme = Theme::default();
         let tab_marker = format!("[{}]", state.tab.name());
         let expected_marker = if state.preview_modal {
-            "Compaction Forecast Preview"
+            "Token Economy"
         } else {
             tab_marker.as_str()
         };
@@ -717,13 +708,7 @@ fn autocompact_calibration_table_and_real_data_preview_render_observed_rates() {
     crate::tui::testing::assert_frame_invariants(
         120,
         36,
-        &[
-            "Compaction Forecast Preview",
-            "floor 22k",
-            "4.2k/turn",
-            "Context size: Compact vs No compact",
-            "Cum. est. cost (k wt): Compact vs No compact",
-        ],
+        &["Token Economy", "from logs", "[1: Net savings]"],
         |frame| {
             SettingsFrame {
                 state: &state,
@@ -756,13 +741,7 @@ fn autocompact_view_preview_modal_opens_switches_views_and_closes() {
     crate::tui::testing::assert_frame_invariants(
         120,
         36,
-        &[
-            "Compaction Forecast Preview",
-            "[1: Context & Cumulative]",
-            "── no compact",
-            "Context size: Compact vs No compact",
-            "Cum. est. cost (k wt): Compact vs No compact",
-        ],
+        &["Token Economy", "[1: Net savings]", "█ net savings (+)"],
         |frame| {
             SettingsFrame {
                 state: &state,
@@ -772,14 +751,11 @@ fn autocompact_view_preview_modal_opens_switches_views_and_closes() {
         },
     );
 
-    press(&mut state, KeyCode::Char('3'));
+    press(&mut state, KeyCode::Char('2'));
     crate::tui::testing::assert_frame_invariants(
         120,
         36,
-        &[
-            "[3: Per-turn est. cost]",
-            "Per-turn est. cost (k wt): Compact vs No compact",
-        ],
+        &["[2: Context & trigger]", "█ with autocompact"],
         |frame| {
             SettingsFrame {
                 state: &state,

@@ -5,13 +5,15 @@ use crate::tui::theme::Theme;
 use crate::tui::view::{choice_line, panel, render_footer, render_keys, wrapped_line_count};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::symbols::Marker;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Axis, Chart, Clear, Dataset, GraphType, Paragraph, Wrap};
+use ratatui::widgets::{Clear, Paragraph, Wrap};
 use toly_core::{
-    AutocompactMode, BrtSimulation, CalibrationConfidence, CalibrationRecommendation,
-    ModelTelemetryProfile, ProviderKind,
+    BrtSimulation, CalibrationConfidence, CalibrationRecommendation, ModelTelemetryProfile,
+    ProviderKind,
 };
+
+/// Left gutter width reserved for Y-axis labels in the Token Economy charts.
+const Y_AXIS_WIDTH: u16 = 8;
 
 /// Minimum width of the left column to include the `flr/g` column in the calibration table.
 const WIDE_CAL_TABLE_WIDTH: u16 = 46;
@@ -604,8 +606,8 @@ impl SettingsFrame<'_> {
             modal_h,
         );
         frame.render_widget(Clear, modal);
-        let block = panel(" Compaction Forecast Preview ".to_owned(), true, self.theme)
-            .border_style(self.theme.line());
+        let block =
+            panel(" Token Economy ".to_owned(), true, self.theme).border_style(self.theme.line());
         let inner = block.inner(modal);
         frame.render_widget(block, modal);
         if inner.height < 8 || inner.width < 30 {
@@ -625,8 +627,6 @@ impl SettingsFrame<'_> {
             used_observed,
             observed_sim_params,
             &sim,
-            now.autocompact.hide_defer_advice,
-            now.statusline.show_compact_warning,
             self.theme,
         );
         let mode_spans: Vec<Span<'static>> = PreviewChartMode::ALL
@@ -640,15 +640,22 @@ impl SettingsFrame<'_> {
                 [span, Span::raw("  ")]
             })
             .collect();
-        let legend = Line::from(vec![
-            Span::styled("── no compact  ", self.theme.muted()),
-            Span::styled("── compact (ctx)  ", self.theme.accent()),
-            Span::styled("── compact (est. cost)  ", self.theme.leaf()),
-            Span::styled("── long-ctx cliff", self.theme.warn()),
-        ]);
+        let legend = match self.state.preview_chart_mode {
+            PreviewChartMode::NetSavings => Line::from(vec![
+                Span::styled("█ net savings (+)  ", self.theme.leaf()),
+                Span::styled("█ compaction cost (-)  ", self.theme.danger()),
+                Span::styled("── break-even (0)", self.theme.muted()),
+            ]),
+            PreviewChartMode::ContextSawtooth => Line::from(vec![
+                Span::styled("█ with autocompact  ", self.theme.accent()),
+                Span::styled("█ compaction turn  ", self.theme.warn()),
+                Span::styled("· no compact  ", self.theme.muted()),
+                Span::styled("── cliff", self.theme.warn()),
+            ]),
+        };
         let [tabs_area, hdr_area, legend_area, body_area, footer_area] = Layout::vertical([
             Constraint::Length(1),
-            Constraint::Length(3),
+            Constraint::Length(2),
             Constraint::Length(1),
             Constraint::Min(6),
             Constraint::Length(2),
@@ -661,282 +668,223 @@ impl SettingsFrame<'_> {
         );
         frame.render_widget(Paragraph::new(legend), legend_area);
         match self.state.preview_chart_mode {
-            PreviewChartMode::Both => {
-                if body_area.width >= 90 {
-                    let [left, right] =
-                        Layout::horizontal([Constraint::Fill(1), Constraint::Fill(1)])
-                            .areas(body_area);
-                    self.render_titled_context_chart(frame, left, &sim);
-                    self.render_titled_cost_chart(frame, right, &sim);
-                } else {
-                    let [top, bottom] =
-                        Layout::vertical([Constraint::Fill(1), Constraint::Fill(1)])
-                            .areas(body_area);
-                    self.render_titled_context_chart(frame, top, &sim);
-                    self.render_titled_cost_chart(frame, bottom, &sim);
-                }
+            PreviewChartMode::NetSavings => {
+                self.render_diverging_savings_chart(frame, body_area, &sim);
             }
-            PreviewChartMode::Context => {
-                self.render_titled_context_chart(frame, body_area, &sim);
-            }
-            PreviewChartMode::PerTurnCost => {
-                self.render_titled_per_turn_chart(frame, body_area, &sim);
+            PreviewChartMode::ContextSawtooth => {
+                self.render_sawtooth_chart(frame, body_area, &sim);
             }
         }
         render_footer(
             frame,
             footer_area,
-            &[("1-3 / ←→", "switch view"), ("esc / enter", "close")],
+            &[
+                ("1-2 / tab", "chart"),
+                ("←→", "model"),
+                ("esc / enter", "close"),
+            ],
             self.theme,
         );
     }
 
-    fn render_titled_context_chart(&self, frame: &mut Frame<'_>, area: Rect, sim: &BrtSimulation) {
-        let [title, chart] =
-            Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
-        frame.render_widget(
-            Paragraph::new(Line::styled(
-                "Context size: Compact vs No compact",
-                self.theme.muted(),
-            )),
-            title,
-        );
-        self.render_context_sim_chart(frame, chart, sim);
-    }
-
-    fn render_titled_cost_chart(&self, frame: &mut Frame<'_>, area: Rect, sim: &BrtSimulation) {
-        let [title, chart] =
-            Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
-        frame.render_widget(
-            Paragraph::new(Line::styled(
-                "Cum. est. cost (k wt): Compact vs No compact",
-                self.theme.muted(),
-            )),
-            title,
-        );
-        self.render_cost_sim_chart(frame, chart, sim);
-    }
-
-    fn render_titled_per_turn_chart(&self, frame: &mut Frame<'_>, area: Rect, sim: &BrtSimulation) {
-        let [title, chart] =
-            Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(area);
-        frame.render_widget(
-            Paragraph::new(Line::styled(
-                "Per-turn est. cost (k wt): Compact vs No compact",
-                self.theme.muted(),
-            )),
-            title,
-        );
-        self.render_per_turn_cost_chart(frame, chart, sim);
-    }
-
-    #[allow(clippy::cast_precision_loss)]
-    fn render_per_turn_cost_chart(&self, frame: &mut Frame<'_>, area: Rect, sim: &BrtSimulation) {
-        let mut base_pts = Vec::with_capacity(sim.turns.len());
-        let mut compact_pts = Vec::with_capacity(sim.turns.len());
-        for pair in sim.turns.windows(2) {
-            let prev = &pair[0];
-            let cur = &pair[1];
-            base_pts.push((
-                cur.turn as f64,
-                (cur.base_cum_k_eq - prev.base_cum_k_eq).max(0.0),
-            ));
-            compact_pts.push((
-                cur.turn as f64,
-                (cur.compact_cum_k_eq - prev.compact_cum_k_eq).max(0.0),
-            ));
-        }
-        let max_y = base_pts
-            .iter()
-            .chain(compact_pts.iter())
-            .map(|(_, y)| *y)
-            .fold(10.0_f64, f64::max);
-        let top_y = (max_y * 1.1).ceil();
-        let mid_y = top_y / 2.0;
-        let datasets = vec![
-            Dataset::default()
-                .marker(Marker::Braille)
-                .graph_type(GraphType::Line)
-                .style(self.theme.muted())
-                .data(&base_pts),
-            Dataset::default()
-                .marker(Marker::Braille)
-                .graph_type(GraphType::Line)
-                .style(if sim.savings_pct_at_end >= 0.0 {
-                    self.theme.leaf()
-                } else {
-                    self.theme.danger()
-                })
-                .data(&compact_pts),
-        ];
-        let chart = Chart::new(datasets)
-            .legend_position(None)
-            .x_axis(
-                Axis::default()
-                    .style(self.theme.line())
-                    .bounds([1.0, SIM_TURNS as f64])
-                    .labels([Span::raw("t=1"), Span::raw("t=20"), Span::raw("t=40")]),
-            )
-            .y_axis(
-                Axis::default()
-                    .style(self.theme.line())
-                    .bounds([0.0, top_y])
-                    .labels([
-                        Span::raw("0k"),
-                        Span::raw(format!("{mid_y:.0}k")),
-                        Span::raw(format!("{top_y:.0}k")),
-                    ]),
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss
+    )]
+    fn render_diverging_savings_chart(
+        &self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        sim: &BrtSimulation,
+    ) {
+        if sim.compaction_count == 0 {
+            let top = area.y + area.height / 2;
+            let msg_area = Rect::new(area.x, top, area.width, 1);
+            frame.render_widget(
+                Paragraph::new(Line::styled(
+                    "No compaction triggered within 40 turns — context stays below threshold.",
+                    self.theme.muted(),
+                ))
+                .centered(),
+                msg_area,
             );
-        frame.render_widget(chart, area);
+            return;
+        }
+        if area.height < 4 || area.width <= Y_AXIS_WIDTH + 4 || sim.turns.is_empty() {
+            return;
+        }
+        let plot_h = area.height.saturating_sub(1);
+        let plot_w = area.width.saturating_sub(Y_AXIS_WIDTH);
+        let plot = Rect::new(area.x + Y_AXIS_WIDTH, area.y, plot_w, plot_h);
+        let zero_row = plot.y + plot.height / 2;
+
+        let deltas: Vec<f64> = sim
+            .turns
+            .iter()
+            .map(|pt| pt.base_cum_k_eq - pt.compact_cum_k_eq)
+            .collect();
+        let max_abs = deltas
+            .iter()
+            .map(|d| d.abs())
+            .fold(1.0_f64, f64::max)
+            .ceil();
+
+        let buf = frame.buffer_mut();
+        let top_label = format!("+{max_abs:.0}k");
+        let bot_label = format!("-{max_abs:.0}k");
+        buf.set_stringn(
+            area.x,
+            plot.y,
+            &top_label,
+            usize::from(Y_AXIS_WIDTH),
+            self.theme.muted(),
+        );
+        buf.set_stringn(
+            area.x,
+            zero_row,
+            "0",
+            usize::from(Y_AXIS_WIDTH),
+            self.theme.muted(),
+        );
+        buf.set_stringn(
+            area.x,
+            plot.y + plot.height.saturating_sub(1),
+            &bot_label,
+            usize::from(Y_AXIS_WIDTH),
+            self.theme.muted(),
+        );
+
+        let up_rows = usize::from(zero_row.saturating_sub(plot.y));
+        let down_rows = usize::from((plot.y + plot.height).saturating_sub(zero_row + 1));
+        for col in 0..plot.width {
+            let idx = (usize::from(col) * deltas.len()) / usize::from(plot.width.max(1));
+            let val = deltas[idx.min(deltas.len() - 1)];
+            let x = plot.x + col;
+            buf.set_stringn(x, zero_row, "─", 1, self.theme.line());
+            if val > 0.0 && up_rows > 0 {
+                let half_cells = ((val / max_abs) * (up_rows as f64 * 2.0)).round() as usize;
+                let full = half_cells / 2;
+                let rem = half_cells % 2;
+                for r in 0..full.min(up_rows) {
+                    let y = zero_row - 1 - r as u16;
+                    buf.set_stringn(x, y, "█", 1, self.theme.leaf());
+                }
+                if rem == 1 && full < up_rows {
+                    let y = zero_row - 1 - full as u16;
+                    buf.set_stringn(x, y, "▄", 1, self.theme.leaf());
+                }
+            } else if val < 0.0 && down_rows > 0 {
+                let half_cells = (((-val) / max_abs) * (down_rows as f64 * 2.0)).round() as usize;
+                let full = half_cells / 2;
+                let rem = half_cells % 2;
+                for r in 0..full.min(down_rows) {
+                    let y = zero_row + 1 + r as u16;
+                    buf.set_stringn(x, y, "█", 1, self.theme.danger());
+                }
+                if rem == 1 && full < down_rows {
+                    let y = zero_row + 1 + full as u16;
+                    buf.set_stringn(x, y, "▀", 1, self.theme.danger());
+                }
+            }
+        }
+        render_turn_x_axis(buf, plot, area.y + plot_h, self.theme);
     }
 
-    #[allow(clippy::cast_precision_loss)]
-    fn render_context_sim_chart(&self, frame: &mut Frame<'_>, area: Rect, sim: &BrtSimulation) {
-        let base_pts: Vec<(f64, f64)> = sim
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss
+    )]
+    fn render_sawtooth_chart(&self, frame: &mut Frame<'_>, area: Rect, sim: &BrtSimulation) {
+        if area.height < 4 || area.width <= Y_AXIS_WIDTH + 4 || sim.turns.is_empty() {
+            return;
+        }
+        let plot_h = area.height.saturating_sub(1);
+        let plot_w = area.width.saturating_sub(Y_AXIS_WIDTH);
+        let plot = Rect::new(area.x + Y_AXIS_WIDTH, area.y, plot_w, plot_h);
+
+        let mut max_y = sim
             .turns
             .iter()
-            .map(|pt| (pt.turn as f64, pt.base_ctx_k))
-            .collect();
-        let compact_pts: Vec<(f64, f64)> = sim
-            .turns
-            .iter()
-            .map(|pt| (pt.turn as f64, pt.compact_ctx_k))
-            .collect();
-        let warn_pts: Vec<(f64, f64)> = sim
-            .turns
-            .iter()
-            .filter(|pt| pt.brt_warning)
-            .map(|pt| (pt.turn as f64, pt.compact_ctx_k))
-            .collect();
-        let mut max_y = base_pts
-            .iter()
-            .chain(compact_pts.iter())
-            .map(|(_, y)| *y)
+            .map(|pt| pt.base_ctx_k.max(pt.compact_ctx_k))
             .fold(40.0_f64, f64::max);
-        let cliff_line = sim.cliff_k.filter(|&c| c <= max_y * 1.4).map(|c| {
+        let cliff_k = sim.cliff_k.filter(|&c| c <= max_y * 1.4);
+        if let Some(c) = cliff_k {
             max_y = max_y.max(c * 1.05);
-            [(0.0, c), (SIM_TURNS as f64, c)]
+        }
+        let top_y = (max_y * 1.08).ceil();
+        let mid_y = top_y / 2.0;
+
+        let buf = frame.buffer_mut();
+        buf.set_stringn(
+            area.x,
+            plot.y,
+            format!("{top_y:.0}k"),
+            usize::from(Y_AXIS_WIDTH),
+            self.theme.muted(),
+        );
+        buf.set_stringn(
+            area.x,
+            plot.y + plot.height / 2,
+            format!("{mid_y:.0}k"),
+            usize::from(Y_AXIS_WIDTH),
+            self.theme.muted(),
+        );
+        buf.set_stringn(
+            area.x,
+            plot.y + plot.height.saturating_sub(1),
+            "0k",
+            usize::from(Y_AXIS_WIDTH),
+            self.theme.muted(),
+        );
+
+        let rows = usize::from(plot.height);
+        let cliff_row = cliff_k.map(|c| {
+            let from_bottom = ((c / top_y) * (rows as f64 - 1.0)).round() as u16;
+            plot.y + plot.height.saturating_sub(1 + from_bottom)
         });
-        let top_y = (max_y * 1.1).ceil();
-        let mid_y = top_y / 2.0;
+        for col in 0..plot.width {
+            let idx = (usize::from(col) * sim.turns.len()) / usize::from(plot.width.max(1));
+            let pt = &sim.turns[idx.min(sim.turns.len() - 1)];
+            let x = plot.x + col;
+            if let Some(cy) = cliff_row {
+                buf.set_stringn(x, cy, "─", 1, self.theme.warn());
+            }
+            let base_from_bottom = ((pt.base_ctx_k / top_y) * (rows as f64 - 1.0)).round() as u16;
+            let base_y = plot.y + plot.height.saturating_sub(1 + base_from_bottom);
+            buf.set_stringn(x, base_y, "·", 1, self.theme.muted());
 
-        let mut datasets = vec![
-            Dataset::default()
-                .marker(Marker::Braille)
-                .graph_type(GraphType::Line)
-                .style(self.theme.muted())
-                .data(&base_pts),
-            Dataset::default()
-                .marker(Marker::Braille)
-                .graph_type(GraphType::Line)
-                .style(self.theme.accent())
-                .data(&compact_pts),
-        ];
-        if let Some(cliff) = &cliff_line {
-            datasets.push(
-                Dataset::default()
-                    .marker(Marker::Braille)
-                    .graph_type(GraphType::Line)
-                    .style(self.theme.warn())
-                    .data(cliff),
-            );
+            let half_cells = ((pt.compact_ctx_k / top_y) * (rows as f64 * 2.0)).round() as usize;
+            let full = half_cells / 2;
+            let rem = half_cells % 2;
+            let style = if pt.compacted {
+                self.theme.warn()
+            } else {
+                self.theme.accent()
+            };
+            for r in 0..full.min(rows) {
+                let y = plot.y + plot.height - 1 - r as u16;
+                buf.set_stringn(x, y, "█", 1, style);
+            }
+            if rem == 1 && full < rows {
+                let y = plot.y + plot.height - 1 - full as u16;
+                buf.set_stringn(x, y, "▄", 1, style);
+            }
         }
-        if !warn_pts.is_empty() {
-            datasets.push(
-                Dataset::default()
-                    .marker(Marker::Dot)
-                    .graph_type(GraphType::Scatter)
-                    .style(self.theme.warn())
-                    .data(&warn_pts),
-            );
-        }
-
-        let chart = Chart::new(datasets)
-            .legend_position(None)
-            .x_axis(
-                Axis::default()
-                    .style(self.theme.line())
-                    .bounds([0.0, SIM_TURNS as f64])
-                    .labels([Span::raw("t=0"), Span::raw("t=20"), Span::raw("t=40")]),
-            )
-            .y_axis(
-                Axis::default()
-                    .style(self.theme.line())
-                    .bounds([0.0, top_y])
-                    .labels([
-                        Span::raw("0k"),
-                        Span::raw(format!("{mid_y:.0}k")),
-                        Span::raw(format!("{top_y:.0}k")),
-                    ]),
-            );
-        frame.render_widget(chart, area);
+        render_turn_x_axis(buf, plot, area.y + plot_h, self.theme);
     }
+}
 
-    #[allow(clippy::cast_precision_loss)]
-    fn render_cost_sim_chart(&self, frame: &mut Frame<'_>, area: Rect, sim: &BrtSimulation) {
-        let base_pts: Vec<(f64, f64)> = sim
-            .turns
-            .iter()
-            .map(|pt| (pt.turn as f64, pt.base_cum_k_eq))
-            .collect();
-        let compact_pts: Vec<(f64, f64)> = sim
-            .turns
-            .iter()
-            .map(|pt| (pt.turn as f64, pt.compact_cum_k_eq))
-            .collect();
-        let top_y = base_pts
-            .iter()
-            .chain(compact_pts.iter())
-            .map(|(_, y)| *y)
-            .fold(10.0_f64, f64::max)
-            * 1.1;
-        let mid_y = top_y / 2.0;
-
-        let mut datasets = vec![
-            Dataset::default()
-                .marker(Marker::Braille)
-                .graph_type(GraphType::Line)
-                .style(self.theme.danger())
-                .data(&base_pts),
-            Dataset::default()
-                .marker(Marker::Braille)
-                .graph_type(GraphType::Line)
-                .style(self.theme.leaf())
-                .data(&compact_pts),
-        ];
-        let cross_dot = sim
-            .crossover_turn
-            .zip(sim.crossover_cost_k_eq)
-            .map(|(x, y)| [(x, y)]);
-        if let Some(dot) = &cross_dot {
-            datasets.push(
-                Dataset::default()
-                    .marker(Marker::Dot)
-                    .graph_type(GraphType::Scatter)
-                    .style(self.theme.warn())
-                    .data(dot),
-            );
-        }
-
-        let chart = Chart::new(datasets)
-            .legend_position(None)
-            .x_axis(
-                Axis::default()
-                    .style(self.theme.line())
-                    .bounds([0.0, SIM_TURNS as f64])
-                    .labels([Span::raw("t=0"), Span::raw("t=20"), Span::raw("t=40")]),
-            )
-            .y_axis(
-                Axis::default()
-                    .style(self.theme.line())
-                    .bounds([0.0, top_y])
-                    .labels([
-                        Span::raw("0k"),
-                        Span::raw(format!("{mid_y:.0}k")),
-                        Span::raw(format!("{top_y:.0}k")),
-                    ]),
-            );
-        frame.render_widget(chart, area);
+fn render_turn_x_axis(buf: &mut ratatui::buffer::Buffer, plot: Rect, y: u16, theme: &Theme) {
+    buf.set_stringn(plot.x, y, "t=1", 4, theme.muted());
+    if plot.width >= 16 {
+        let mid_x = plot.x + plot.width / 2;
+        buf.set_stringn(mid_x.saturating_sub(2), y, "t=20", 4, theme.muted());
+    }
+    if plot.width >= 8 {
+        let end_x = plot.x + plot.width.saturating_sub(4);
+        buf.set_stringn(end_x, y, "t=40", 4, theme.muted());
     }
 }
 
@@ -968,90 +916,52 @@ fn observed_sim_params(now: &Preferences, model_key: &str) -> Option<(u64, u64)>
     Some((floor, growth as u64))
 }
 
-#[allow(clippy::too_many_arguments, clippy::cast_precision_loss)]
+#[allow(clippy::cast_precision_loss)]
 fn preview_header_lines(
     model_name: &str,
     profile: &ModelTelemetryProfile,
     used_observed: bool,
     observed_sim_params: Option<(u64, u64)>,
     sim: &BrtSimulation,
-    hide_defer_advice: bool,
-    show_compact_warning: bool,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
-    let obs_tag = if used_observed { "(obs)" } else { "" };
-    let ttl_label = if profile.cache_ttl_secs >= 3_600 {
-        format!("{}h", profile.cache_ttl_secs / 3_600)
+    let source = if observed_sim_params.is_some() || used_observed {
+        "from logs"
     } else {
-        format!("{}m", profile.cache_ttl_secs / 60)
+        "simulated"
     };
-    let cliff_suffix = profile
-        .long_context_cliff
-        .map_or_else(String::new, |c| format!("  cliff {}k", c / 1_000));
-    let crossover = match (sim.crossover_turn, sim.crossover_base_ctx_k) {
-        (Some(t), Some(ctx_k)) => format!("t={t:.1} ({ctx_k:.0}k)"),
-        _ => "none/40t".to_owned(),
-    };
-    let usd = sim.savings_usd_at_end.map_or_else(String::new, |u| {
-        if u >= 0.0 {
-            format!(" (-${u:.2})")
-        } else {
-            format!(" (+${:.2})", u.abs())
-        }
-    });
-    let freq = match sim.mode {
-        AutocompactMode::Observe => format!(
-            "{} warns / {}x compact",
-            sim.warning_count, sim.compaction_count
+    let line1 = Line::from(vec![
+        Span::styled(model_name.to_owned(), theme.heading()),
+        Span::styled(
+            format!(
+                "  ·  {}k window  ·  {source}  ·  {}",
+                profile.context_window / 1_000,
+                sim.mode,
+            ),
+            theme.muted(),
         ),
-        AutocompactMode::Native | AutocompactMode::Adaptive => {
-            if sim.compaction_count == 0 {
-                "0x/40t".to_owned()
+    ]);
+    let line2 = if sim.compaction_count == 0 {
+        Line::styled(
+            "No compaction triggered within 40 turns (est. savings +0%). Use ←/→ to switch model.",
+            theme.muted(),
+        )
+    } else {
+        let usd = sim.savings_usd_at_end.map_or_else(String::new, |u| {
+            if u >= 0.0 {
+                format!(" (-${u:.2})")
             } else {
-                format!(
-                    "{}x/40t (~1x/{}t)",
-                    sim.compaction_count,
-                    SIM_TURNS / sim.compaction_count
-                )
+                format!(" (+${:.2})", u.abs())
             }
-        }
-    };
-    let warn_label = if !show_compact_warning {
-        "off"
-    } else if hide_defer_advice {
-        "quiet"
-    } else {
-        "on"
-    };
-
-    let rate_label = match observed_sim_params {
-        Some((floor, growth)) => format!(
-            "floor {}k  growth {:.1}k/turn (from logs)",
-            floor / 1_000,
-            growth as f64 / 1_000.0
-        ),
-        None => format!(
-            "${:.2}/MTok  {}t payback  warn:{warn_label} (simulated)",
-            profile.input_usd_per_mtok, profile.payback_turns
-        ),
-    };
-
-    vec![
+        });
+        let crossover = sim
+            .crossover_turn
+            .map_or_else(|| "none".to_owned(), |t| format!("turn {t:.0}"));
         Line::from(vec![
-            Span::styled(model_name.to_owned(), theme.heading()),
             Span::styled(
-                format!(
-                    "  {}k{obs_tag}/{ttl_label}{cliff_suffix}  {}",
-                    profile.context_window / 1_000,
-                    sim.mode,
-                ),
+                format!("Compacts {}x/40t  ·  Est. savings ", sim.compaction_count),
                 theme.muted(),
             ),
-        ]),
-        Line::from(vec![
-            Span::styled("break-even ", theme.muted()),
-            Span::styled(crossover, theme.ink()),
-            Span::styled("  est. save ", theme.muted()),
             Span::styled(
                 format!("{:+.0}%{usd}", sim.savings_pct_at_end),
                 if sim.savings_pct_at_end > 0.0 {
@@ -1060,13 +970,10 @@ fn preview_header_lines(
                     theme.danger()
                 },
             ),
-        ]),
-        Line::from(vec![
-            Span::styled("compacts ", theme.muted()),
-            Span::styled(freq, theme.ink()),
-            Span::styled(format!("  {rate_label}"), theme.muted()),
-        ]),
-    ]
+            Span::styled(format!("  ·  Break-even {crossover}"), theme.muted()),
+        ])
+    };
+    vec![line1, line2]
 }
 
 /// Estimates how many visual rows `line` occupies when word-wrapped at `width`.
