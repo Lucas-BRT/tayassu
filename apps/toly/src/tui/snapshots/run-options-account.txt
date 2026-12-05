@@ -9,10 +9,10 @@
 │   Probe quota   n/a, not available for a named account                       │
 │                                                                              │
 │   CACHED CHOICE no available account for claude: claude-work is cooling      │
-│                 down for 1h30m, claude-home needs a login; inspect w...      │
+│                 down for 1h30m, claude-home needs a login; inspect with      │
+│                 `toly ls claude` and `toly doctor`                           │
 │                                                                              │
 │   SHELL         toly run claude --account claude-work                        │
-│                                                                              │
 │                                                                              │
 │ > Launch      Dry run      Cancel                                            │
 │                                                                              │

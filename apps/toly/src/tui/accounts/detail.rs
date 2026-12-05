@@ -8,6 +8,7 @@ use crate::tui::accounts::AccountsEffect;
 use crate::tui::accounts::AccountsState;
 use crate::tui::quota::{model_scopes, quota_view_lines, span};
 use crate::tui::telemetry::side_panel_lines;
+use crate::tui::view::wrapped_line_count;
 use crossterm::event::KeyCode;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -325,12 +326,17 @@ impl AccountsFrame<'_> {
             area.width.saturating_sub(3),
             area.height,
         );
+        let tail_rows = if tail.is_empty() {
+            0
+        } else {
+            rows(wrapped_line_count(&tail, padded.width))
+        };
         let [head_area, _, quota_title, quota, tail_area, _, actions] = Layout::vertical([
             Constraint::Length(rows(head.len())),
             Constraint::Length(1),
             Constraint::Length(1),
             Constraint::Min(0),
-            Constraint::Length(rows(tail.len())),
+            Constraint::Length(tail_rows),
             Constraint::Length(1),
             Constraint::Length(rows(DetailAction::ALL.len())),
         ])

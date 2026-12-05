@@ -5,17 +5,14 @@ use super::view::{compact_tokens, format_hit, truncate};
 use crate::tui::theme::Theme;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::symbols::Marker;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Axis, Block, Borders, Chart, Dataset, GraphType, Padding, Paragraph};
+use ratatui::widgets::{Block, Borders, Padding, Paragraph};
 use toly_store::{TelemetryAggregateReport, TelemetryGroupBy, TelemetryGroupStats};
 
 /// Minimum terminal width to draw grouped table and charts side-by-side.
 const ANALYTICS_SPLIT_WIDTH: u16 = 88;
-/// Minimum content width to render expanded captured summary wording on single lines.
-const WIDE_SUMMARY_WIDTH: u16 = 96;
-/// Number of blocks in the proportional savings comparison bar.
-const BAR_SLOTS: usize = 12;
+/// Left gutter width for Y-axis labels in the daily activity chart.
+const Y_AXIS_WIDTH: u16 = 7;
 
 /// Renders the `Captured` grouped analytics view inside the telemetry panel inner area.
 pub(super) fn render_captured_body(
@@ -26,7 +23,7 @@ pub(super) fn render_captured_body(
 ) {
     let report = state.grouped_report();
     let [summary_area, _, main_area] = Layout::vertical([
-        Constraint::Length(3),
+        Constraint::Length(2),
         Constraint::Length(1),
         Constraint::Min(8),
     ])
@@ -78,80 +75,34 @@ fn render_captured_totals(
     theme: &Theme,
 ) {
     let tot = &report.totals;
-    let wide = area.width >= WIDE_SUMMARY_WIDTH;
-    let lines = if wide {
-        vec![
-            Line::from(vec![
-                Span::styled("CAPTURED ", theme.accent()),
-                Span::raw(format!(
-                    "sessions {}  turns {}  cache hit {}  compacts {} (auto {} / advised {})",
-                    tot.sessions,
-                    tot.turns,
-                    format_hit(&tot.usage),
-                    tot.compactions,
-                    tot.brt_triggered_count,
-                    tot.brt_advised_count,
-                )),
-            ]),
-            Line::from(vec![
-                Span::styled("SAVED    ", theme.leaf()),
-                Span::raw(format!(
-                    "est. {} ({} wt)  cache {} ({})  compacts {} ({})",
-                    format_signed_usd(tot.total_saved_usd()),
-                    compact_units(tot.total_saved_eq_tokens()),
-                    format_signed_usd(tot.cache_saved_usd),
-                    compact_units(tot.cache_saved_eq_tokens),
-                    format_signed_usd(tot.brt_triggered_saved_usd),
-                    compact_units(tot.brt_triggered_saved_eq_tokens),
-                )),
-            ]),
-            Line::styled(
-                format!(
-                    "SPEND    total ${:.2} (reported ${:.2} from CLI + est. ${:.2} from tokens)  advised +${:.2}",
-                    tot.effective_cost_usd(),
-                    tot.reported_cost_usd,
-                    tot.estimated_cost_usd,
-                    tot.brt_advised_saved_usd.max(0.0),
-                ),
-                theme.muted(),
-            ),
-        ]
-    } else {
-        vec![
-            Line::from(vec![
-                Span::styled("CAPTURED ", theme.accent()),
-                Span::raw(format!(
-                    "ses {}  turns {}  hit {}  compacts {} (auto {} / adv {})",
-                    tot.sessions,
-                    tot.turns,
-                    format_hit(&tot.usage),
-                    tot.compactions,
-                    tot.brt_triggered_count,
-                    tot.brt_advised_count,
-                )),
-            ]),
-            Line::from(vec![
-                Span::styled("SAVED    ", theme.leaf()),
-                Span::raw(format!(
-                    "est. {} ({} wt)  cache {}  cmp {}",
-                    format_signed_usd(tot.total_saved_usd()),
-                    compact_units(tot.total_saved_eq_tokens()),
-                    format_signed_usd(tot.cache_saved_usd),
-                    format_signed_usd(tot.brt_triggered_saved_usd),
-                )),
-            ]),
-            Line::styled(
-                format!(
-                    "SPEND    ${:.2} (reported ${:.2} + est. ${:.2})  adv +${:.2}",
-                    tot.effective_cost_usd(),
-                    tot.reported_cost_usd,
-                    tot.estimated_cost_usd,
-                    tot.brt_advised_saved_usd.max(0.0),
-                ),
-                theme.muted(),
-            ),
-        ]
-    };
+    let total_tokens = tot.usage.cache_read
+        + tot.usage.cache_write_total()
+        + tot.usage.uncached_input
+        + tot.usage.output;
+    let lines = vec![
+        Line::from(vec![
+            Span::styled("CAPTURED ", theme.accent()),
+            Span::raw(format!(
+                "sessions {}  turns {}  cache hit {}  compacts {}",
+                tot.sessions,
+                tot.turns,
+                format_hit(&tot.usage),
+                tot.compactions,
+            )),
+        ]),
+        Line::from(vec![
+            Span::styled("SPEND    ", theme.leaf()),
+            Span::raw(format!(
+                "${:.2}  tokens {} (read {}, new {}, out {})  est. saved {}",
+                tot.effective_cost_usd(),
+                compact_tokens(total_tokens),
+                compact_tokens(tot.usage.cache_read),
+                compact_tokens(tot.usage.uncached_input),
+                compact_tokens(tot.usage.output),
+                format_signed_usd(tot.total_saved_usd()),
+            )),
+        ]),
+    ];
     frame.render_widget(Paragraph::new(lines), area);
 }
 
@@ -207,24 +158,24 @@ fn render_group_table(
     theme: &Theme,
 ) {
     let width = usize::from(area.width);
-    let show_cost = width >= 66;
-    let fixed = if show_cost { 42 } else { 34 };
+    let show_cost = width >= 58;
+    let fixed = if show_cost { 34 } else { 26 };
     let key_w = width.saturating_sub(fixed).clamp(12, 26);
     let header = if show_cost {
         format!(
-            "  {:<key_w$} {:>3} {:>5} {:>4} {:>7} {:>7} {:>7}",
-            "Group", "Ses", "Turn", "Hit%", "EstWt", "Est$", "Spend$"
+            "  {:<key_w$} {:>3} {:>5} {:>4} {:>7} {:>7}",
+            "Group", "Ses", "Turn", "Hit%", "Tokens", "Spend$"
         )
     } else {
         format!(
-            "  {:<key_w$} {:>3} {:>5} {:>4} {:>7} {:>7}",
-            "Group", "Ses", "Turn", "Hit%", "EstWt", "Est$"
+            "  {:<key_w$} {:>3} {:>5} {:>4} {:>7}",
+            "Group", "Ses", "Turn", "Hit%", "Tokens"
         )
     };
     let mut lines = vec![Line::styled(header, theme.heading())];
     if report.groups.is_empty() {
         lines.push(Line::styled(
-            "  No captured history in telemetry.json yet.",
+            "  No captured sessions yet — run a CLI session through toly.",
             theme.muted(),
         ));
     } else {
@@ -236,8 +187,11 @@ fn render_group_table(
         for (idx, row) in report.groups.iter().enumerate().skip(start).take(max_rows) {
             let selected = idx == selected_idx;
             let marker = if selected { "> " } else { "  " };
-            let save_ctx = compact_units(row.total_saved_eq_tokens());
-            let save_usd = format_signed_usd(row.total_saved_usd());
+            let total_tokens = row.usage.cache_read
+                + row.usage.cache_write_total()
+                + row.usage.uncached_input
+                + row.usage.output;
+            let tok_cell = compact_tokens(total_tokens);
             let spend_cell = if row.reported_cost_usd == 0.0 && row.estimated_cost_usd > 0.0 {
                 format!("~${:.2}", row.effective_cost_usd())
             } else {
@@ -245,24 +199,22 @@ fn render_group_table(
             };
             let mut text = if show_cost {
                 format!(
-                    "{marker}{:<key_w$} {:>3} {:>5} {:>4} {:>7} {:>7} {:>7}",
-                    truncate(&row.key, key_w),
-                    row.sessions,
-                    row.turns,
-                    format_hit(&row.usage),
-                    save_ctx,
-                    save_usd,
-                    spend_cell,
-                )
-            } else {
-                format!(
                     "{marker}{:<key_w$} {:>3} {:>5} {:>4} {:>7} {:>7}",
                     truncate(&row.key, key_w),
                     row.sessions,
                     row.turns,
                     format_hit(&row.usage),
-                    save_ctx,
-                    save_usd,
+                    tok_cell,
+                    spend_cell,
+                )
+            } else {
+                format!(
+                    "{marker}{:<key_w$} {:>3} {:>5} {:>4} {:>7}",
+                    truncate(&row.key, key_w),
+                    row.sessions,
+                    row.turns,
+                    format_hit(&row.usage),
+                    tok_cell,
                 )
             };
             if text.len() < width {
@@ -332,28 +284,8 @@ fn render_charts_pane(
     report: &TelemetryAggregateReport,
     theme: &Theme,
 ) {
-    let [
-        bars_label_area,
-        bars_area,
-        trend_label_area,
-        trend_chart_area,
-    ] = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Percentage(46),
-        Constraint::Length(1),
-        Constraint::Min(4),
-    ])
-    .areas(area);
-
-    frame.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::styled("Est. savings & spend  ", theme.ink()),
-            Span::styled("█ est. saved$  ", theme.leaf()),
-            Span::styled("spend$ (+est. saved wt)", theme.muted()),
-        ])),
-        bars_label_area,
-    );
-    render_savings_bars(frame, bars_area, state, report, theme);
+    let [trend_label_area, trend_chart_area] =
+        Layout::vertical([Constraint::Length(1), Constraint::Min(4)]).areas(area);
 
     let series = state.selected_group_series(report);
     let trend_scope = if state.group_by.is_chronological() {
@@ -366,78 +298,22 @@ fn render_charts_pane(
     };
     frame.render_widget(
         Paragraph::new(Line::from(vec![
-            Span::styled(format!("Daily trend [{trend_scope}]  "), theme.ink()),
-            Span::styled("━ est. saved$  ", theme.leaf()),
-            Span::styled("━ spend$", theme.warn()),
+            Span::styled(format!("Daily spend [{trend_scope}]  "), theme.ink()),
+            Span::styled("█ spend$  ", theme.accent()),
+            Span::styled("█ est. saved$", theme.leaf()),
         ])),
         trend_label_area,
     );
-    render_daily_trend_chart(frame, trend_chart_area, &series, theme);
+    render_daily_spend_bars(frame, trend_chart_area, &series, theme);
 }
 
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_precision_loss,
-    clippy::cast_sign_loss
+    clippy::cast_sign_loss,
+    clippy::too_many_lines
 )]
-fn render_savings_bars(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    state: &TelemetryState,
-    report: &TelemetryAggregateReport,
-    theme: &Theme,
-) {
-    if report.groups.is_empty() {
-        frame.render_widget(
-            Paragraph::new(Line::styled("No grouped data to plot yet.", theme.muted())),
-            area,
-        );
-        return;
-    }
-    let max_usd = report
-        .groups
-        .iter()
-        .map(|row| row.total_saved_usd().max(row.effective_cost_usd()))
-        .fold(0.01_f64, f64::max);
-    let max_rows = usize::from(area.height).max(1);
-    let selected = state
-        .selected_group
-        .min(report.groups.len().saturating_sub(1));
-    let start = selected.saturating_sub(max_rows.saturating_sub(1));
-    let lines: Vec<Line<'static>> = report
-        .groups
-        .iter()
-        .enumerate()
-        .skip(start)
-        .take(max_rows)
-        .map(|(idx, row)| {
-            let ratio = (row.total_saved_usd() / max_usd).clamp(0.0, 1.0);
-            let filled = ((ratio * BAR_SLOTS as f64).round() as usize).min(BAR_SLOTS);
-            let empty = BAR_SLOTS.saturating_sub(filled);
-            let label = truncate(&row.key, 14);
-            let bar_style = if idx == selected {
-                theme.accent()
-            } else {
-                theme.leaf()
-            };
-            Line::from(vec![
-                Span::styled(format!("{label:<14} "), theme.ink()),
-                Span::styled("█".repeat(filled), bar_style),
-                Span::styled("░".repeat(empty), theme.muted()),
-                Span::raw(format!(
-                    " {} / ${:.2} ({})",
-                    format_signed_usd(row.total_saved_usd()),
-                    row.effective_cost_usd(),
-                    compact_units(row.total_saved_eq_tokens()),
-                )),
-            ])
-        })
-        .collect();
-    frame.render_widget(Paragraph::new(lines), area);
-}
-
-#[allow(clippy::cast_precision_loss)]
-fn render_daily_trend_chart(
+fn render_daily_spend_bars(
     frame: &mut Frame<'_>,
     area: Rect,
     series: &TelemetryAggregateReport,
@@ -445,31 +321,81 @@ fn render_daily_trend_chart(
 ) {
     if series.groups.is_empty() {
         frame.render_widget(
-            Paragraph::new(Line::styled("No dated points yet.", theme.muted())),
+            Paragraph::new(Line::styled(
+                "No daily activity recorded yet.",
+                theme.muted(),
+            )),
             area,
         );
         return;
     }
-    let mut saved_pts = Vec::with_capacity(series.groups.len().max(2));
-    let mut cost_pts = Vec::with_capacity(series.groups.len().max(2));
-    let mut max_y = 0.10_f64;
+    if area.height < 3 || area.width <= Y_AXIS_WIDTH + 4 {
+        return;
+    }
+    let plot_h = area.height.saturating_sub(1);
+    let plot_w = area.width.saturating_sub(Y_AXIS_WIDTH);
+    let plot = Rect::new(area.x + Y_AXIS_WIDTH, area.y, plot_w, plot_h);
+    let max_y = series
+        .groups
+        .iter()
+        .map(|row| row.effective_cost_usd().max(row.total_saved_usd()))
+        .fold(0.10_f64, f64::max)
+        * 1.1;
 
+    let buf = frame.buffer_mut();
+    buf.set_stringn(
+        area.x,
+        plot.y,
+        format!("${max_y:.2}"),
+        usize::from(Y_AXIS_WIDTH),
+        theme.muted(),
+    );
+    buf.set_stringn(
+        area.x,
+        plot.y + plot.height / 2,
+        format!("${:.2}", max_y / 2.0),
+        usize::from(Y_AXIS_WIDTH),
+        theme.muted(),
+    );
+    buf.set_stringn(
+        area.x,
+        plot.y + plot.height.saturating_sub(1),
+        "$0",
+        usize::from(Y_AXIS_WIDTH),
+        theme.muted(),
+    );
+
+    let rows = usize::from(plot.height);
+    let n = series.groups.len();
+    let slot_w = (usize::from(plot.width) / n.max(1)).max(1);
     for (idx, row) in series.groups.iter().enumerate() {
-        let x = idx as f64;
+        let base_x = plot.x + u16::try_from(idx * slot_w).unwrap_or(u16::MAX);
+        if base_x >= plot.x + plot.width {
+            break;
+        }
+        let spend = row.effective_cost_usd();
         let saved = row.total_saved_usd().max(0.0);
-        let cost = row.effective_cost_usd();
-        max_y = max_y.max(saved).max(cost);
-        saved_pts.push((x, saved));
-        cost_pts.push((x, cost));
+        let draw_bar = |buf: &mut ratatui::buffer::Buffer, x: u16, val: f64, style| {
+            if x >= plot.x + plot.width || val <= 0.0 {
+                return;
+            }
+            let half_cells = ((val / max_y) * (rows as f64 * 2.0)).round() as usize;
+            let full = half_cells / 2;
+            let rem = half_cells % 2;
+            for r in 0..full.min(rows) {
+                let y = plot.y + plot.height - 1 - r as u16;
+                buf.set_stringn(x, y, "█", 1, style);
+            }
+            if rem == 1 && full < rows {
+                let y = plot.y + plot.height - 1 - full as u16;
+                buf.set_stringn(x, y, "▄", 1, style);
+            }
+        };
+        draw_bar(buf, base_x, spend, theme.accent());
+        if slot_w >= 3 {
+            draw_bar(buf, base_x + 1, saved, theme.leaf());
+        }
     }
-    let single = series.groups.len() == 1;
-    if single {
-        saved_pts.push((1.0, saved_pts[0].1));
-        cost_pts.push((1.0, cost_pts[0].1));
-    }
-
-    let bound_y = (max_y * 1.15).max(0.10);
-    let max_x = ((series.groups.len().saturating_sub(1)) as f64).max(1.0);
     let first_label = series
         .groups
         .first()
@@ -478,37 +404,26 @@ fn render_daily_trend_chart(
         .groups
         .last()
         .map_or_else(String::new, |r| r.key.clone());
-
-    let datasets = vec![
-        Dataset::default()
-            .marker(Marker::Braille)
-            .graph_type(GraphType::Line)
-            .style(theme.leaf())
-            .data(&saved_pts),
-        Dataset::default()
-            .marker(Marker::Braille)
-            .graph_type(GraphType::Line)
-            .style(theme.warn())
-            .data(&cost_pts),
-    ];
-
-    let chart = Chart::new(datasets)
-        .legend_position(None)
-        .x_axis(
-            Axis::default()
-                .style(theme.line())
-                .bounds([0.0, max_x])
-                .labels([Span::raw(first_label), Span::raw(last_label)]),
-        )
-        .y_axis(
-            Axis::default()
-                .style(theme.line())
-                .bounds([0.0, bound_y])
-                .labels([
-                    Span::raw("$0"),
-                    Span::raw(format!("${:.2}", bound_y / 2.0)),
-                    Span::raw(format!("${bound_y:.2}")),
-                ]),
+    let x_y = area.y + plot_h;
+    buf.set_stringn(
+        plot.x,
+        x_y,
+        &first_label,
+        usize::from(plot.width),
+        theme.muted(),
+    );
+    if last_label != first_label && plot.width > u16::try_from(last_label.len()).unwrap_or(u16::MAX)
+    {
+        let end_x = plot.x
+            + plot
+                .width
+                .saturating_sub(u16::try_from(last_label.len()).unwrap_or(0));
+        buf.set_stringn(
+            end_x,
+            x_y,
+            &last_label,
+            usize::from(plot.width),
+            theme.muted(),
         );
-    frame.render_widget(chart, area);
+    }
 }

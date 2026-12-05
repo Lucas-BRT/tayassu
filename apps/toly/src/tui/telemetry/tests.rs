@@ -314,10 +314,7 @@ fn captured_view_groups_by_dimension_and_renders_savings_and_charts() {
     assert!(by_provider.contains("CAPTURED"), "{by_provider}");
     assert!(by_provider.contains("[provider]"), "{by_provider}");
     assert!(by_provider.contains("claude"), "{by_provider}");
-    assert!(
-        by_provider.contains("Est. savings & spend"),
-        "{by_provider}"
-    );
+    assert!(by_provider.contains("Daily spend"), "{by_provider}");
     assert!(by_provider.contains("reported $0.50"), "{by_provider}");
 
     state.handle_key(KeyCode::Char('g'), KeyModifiers::NONE);
@@ -341,9 +338,7 @@ fn captured_view_groups_by_dimension_and_renders_savings_and_charts() {
 
 #[test]
 fn captured_view_handles_empty_single_day_and_negative_savings_in_memory() {
-    use crate::tui::testing::{
-        VIEWPORTS, assert_frame_invariants, count_braille_cells, rows_drawn_at,
-    };
+    use crate::tui::testing::{VIEWPORTS, assert_frame_invariants};
     use chrono::{TimeZone, Utc};
     use toly_store::{TelemetryGroupBy, TelemetryStore};
 
@@ -353,7 +348,7 @@ fn captured_view_handles_empty_single_day_and_negative_savings_in_memory() {
     let mut empty = TelemetryState::default();
     empty.handle_key(KeyCode::Char('v'), KeyModifiers::NONE);
     for &(w, h) in &VIEWPORTS {
-        assert_frame_invariants(w, h, &["CAPTURED", "No captured history"], |frame| {
+        assert_frame_invariants(w, h, &["CAPTURED", "No captured sessions"], |frame| {
             TelemetryFrame {
                 state: &empty,
                 theme: &theme,
@@ -391,7 +386,7 @@ fn captured_view_handles_empty_single_day_and_negative_savings_in_memory() {
     for _ in TelemetryGroupBy::ALL {
         for &(w, h) in &VIEWPORTS {
             let pill = format!("[{}]", state.group_by);
-            let rendered = assert_frame_invariants(w, h, &["SAVED", "SPEND", &pill], |frame| {
+            let rendered = assert_frame_invariants(w, h, &["CAPTURED", "SPEND", &pill], |frame| {
                 TelemetryFrame {
                     state: &state,
                     theme: &theme,
@@ -402,16 +397,9 @@ fn captured_view_handles_empty_single_day_and_negative_savings_in_memory() {
                 !rendered.contains("+$-"),
                 "malformed signed usd:\n{rendered}"
             );
-            let cells = rows_drawn_at(w, h, |frame| {
-                TelemetryFrame {
-                    state: &state,
-                    theme: &theme,
-                }
-                .render(frame, frame.area());
-            });
             assert!(
-                count_braille_cells(&cells) > 0,
-                "expected Braille chart at {w}x{h}"
+                rendered.contains('█') || rendered.contains('▄'),
+                "expected half-block bar chart at {w}x{h}:\n{rendered}"
             );
         }
         state.handle_key(KeyCode::Tab, KeyModifiers::NONE);

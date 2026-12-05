@@ -615,7 +615,7 @@ fn pty_vt100_dash_navigates_captured_analytics_resizes_and_opens_settings_in_ram
     tui.send(b"/telemetry\r");
     tui.wait_all(&["Telemetry", "v captured"]);
     tui.send(b"v");
-    tui.wait_all(&["CAPTURED", "[provider]", "Est. savings & spend", "v live"]);
+    tui.wait_all(&["CAPTURED", "[provider]", "Daily spend", "v live"]);
 
     // 2. Cycle group dimensions (g -> account, Tab x2 -> day).
     tui.send(b"g");
@@ -626,7 +626,7 @@ fn pty_vt100_dash_navigates_captured_analytics_resizes_and_opens_settings_in_ram
     // 3. Resize PTY + vt100 parser to split-pane width (128x38) and wait for wide split render.
     tui.resize(128, 38);
     tui.send(b"r");
-    tui.wait_all(&["[2026-11-30]", "Daily trend", "Est. savings & spend"]);
+    tui.wait_all(&["[2026-11-30]", "Daily spend", "est. saved$"]);
 
     // 4. Return to Home, open Settings -> autocompact tab -> edit mode, then quit via `/quit`.
     tui.send(b"\x1b");

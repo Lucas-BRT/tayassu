@@ -36,7 +36,7 @@ pub struct Telemetry {
     /// Show persisted per-provider/per-model history and compaction events from `telemetry.json`.
     #[arg(long)]
     history: bool,
-    /// Show empirical calibration report comparing theoretical vs. observed windows and BRT triggers.
+    /// Show per-model calibration report comparing observed context growth against compaction thresholds.
     #[arg(long)]
     report: bool,
     /// Group captured telemetry by provider, account, model, day, month, or mode.
@@ -45,7 +45,7 @@ pub struct Telemetry {
     /// Show fixed profile overhead (rules, MCP schemas, skills) and dynamic tool/MCP/skill attribution.
     #[arg(long)]
     overhead: bool,
-    /// Run quota-first EOQ auto-calibration across discovered models with counterfactual replay.
+    /// Calibrate recommended compaction thresholds from local session logs.
     #[arg(long)]
     calibrate: bool,
     /// Compaction preset for `--calibrate` (`economic`, `balanced`, `focus`).

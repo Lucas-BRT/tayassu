@@ -329,7 +329,12 @@ impl HomeFrame<'_> {
             .lines(self.model)
             .get(self.state.selected)
             .map_or("open", |entry| entry.action.enter_label());
-        let mut keys = vec![("↑↓", "choose")];
+        let several = self.model.herd.len() > 1;
+        let mut keys = if !self.state.typing && several {
+            vec![("↑↓←→", "move")]
+        } else {
+            vec![("↑↓", "choose")]
+        };
         if self.state.typing {
             keys.push(("enter", enter_verb));
             if self.state.query.starts_with('/') {
@@ -337,18 +342,17 @@ impl HomeFrame<'_> {
             }
             keys.push(("esc", "close"));
         } else {
-            let several = self.model.herd.len() > 1;
-            if several {
-                keys.push(("←→", "account"));
-            }
             keys.push(("enter", enter_verb));
             if !self.model.herd.is_empty() {
                 keys.push(("o", "opts"));
             }
-            keys.extend([("a", "add"), ("i", "import"), ("/", "cmd"), ("?", "help")]);
-            if !several {
-                keys.push(("ctrl+c", "quit"));
-            }
+            keys.extend([
+                ("a", "add"),
+                ("i", "import"),
+                ("/", "cmd"),
+                ("?", "help"),
+                ("ctrl+c", "quit"),
+            ]);
         }
         let spans: Vec<_> = keys
             .into_iter()

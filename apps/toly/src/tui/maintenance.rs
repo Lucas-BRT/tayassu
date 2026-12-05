@@ -133,6 +133,8 @@ pub(super) struct MaintenanceState {
     provider_targets: Vec<ProviderUpdateTarget>,
     line: usize,
     mode: Mode,
+    /// True when opened directly into a subscreen (`/setup` or `/uninstall`) from Home.
+    direct_subscreen: bool,
     /// Last rendered maximum scroll offset for the uninstall preview.
     plan_max_scroll: Cell<Option<usize>>,
     help: bool,
@@ -157,11 +159,13 @@ impl MaintenanceState {
             MaintenanceStart::Menu | MaintenanceStart::UninstallPreview => Mode::Menu,
             MaintenanceStart::Setup => Mode::Setup { cursor: 0 },
         };
+        let direct_subscreen = matches!(start, MaintenanceStart::Setup);
         *self = Self {
             search,
             setup_status,
             provider_targets,
             mode,
+            direct_subscreen,
             ..Self::default()
         };
     }
@@ -275,7 +279,12 @@ impl MaintenanceState {
                 self.mode = Mode::Menu;
                 return effect;
             }
-            KeyCode::Esc | KeyCode::Char('q') => self.mode = Mode::Menu,
+            KeyCode::Esc | KeyCode::Char('q') => {
+                if self.direct_subscreen {
+                    return MaintenanceEffect::Back;
+                }
+                self.mode = Mode::Menu;
+            }
             _ => {}
         }
         MaintenanceEffect::None
@@ -417,7 +426,12 @@ impl MaintenanceState {
                     *scroll = max;
                 }
             }
-            KeyCode::Esc | KeyCode::Char('q') => self.mode = Mode::Menu,
+            KeyCode::Esc | KeyCode::Char('q') => {
+                if self.direct_subscreen {
+                    return MaintenanceEffect::Back;
+                }
+                self.mode = Mode::Menu;
+            }
             _ => {}
         }
         MaintenanceEffect::None

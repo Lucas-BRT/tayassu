@@ -20,5 +20,5 @@
 │          ↓ 4 more                                                            │
 │ ~/Projects/demo, main, policy most-quota (project)                           │
 │──────────────────────────────────────────────────────────────────────────────│
-│ ↑↓ choose  ←→ account  enter run  o opts  a add  i import  / cmd  ? help     │
+│ ↑↓←→ move  enter run  o opts  a add  i import  / cmd  ? help  ctrl+c quit    │
 ╰──────────────────────────────────────────────────────────────────────────────╯
