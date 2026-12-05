@@ -220,6 +220,48 @@ proptest! {
             "capped simulation ({capped}) exceeded uncapped closed-form ({uncapped})"
         );
     }
+
+    /// Optimal period T* from optimal_schedule() globally minimizes steady-state average tokens/turn.
+    #[test]
+    #[allow(clippy::cast_precision_loss)]
+    fn optimal_schedule_minimizes_steady_state_tokens_per_turn(
+        floor in 0_u64..=100_000,
+        summary in 0_u64..=20_000,
+        reread_p in 0_u64..=20_000,
+        reread_e in 0_u64..=20_000,
+        growth in 100_u64..=50_000,
+        ratio_pct in 0_u8..=80,
+        alt_t in 1_u64..=500,
+    ) {
+        let r = f64::from(ratio_pct) / 100.0;
+        let input = CompactionTokenInput {
+            live_context_tokens: floor.saturating_add(growth),
+            fixed_floor_tokens: floor,
+            retention_ratio: r,
+            summary_output_tokens: summary,
+            persistent_reread_tokens: reread_p,
+            ephemeral_reread_tokens: reread_e,
+            growth_per_turn_tokens: growth,
+            context_window_tokens: None,
+        };
+        let sched = input.optimal_schedule().expect("growth > 0 and r < 1");
+        let base_floor = (floor + reread_p) as f64;
+        let k0 = (floor + reread_p + summary + reread_e) as f64;
+        let g_eff = sched.effective_growth_per_turn;
+
+        let avg_cost = |t: u64| -> f64 {
+            let tf = t as f64;
+            base_floor + 0.5 * g_eff * (tf + 1.0) + k0 / tf
+        };
+
+        let opt_cost = avg_cost(sched.optimal_period_turns);
+        let alt_cost = avg_cost(alt_t);
+        prop_assert!(
+            opt_cost <= alt_cost + 1e-6,
+            "T*={} (cost {opt_cost}) beat by alt_t={alt_t} (cost {alt_cost})",
+            sched.optimal_period_turns
+        );
+    }
 }
 
 #[test]

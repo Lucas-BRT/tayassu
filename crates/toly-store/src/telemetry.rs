@@ -615,25 +615,22 @@ impl TelemetryStore {
     ) -> (bool, Vec<QuotaBurnSample>) {
         let mut changed = false;
         let mut emitted = Vec::new();
-        let totals = self.account_cumulative_totals(&account.account_id);
-        let latest_model = account
-            .recent_sessions
-            .first()
-            .and_then(|s| s.model.clone());
-        let latest_harness = account
-            .recent_sessions
-            .first()
-            .and_then(|s| s.harness_version.clone());
-        let latest_parser_rev = account
-            .recent_sessions
-            .first()
-            .map_or(0, |s| s.parser_revision);
         let plan_kind = PlanKind::infer(account.provider, account.reported_cost_usd.is_some());
 
         for window in &status.windows {
             let Some(remaining) = window.remaining else {
                 continue;
             };
+            let bucket_str = window.bucket.as_str();
+            let totals = self.account_bucket_totals(&account.account_id, bucket_str);
+            let latest_matching = account
+                .recent_sessions
+                .iter()
+                .find(|s| session_matches_bucket(s.model.as_deref(), bucket_str))
+                .or_else(|| account.recent_sessions.first());
+            let latest_model = latest_matching.and_then(|s| s.model.clone());
+            let latest_harness = latest_matching.and_then(|s| s.harness_version.clone());
+            let latest_parser_rev = latest_matching.map_or(0, |s| s.parser_revision);
             let cur_pct = remaining.value();
             let cp_key = format!(
                 "{}::{}::{}",
@@ -719,10 +716,16 @@ impl TelemetryStore {
         (changed, emitted)
     }
 
-    fn account_cumulative_totals(&self, account_id: &AccountId) -> AccountCumulativeTotals {
+    fn account_bucket_totals(
+        &self,
+        account_id: &AccountId,
+        bucket: &str,
+    ) -> AccountCumulativeTotals {
         let mut out = AccountCumulativeTotals::default();
         for ses in self.sessions.values() {
-            if &ses.account_id != account_id {
+            if &ses.account_id != account_id
+                || !session_matches_bucket(ses.model.as_deref(), bucket)
+            {
                 continue;
             }
             out.usage.add_assign(&ses.usage);
@@ -1171,6 +1174,14 @@ struct AccountCumulativeTotals {
     context_bands: ContextBandTokens,
     peak_context_tokens: u64,
     reported_cost_usd: f64,
+}
+
+fn session_matches_bucket(model: Option<&str>, bucket: &str) -> bool {
+    if bucket.is_empty() || bucket.eq_ignore_ascii_case("default") {
+        return true;
+    }
+    let needle = bucket.to_ascii_lowercase();
+    model.is_some_and(|m| m.to_ascii_lowercase().contains(&needle))
 }
 
 fn resets_match(a: Option<DateTime<Utc>>, b: Option<DateTime<Utc>>) -> bool {

@@ -12,6 +12,12 @@ pub const MIN_RETENTION_RATIO: f64 = 0.0;
 /// Maximum valid retention ratio (`1.0` = no removable context discarded).
 pub const MAX_RETENTION_RATIO: f64 = 1.0;
 
+/// Default bounded summary cap (`B_s`) used by the hybrid EOQ model to eliminate geometric drift.
+pub const DEFAULT_BOUNDED_SUMMARY_TOKENS: u64 = 3_000;
+
+/// Lower clamp for cached-prefix read weight in hot-cache EOQ calculations.
+const MIN_CACHED_PREFIX_WEIGHT: f64 = 0.05;
+
 /// Inputs to the pure token-usage compaction break-even model.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct CompactionTokenInput {
@@ -47,6 +53,19 @@ pub struct CompactionBreakEven {
     /// Exact continuous break-even turns (`upfront / saving_per_turn`), or `None` if compaction
     /// does not reduce context (`saving_per_turn == 0`).
     pub break_even_turns: Option<f64>,
+}
+
+/// Steady-state optimal autocompact schedule derived from the discrete EOQ model.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct OptimalCompactionSchedule {
+    /// Optimal integer turns between compactions (`T* >= 1`) minimizing average tokens/turn.
+    pub optimal_period_turns: u64,
+    /// Steady-state post-compaction base (`P_∞ = F + R_p + (r / (1 - r)) * T* * g`).
+    pub steady_post_compact_tokens: u64,
+    /// Optimal context size to trigger autocompact (`min(W, P_∞ + T* * g)`).
+    pub optimal_trigger_tokens: u64,
+    /// Effective per-turn growth accounting for proportional retention (`g * (1 + r) / (1 - r)`).
+    pub effective_growth_per_turn: f64,
 }
 
 impl CompactionTokenInput {
@@ -134,6 +153,147 @@ impl CompactionTokenInput {
         i128::try_from(path_a_total)
             .unwrap_or(i128::MAX)
             .saturating_sub(i128::try_from(path_b_total).unwrap_or(i128::MAX))
+    }
+
+    /// Computes the steady-state optimal autocompact period `T*` and trigger size `L*`
+    /// minimizing average tokens consumed per turn.
+    ///
+    /// Returns `None` when `growth_per_turn_tokens == 0` or `retention_ratio >= 1.0`.
+    #[must_use]
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss
+    )]
+    pub fn optimal_schedule(&self) -> Option<OptimalCompactionSchedule> {
+        let r = self.clamped_retention_ratio();
+        if self.growth_per_turn_tokens == 0 || r >= MAX_RETENTION_RATIO {
+            return None;
+        }
+
+        let base_floor = self
+            .fixed_floor_tokens
+            .saturating_add(self.persistent_reread_tokens);
+        let k0 = base_floor
+            .saturating_add(self.summary_output_tokens)
+            .saturating_add(self.ephemeral_reread_tokens);
+        let g = self.growth_per_turn_tokens as f64;
+        let effective_growth_per_turn = g * ((1.0 + r) / (1.0 - r));
+        let ratio = (2.0 * (k0 as f64)) / effective_growth_per_turn;
+
+        // Solve T*(T* - 1) <= ratio <= T*(T* + 1) for integer T* >= 1.
+        let mut t_star = (f64::midpoint(-1.0, (1.0 + 4.0 * ratio).sqrt()).ceil() as u64).max(1);
+        while t_star > 1 && ((t_star as f64) * ((t_star - 1) as f64)) > ratio {
+            t_star -= 1;
+        }
+        while ((t_star as f64) * ((t_star + 1) as f64)) < ratio {
+            t_star = t_star.saturating_add(1);
+            if t_star == u64::MAX {
+                break;
+            }
+        }
+
+        let cycle_growth = t_star.saturating_mul(self.growth_per_turn_tokens);
+        let retained_drift = ((cycle_growth as f64) * (r / (1.0 - r))).round() as u64;
+        let steady_post_compact_tokens = base_floor.saturating_add(retained_drift);
+        let uncapped_trigger = steady_post_compact_tokens.saturating_add(cycle_growth);
+        let optimal_trigger_tokens = match self.context_window_tokens {
+            Some(w) => uncapped_trigger.min(w),
+            None => uncapped_trigger,
+        };
+
+        Some(OptimalCompactionSchedule {
+            optimal_period_turns: t_star,
+            steady_post_compact_tokens,
+            optimal_trigger_tokens,
+            effective_growth_per_turn,
+        })
+    }
+
+    /// Computes the Lean-verified `HybridOptimal` schedule combining:
+    /// - bounded post-compaction summary cap `summary_cap` (`B_s`, eliminating retention drift),
+    /// - delta-only summarization when cold (stripping floor `F`) vs prefix-preserving when hot,
+    /// - dual hot/cold EOQ period `T*` and trigger `L*`.
+    #[must_use]
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss
+    )]
+    pub fn optimal_hybrid_schedule(
+        &self,
+        summary_cap: u64,
+        cache_cold: bool,
+        cached_read_weight: f64,
+    ) -> Option<OptimalCompactionSchedule> {
+        if self.growth_per_turn_tokens == 0 {
+            return None;
+        }
+        let w = if cache_cold {
+            1.0
+        } else {
+            cached_read_weight.clamp(MIN_CACHED_PREFIX_WEIGHT, 1.0)
+        };
+        let g = self.growth_per_turn_tokens as f64;
+        let effective_growth_per_turn = w * g;
+        let delta_overhead = summary_cap
+            .saturating_add(self.persistent_reread_tokens)
+            .saturating_add(self.summary_output_tokens)
+            .saturating_add(self.ephemeral_reread_tokens) as f64;
+        // Cold cache strips floor F (delta-only); hot cache preserves prefix [F, Δ] at weight w.
+        let k_eff = if cache_cold {
+            delta_overhead
+        } else {
+            w * (self.fixed_floor_tokens as f64) + delta_overhead
+        };
+        let ratio = (2.0 * k_eff) / effective_growth_per_turn;
+
+        let mut t_star = (f64::midpoint(-1.0, (1.0 + 4.0 * ratio).sqrt()).ceil() as u64).max(1);
+        while t_star > 1 && ((t_star as f64) * ((t_star - 1) as f64)) > ratio {
+            t_star -= 1;
+        }
+        while ((t_star as f64) * ((t_star + 1) as f64)) < ratio {
+            t_star = t_star.saturating_add(1);
+            if t_star == u64::MAX {
+                break;
+            }
+        }
+
+        let steady_post_compact_tokens = self
+            .fixed_floor_tokens
+            .saturating_add(summary_cap)
+            .saturating_add(self.persistent_reread_tokens);
+        let uncapped_trigger = steady_post_compact_tokens
+            .saturating_add(t_star.saturating_mul(self.growth_per_turn_tokens));
+        let optimal_trigger_tokens = match self.context_window_tokens {
+            Some(cap) => uncapped_trigger.min(cap),
+            None => uncapped_trigger,
+        };
+
+        Some(OptimalCompactionSchedule {
+            optimal_period_turns: t_star,
+            steady_post_compact_tokens,
+            optimal_trigger_tokens,
+            effective_growth_per_turn,
+        })
+    }
+
+    /// Spike-triggered compaction override (`compact_after_spike_delta` in `VariableGrowth.lean`):
+    /// compacting immediately after a spike `last_turn_spike` beats compacting before it
+    /// whenever `(remaining_turns - 1) * last_turn_spike > live - post_eff`.
+    #[must_use]
+    pub const fn should_trigger_after_spike(
+        live_context_tokens: u64,
+        effective_post_tokens: u64,
+        last_turn_spike: u64,
+        remaining_turns: u64,
+    ) -> bool {
+        if remaining_turns <= 1 || last_turn_spike == 0 {
+            return false;
+        }
+        let lhs = (remaining_turns - 1) as u128 * (last_turn_spike as u128);
+        let rhs = live_context_tokens.saturating_sub(effective_post_tokens) as u128;
+        lhs > rhs
     }
 }
 
